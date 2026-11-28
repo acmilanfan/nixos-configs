@@ -295,7 +295,12 @@ close_pad() {
 
 monitor_geometry() {
     hyprctl monitors -j 2>/dev/null |
-        jq -r '.[] | select(.name=="eDP-2") | [.x,.y,(.width/.scale|round),(.height/.scale|round)] | @tsv' 2>/dev/null
+        jq -r '.[] | select(.name=="eDP-2") |
+            (.transform // 0) as $t |
+            (if ($t % 2) == 1
+             then [.x, .y, (.height/.scale|round), (.width/.scale|round)]
+             else [.x, .y, (.width/.scale|round), (.height/.scale|round)]
+             end) | @tsv' 2>/dev/null
 }
 
 keyboard_height() {
@@ -445,8 +450,15 @@ set_mode() {
     ensure_wayland_env
     printf '%s\n' "$mode" > "$OVERRIDE_FILE"
     signal=$(read_signal)
-    write_state "$signal" "$(effective_mode "$signal")"
-    apply_mode "$(effective_mode "$signal")" "$signal"
+    mode=$(effective_mode "$signal")
+    write_state "$signal" "$mode"
+    # The running daemon is the single applier: it notices the override and
+    # state change within one poll. Applying here too would race it and tear
+    # down/restart the pad and wvkbd twice. Only apply directly when the
+    # service is not running (manual CLI use).
+    if ! systemctl --user is-active --quiet yb-mode.service 2>/dev/null; then
+        apply_mode "$mode" "$signal"
+    fi
     status_line
 }
 

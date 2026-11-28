@@ -203,9 +203,10 @@ check_not_contains() {
 set_signal() { printf '%s\n' "$1" > "$SIGNAL"; }
 status() { "$YB_MODE" status; }
 daemon_once() { YB_MODE_ONCE=1 "$YB_MODE" daemon >/dev/null; }
+mode_apply() { "$YB_MODE" "$1" >/dev/null; daemon_once; }
 wait_for_log() {
-  local needle=$1 i
-  for i in {1..100}; do
+  local needle=$1
+  for _ in {1..100}; do
     grep -Fq "$needle" "$LOG" && return 0
     sleep 0.02
   done
@@ -214,6 +215,12 @@ wait_for_log() {
 set_bottom_active() {
   jq --argjson id "$1" --arg name "$2" \
     'map(if .name == "eDP-2" then .activeWorkspace = {id: $id, name: $name} else . end)' \
+    "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+    mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+}
+set_bottom_transform() {
+  jq --argjson t "$1" \
+    'map(if .name == "eDP-2" then .transform = $t else . end)' \
     "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
     mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
 }
@@ -259,9 +266,19 @@ daemon_once
 check_eq "dock change clears override" "signal=docked-upper mode=laptop override=auto" "$(status)"
 
 # --- mode actions ----------------------------------------------------------
+# set_mode only records the request while the daemon is active; the daemon is
+# the single applier (no concurrent duplicate apply).
 : > "$LOG"
 set_signal 2
 "$YB_MODE" laptop >/dev/null
+check_not_contains "set_mode defers applying to the daemon" 'swaybg -o eDP-2'
+check_not_contains "set_mode does not open the pad" 'yb-touchpad window'
+daemon_once
+check_contains "daemon applies after set_mode" 'swaybg -o eDP-2'
+
+: > "$LOG"
+set_signal 2
+mode_apply laptop
 check_contains "laptop sets top-only rules" 'for i=1,20 do hl.workspace_rule'
 check_contains "laptop blacks eDP-2" 'swaybg -o eDP-2'
 check_contains "laptop uses a black layer" '#000000'
@@ -280,11 +297,17 @@ check_contains "laptop rescues windows from the bottom screen" 'window.move({ mo
 
 : > "$LOG"
 set_signal 1
-"$YB_MODE" laptop >/dev/null
+mode_apply laptop
 check_contains "laptop puts pad on lower free half" 'yb-touchpad window 900 2018 --size 1760x433'
 
 : > "$LOG"
-"$YB_MODE" virtual-laptop >/dev/null
+set_bottom_transform 1
+mode_apply laptop
+check_contains "laptop pad follows a 90-degree eDP-2 transform" 'yb-touchpad window 562 2552 --size 1085x716'
+set_bottom_transform 0
+
+: > "$LOG"
+mode_apply virtual-laptop
 check_contains "virtual-laptop launches keyboard" 'wvkbd-mobintl -H 652 -L 652'
 check_contains "virtual-laptop starts keyboard via Hyprland" 'hl.exec_cmd([[/'
 check_contains "virtual-laptop locks rotation" 'systemctl --user stop hypr-iio-rotate.service'
@@ -293,7 +316,7 @@ check_contains "virtual-laptop puts pad below keyboard" 'yb-touchpad window 900 
 
 set_bottom_active -1337 yb-pad
 : > "$LOG"
-"$YB_MODE" dual >/dev/null
+mode_apply dual
 check_contains "dual restores bottom rules" 'for i=1,10 do hl.workspace_rule'
 check_contains "dual restores top rules" 'for i=11,20 do hl.workspace_rule'
 check_contains "dual returns bottom-bank windows to eDP-2" 'workspace.move({ workspace = 3, monitor = "eDP-2" })'
@@ -307,7 +330,9 @@ check_not_contains "dual does not launch wvkbd" 'wvkbd-mobintl -H'
 set_bottom_active 10 10
 
 : > "$LOG"
-YB_TEST_QS=1 "$YB_MODE" dual >/dev/null
+export YB_TEST_QS=1
+mode_apply dual
+unset YB_TEST_QS
 check_not_contains "dual leaves the bottom bar to the Quickshell shell" 'config-hypr-bottom'
 
 # --- layout command --------------------------------------------------------
@@ -378,7 +403,9 @@ check_eq "cycle ignored while docked" "$before" "$(status)"
 
 # --- spawn fallback when Hyprland exec is unavailable ----------------------
 : > "$LOG"
-YB_TEST_HYPRCTL_EVAL_FAIL=1 "$YB_MODE" laptop >/dev/null
+export YB_TEST_HYPRCTL_EVAL_FAIL=1
+mode_apply laptop
+unset YB_TEST_HYPRCTL_EVAL_FAIL
 check_contains "fallback spawns swaybg directly" 'nohup swaybg -o eDP-2'
 check_contains "fallback opens the pad directly" 'nohup yb-touchpad window 900 1366'
 
