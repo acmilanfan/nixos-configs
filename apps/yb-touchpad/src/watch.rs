@@ -15,7 +15,8 @@ use evdev::{AbsoluteAxisCode as Axis, Device, EventType, KeyCode as Key};
 use std::time::{Duration, Instant};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 // evdev 0.13 codes are structs-with-consts; field access (.0) is not a valid
@@ -32,6 +33,8 @@ pub struct DeviceEntry {
     pub monitor: String,
     /// triple-tap window handling (bottom screen only; gestures run everywhere)
     pub tap: bool,
+    /// 180-degree libinput calibration matrix (the top panel's udev rule).
+    pub invert: bool,
 }
 
 /// Live Yoga Book 9i top name is "INGENIC Gadget Serial and keyboard
@@ -54,11 +57,13 @@ impl Default for WatchConfig {
                     device_substr: DEFAULT_TOUCH_SUBSTR.into(),
                     monitor: BOTTOM_MONITOR.into(),
                     tap: true,
+                    invert: false,
                 },
                 DeviceEntry {
                     device_substr: TOP_TOUCH_SUBSTR.into(),
                     monitor: TOP_MONITOR.into(),
                     tap: false,
+                    invert: true,
                 },
             ],
         }
@@ -93,30 +98,53 @@ impl WatchConfig {
                     device_substr: d.unwrap_or_else(|| DEFAULT_TOUCH_SUBSTR.into()),
                     monitor: m.unwrap_or_else(|| BOTTOM_MONITOR.into()),
                     tap: true,
+                    invert: false,
                 }],
             },
         }
     }
 }
 
-/// Block until something changes under /dev/input (device appeared).
-fn wait_for_input_devices() {
+/// Create the directory watch. It must be installed BEFORE the first device
+/// scan: a node that appears between the scan and the wait would otherwise
+/// never generate an event.
+fn input_watch(dir: &Path) -> Option<inotify::Inotify> {
     use inotify::{Inotify, WatchMask};
-    match Inotify::init() {
-        Ok(mut ino) => {
-            if ino
-                .watches()
-                .add("/dev/input", WatchMask::CREATE | WatchMask::MOVED_TO)
-                .is_ok()
-            {
-                let mut buf = [0u8; 1024];
-                let _ = ino.read_events_blocking(&mut buf);
-            } else {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-        }
-        Err(_) => std::thread::sleep(Duration::from_secs(2)),
+    let ino = Inotify::init().ok()?;
+    ino.watches()
+        .add(
+            dir,
+            WatchMask::CREATE | WatchMask::MOVED_TO | WatchMask::ATTRIB,
+        )
+        .ok()?;
+    Some(ino)
+}
+
+/// Wait for an input-directory event, or for the periodic rescan timeout.
+/// Returns true when events were available. ATTRIB matters because udev
+/// changes the node's permissions after CREATE; opening it at CREATE time can
+/// fail with EACCES, and the chmod event is the retry trigger.
+fn wait_for_input_devices(ino: &mut Option<inotify::Inotify>, timeout: Duration) -> bool {
+    let Some(ino) = ino.as_mut() else {
+        std::thread::sleep(timeout);
+        return false;
+    };
+
+    let mut pfd = libc::pollfd {
+        fd: ino.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+    let ready = unsafe { libc::poll(&mut pfd, 1, millis) };
+    if ready <= 0 {
+        return false;
     }
+
+    // Non-blocking drain; the poll above guarantees something is readable.
+    let mut buf = [0u8; 4096];
+    let _ = ino.read_events(&mut buf);
+    true
 }
 
 pub fn run(cfg: WatchConfig) -> ! {
@@ -157,9 +185,19 @@ fn watch_loop(
     entry: DeviceEntry,
     cursor_history: Arc<Mutex<VecDeque<(u64, (i32, i32))>>>,
 ) {
+    let input_dir = Path::new("/dev/input");
+    // Watch before the first scan so a hotplug during startup cannot be missed.
+    let mut ino = input_watch(input_dir);
     loop {
+        if ino.is_none() {
+            ino = input_watch(input_dir);
+        }
         match devscan::find_device(&entry.device_substr) {
-            None => wait_for_input_devices(),
+            None => {
+                // Periodic timeout as well as events: a missed CREATE/ATTRIB
+                // must not leave gestures dead forever.
+                let _ = wait_for_input_devices(&mut ino, Duration::from_secs(2));
+            }
             Some((path, range)) => {
                 eprintln!(
                     "yb-touchpad: watching {} ({:?}) on {} (tap: {})",
@@ -218,8 +256,12 @@ pub struct RdState {
 /// Fresh logical rect for the configured monitor. The layout CHANGES at
 /// runtime (hypr-iio-rotate auto-rotation, user scale changes), so geometry
 /// is fetched at the moment it is needed and never cached across gestures.
+fn fresh_monitor_data(name: &str) -> Option<ipc::Monitor> {
+    ipc::monitors().into_iter().find(|m| m.name == name)
+}
+
 fn fresh_monitor(name: &str) -> Option<coord::Rect> {
-    ipc::monitors().into_iter().find(|m| m.name == name).map(|m| m.rect)
+    fresh_monitor_data(name).map(|m| m.rect)
 }
 
 /// While the window child is alive it GRABS the touchscreen (EVIOCGRAB), so
@@ -312,7 +354,12 @@ fn dispatch_gesture(ev: &gestures::GestureEvent) {
 /// target window, and move/resize act on the active window (the window
 /// chases the cursor, so focus is self-correcting). If the cursor never
 /// arrives the drag aborts with no session.
-fn handle_gesture(ev: gestures::GestureEvent, feed: &EngineFeed, driver: &mut DragDriver) {
+fn handle_gesture(
+    ev: gestures::GestureEvent,
+    feed: &EngineFeed,
+    driver: &mut DragDriver,
+    monitor_name: &str,
+) {
     match ev {
         gestures::GestureEvent::LongPress { fingers } if fingers == 2 || fingers == 3 => {
             let Some((x, y)) = feed.primary_pos() else {
@@ -338,10 +385,28 @@ fn handle_gesture(ev: gestures::GestureEvent, feed: &EngineFeed, driver: &mut Dr
                 eprintln!("yb-touchpad: longpress drag aborted: fingers lifted during warp");
                 return;
             };
-            // Resolve the window under the press: pixel-follow has nothing
-            // to drive on an empty desktop.
+            // Resolve the window under the press on the monitor's ACTIVE
+            // workspace only: hidden/other-workspace clients share the same
+            // logical coordinates (all workspaces sit on eDP-1 in laptop
+            // mode), so an unfiltered hit-test picks an invisible window.
+            let Some(mon) = fresh_monitor_data(monitor_name) else {
+                eprintln!(
+                    "yb-touchpad: monitor {} unavailable; drag aborted",
+                    monitor_name
+                );
+                return;
+            };
             let clients = ipc::clients();
-            let Some(t) = pick_target(&clients, x, y) else {
+            let mut visible = Vec::new();
+            if let Some(ws) = mon.active_workspace.as_deref() {
+                visible.push(ws);
+            }
+            if let Some(ws) = mon.special_workspace.as_deref() {
+                if !visible.contains(&ws) {
+                    visible.push(ws);
+                }
+            }
+            let Some(t) = pick_target(&clients, &visible, x, y) else {
                 eprintln!("yb-touchpad: {ev:?} pressed on empty desktop; drag aborted");
                 return;
             };
@@ -361,11 +426,28 @@ fn handle_gesture(ev: gestures::GestureEvent, feed: &EngineFeed, driver: &mut Dr
     }
 }
 
-/// Topmost client whose rect contains the press point. hyprctl emits clients
-/// bottom-to-top, so the last match wins (verify live if drags ever grab the
-/// wrong window in overlaps).
-fn pick_target(clients: &[ipc::Client], x: f64, y: f64) -> Option<&ipc::Client> {
-    clients.iter().filter(|c| c.rect.contains(x, y)).last()
+/// Topmost visible client on one of the visible workspaces whose rect
+/// contains the press point. hyprctl emits clients bottom-to-top, so the last
+/// match wins. `workspaces` is the monitor's active workspace plus its open
+/// special workspace; an empty slice keeps the old all-workspaces behavior
+/// (but still excludes hidden clients).
+fn pick_target<'a>(
+    clients: &'a [ipc::Client],
+    workspaces: &[&str],
+    x: f64,
+    y: f64,
+) -> Option<&'a ipc::Client> {
+    clients
+        .iter()
+        .filter(|c| {
+            !c.hidden
+                && (workspaces.is_empty()
+                    || c.workspace_name
+                        .as_deref()
+                        .map_or(false, |ws| workspaces.contains(&ws)))
+                && c.rect.contains(x, y)
+        })
+        .last()
 }
 
 /// Poll `poll` (normally `ipc::cursorpos`) until it reports exactly `target`.
@@ -589,6 +671,8 @@ struct EngineFeed {
     engine: gestures::GestureEngine,
     range: DeviceRange,
     monitor: coord::Rect,
+    transform: u8,
+    invert: bool,
     cur_slot: i32,
     /// device-unit positions; partial (one axis so far) until both arrive
     slot_pos: BTreeMap<i32, (Option<f64>, Option<f64>)>,
@@ -604,11 +688,13 @@ struct EngineFeed {
 }
 
 impl EngineFeed {
-    fn new(range: DeviceRange, monitor: coord::Rect) -> Self {
+    fn new(range: DeviceRange, monitor: &ipc::Monitor, invert: bool) -> Self {
         Self {
-            engine: gestures::GestureEngine::new(monitor),
+            engine: gestures::GestureEngine::new(monitor.rect),
             range,
-            monitor,
+            monitor: monitor.rect,
+            transform: monitor.transform,
+            invert,
             cur_slot: 0,
             slot_pos: BTreeMap::new(),
             pending: Vec::new(),
@@ -622,9 +708,10 @@ impl EngineFeed {
     /// and a fresh engine — BTN_TOUCH 1 means no contacts are live, so no
     /// in-progress gesture state is lost. The frame's new contacts stay
     /// pending and resolve at SYN below.
-    fn frame_down(&mut self, monitor: coord::Rect, fallback: Option<(f64, f64)>) {
-        self.engine = gestures::GestureEngine::new(monitor);
-        self.monitor = monitor;
+    fn frame_down(&mut self, monitor: ipc::Monitor, fallback: Option<(f64, f64)>) {
+        self.engine = gestures::GestureEngine::new(monitor.rect);
+        self.monitor = monitor.rect;
+        self.transform = monitor.transform;
         self.live.clear();
         self.slot_pos.clear();
         self.screen.clear();
@@ -652,7 +739,8 @@ impl EngineFeed {
         };
         if self.live.contains(&slot) {
             if let (Some(x), Some(y)) = (ox, oy) {
-                let (sx, sy) = coord::device_to_screen(x, y, self.range, self.monitor);
+                let (sx, sy) =
+                    coord::device_to_screen(x, y, self.range, self.monitor, self.transform, self.invert);
                 self.engine.on_move(slot, sx, sy, t);
                 self.screen.insert(slot, (sx, sy));
             }
@@ -683,11 +771,22 @@ impl EngineFeed {
                 .copied()
                 .and_then(|(x, y)| Some((x?, y?)));
             let (sx, sy) = match complete {
-                Some((x, y)) => coord::device_to_screen(x, y, self.range, m),
+                Some((x, y)) => {
+                    coord::device_to_screen(x, y, self.range, m, self.transform, self.invert)
+                }
                 None => self
                     .fallback
                     .or_else(|| {
-                        snapshot.map(|(x, y)| coord::device_to_screen(x, y, self.range, m))
+                        snapshot.map(|(x, y)| {
+                            coord::device_to_screen(
+                                x,
+                                y,
+                                self.range,
+                                m,
+                                self.transform,
+                                self.invert,
+                            )
+                        })
                     })
                     .unwrap_or(center),
             };
@@ -724,15 +823,22 @@ fn run_device(path: &PathBuf, range: DeviceRange, state: &mut RdState) {
         return;
     }
     let tap_enabled = state.cfg.tap;
+    let invert = state.cfg.invert;
+    let init_mon = fresh_monitor_data(&state.cfg.monitor).unwrap_or_else(|| ipc::Monitor {
+        name: state.cfg.monitor.clone(),
+        rect: coord::Rect { x: 0, y: 0, width: 0, height: 0 },
+        scale: 1.0,
+        transform: 0,
+        active_workspace: None,
+        special_workspace: None,
+    });
     // Placeholder until the first touch-down fetches fresh geometry; this
     // panel emits no position events before BTN_TOUCH 1, so it is never used
     // for a real gesture.
     let mut tracker =
-        GestureTracker::new(range, coord::Rect { x: 0, y: 0, width: 0, height: 0 });
+        GestureTracker::new(range, init_mon.rect, init_mon.transform, invert);
     let mut sm = TapStateMachine::new(TapConfig::default());
-    let init_mon =
-        fresh_monitor(&state.cfg.monitor).unwrap_or(coord::Rect { x: 0, y: 0, width: 0, height: 0 });
-    let mut feed = EngineFeed::new(range, init_mon);
+    let mut feed = EngineFeed::new(range, &init_mon, invert);
     // Pixel-follow drag session: one per watcher thread; only the thread
     // that recognized the LongPress drives its own session through it.
     let mut driver = DragDriver::new();
@@ -749,7 +855,7 @@ fn run_device(path: &PathBuf, range: DeviceRange, state: &mut RdState) {
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 // idle: long-press timeouts and swipe delivery still need poll()
                 for ev in feed.engine.poll(now_ms()) {
-                    handle_gesture(ev, &feed, &mut driver);
+                    handle_gesture(ev, &feed, &mut driver, &state.cfg.monitor);
                 }
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -782,7 +888,7 @@ fn run_device(path: &PathBuf, range: DeviceRange, state: &mut RdState) {
                 (EventType::ABSOLUTE, MT_TRACKING_ID, -1) => {
                     let slot = feed.cur_slot;
                     for ev in feed.lifted(slot, now) {
-                        handle_gesture(ev, &feed, &mut driver);
+                        handle_gesture(ev, &feed, &mut driver, &state.cfg.monitor);
                     }
                     // nothing held to release: just end the session
                     if feed.live_count() == 0 && driver.is_active() {
@@ -814,11 +920,12 @@ fn run_device(path: &PathBuf, range: DeviceRange, state: &mut RdState) {
                     }
                     last_down_ms = t;
                 }
-                match fresh_monitor(&state.cfg.monitor) {
+                match fresh_monitor_data(&state.cfg.monitor) {
                     Some(m) => {
-                        tracker.set_monitor(m);
-                        down_pos = cached_down_pos(&dev)
-                            .map(|(x, y)| coord::device_to_screen(x, y, range, m));
+                        tracker.set_monitor(m.rect, m.transform);
+                        down_pos = cached_down_pos(&dev).map(|(x, y)| {
+                            coord::device_to_screen(x, y, range, m.rect, m.transform, invert)
+                        });
                         feed.frame_down(m, down_pos);
                     }
                     None => {
@@ -845,7 +952,7 @@ fn run_device(path: &PathBuf, range: DeviceRange, state: &mut RdState) {
         // deliver threshold-crossed swipes promptly (the idle branch covers
         // long-press while no events arrive)
         for ev in feed.engine.poll(now_ms()) {
-            handle_gesture(ev, &feed, &mut driver);
+            handle_gesture(ev, &feed, &mut driver, &state.cfg.monitor);
         }
     }
 }
@@ -867,26 +974,54 @@ struct GestureTracker {
     gesture: Option<((f64, f64), (f64, f64))>,
     range: DeviceRange,
     monitor: coord::Rect,
+    transform: u8,
+    /// top panel's 180-degree libinput calibration
+    invert: bool,
 }
 
 impl GestureTracker {
-    fn new(range: DeviceRange, monitor: coord::Rect) -> Self {
-        Self { pos: BTreeMap::new(), cur_slot: 0, gesture: None, range, monitor }
+    fn new(range: DeviceRange, monitor: coord::Rect, transform: u8, invert: bool) -> Self {
+        Self {
+            pos: BTreeMap::new(),
+            cur_slot: 0,
+            gesture: None,
+            range,
+            monitor,
+            transform,
+            invert,
+        }
     }
 
     /// Refresh the conversion target — the layout changes at runtime, so
     /// run_device fetches fresh geometry on every touch-down.
-    fn set_monitor(&mut self, m: coord::Rect) {
+    fn set_monitor(&mut self, m: coord::Rect, transform: u8) {
         self.monitor = m;
+        self.transform = transform;
     }
 
     // device_to_screen is linear per axis, so each axis converts independently
     fn screen_x(&self, x: f64) -> f64 {
-        coord::device_to_screen(x, 0.0, self.range, self.monitor).0
+        coord::device_to_screen(
+            x,
+            0.0,
+            self.range,
+            self.monitor,
+            self.transform,
+            self.invert,
+        )
+        .0
     }
 
     fn screen_y(&self, y: f64) -> f64 {
-        coord::device_to_screen(0.0, y, self.range, self.monitor).1
+        coord::device_to_screen(
+            0.0,
+            y,
+            self.range,
+            self.monitor,
+            self.transform,
+            self.invert,
+        )
+        .1
     }
 
     fn cancel_gesture(&mut self, sm: &mut TapStateMachine) {
@@ -1103,22 +1238,68 @@ mod tests {
             class: "x".into(),
             rect: coord::Rect { x, y, width: w, height: h },
             floating,
+            workspace_name: Some("1".into()),
+            hidden: false,
         };
         let clients = vec![
             mk("0x1", 0, 0, 800, 600, false),
             mk("0x2", 100, 100, 800, 600, true),
         ];
         // overlap region: last in list (topmost) wins
-        let t = pick_target(&clients, 200.0, 200.0).unwrap();
+        let t = pick_target(&clients, &["1"], 200.0, 200.0).unwrap();
         assert_eq!(t.address, "0x2");
         assert!(t.floating);
         // only the bottom one contains this point
-        let t = pick_target(&clients, 50.0, 50.0).unwrap();
+        let t = pick_target(&clients, &["1"], 50.0, 50.0).unwrap();
         assert_eq!(t.address, "0x1");
         assert!(!t.floating);
         // empty desktop: abort path
-        assert!(pick_target(&clients, 2000.0, 2000.0).is_none());
-        assert!(pick_target(&[], 10.0, 10.0).is_none());
+        assert!(pick_target(&clients, &["1"], 2000.0, 2000.0).is_none());
+        assert!(pick_target(&[], &["1"], 10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn pick_target_filters_workspace_and_hidden() {
+        let mk = |addr: &str, ws: &str, hidden: bool| ipc::Client {
+            address: addr.into(),
+            class: "x".into(),
+            rect: coord::Rect { x: 0, y: 0, width: 800, height: 600 },
+            floating: false,
+            workspace_name: Some(ws.into()),
+            hidden,
+        };
+        let clients = vec![
+            mk("0x1", "1", false),
+            mk("0x2", "2", false),
+            mk("0x3", "1", true),
+        ];
+        assert_eq!(
+            pick_target(&clients, &["1"], 10.0, 10.0).unwrap().address,
+            "0x1"
+        );
+        assert_eq!(
+            pick_target(&clients, &["2"], 10.0, 10.0).unwrap().address,
+            "0x2"
+        );
+        // no client on the active workspace: never fall back to another one
+        assert!(pick_target(&clients, &["3"], 10.0, 10.0).is_none());
+        // without a workspace (older output), hidden clients are still skipped
+        assert_eq!(
+            pick_target(&clients, &[], 10.0, 10.0).unwrap().address,
+            "0x2"
+        );
+
+        // a visible special workspace is a valid target too
+        let with_special = vec![
+            mk("0x1", "1", false),
+            mk("0x4", "special silent", false),
+        ];
+        assert_eq!(
+            pick_target(&with_special, &["1", "special silent"], 10.0, 10.0)
+                .unwrap()
+                .address,
+            "0x4"
+        );
     }
 
     #[test]
@@ -1169,7 +1350,7 @@ mod tests {
     fn lift_frame_ordering_completes_taps() {
         // Regression: tracking-id -1 before BTN_TOUCH 0 must NOT cancel —
         // the triple tap must complete on the third frame.
-        let mut tr = GestureTracker::new(RANGE, MON);
+        let mut tr = GestureTracker::new(RANGE, MON, 0, false);
         let mut sm = TapStateMachine::new(TapConfig::default());
         assert_eq!(tap_frame(&mut tr, &mut sm, 100, 200, 0), TapOutcome::None);
         assert_eq!(tap_frame(&mut tr, &mut sm, 100, 200, 200), TapOutcome::None);
@@ -1181,7 +1362,7 @@ mod tests {
 
     #[test]
     fn gesture_tracks_movement_until_lift() {
-        let mut tr = GestureTracker::new(RANGE, MON);
+        let mut tr = GestureTracker::new(RANGE, MON, 0, false);
         let mut sm = TapStateMachine::new(TapConfig::default());
         assert_eq!(tap_frame(&mut tr, &mut sm, 100, 200, 0), TapOutcome::None);
         assert_eq!(tap_frame(&mut tr, &mut sm, 100, 200, 200), TapOutcome::None);
@@ -1202,7 +1383,7 @@ mod tests {
 
     #[test]
     fn second_contact_cancels_gesture() {
-        let mut tr = GestureTracker::new(RANGE, MON);
+        let mut tr = GestureTracker::new(RANGE, MON, 0, false);
         let mut sm = TapStateMachine::new(TapConfig::default());
         assert_eq!(tap_frame(&mut tr, &mut sm, 100, 200, 0), TapOutcome::None);
         // down frame for finger 0, then a second contact arrives mid-gesture
@@ -1232,7 +1413,7 @@ mod tests {
     /// trigger, at the snapshot position.
     #[test]
     fn down_pos_from_device_state_completes_triple_tap() {
-        let mut tr = GestureTracker::new(RANGE, MON);
+        let mut tr = GestureTracker::new(RANGE, MON, 0, false);
         let mut sm = TapStateMachine::new(TapConfig::default());
         for t in [0u64, 200, 400] {
             tr.on_event(EventType::ABSOLUTE, MT_TRACKING_ID, 7, t, &mut sm, None);
@@ -1263,7 +1444,7 @@ mod tests {
     fn positions_convert_to_screen() {
         let range = DeviceRange { x_min: 0, x_max: 30182, y_min: 0, y_max: 18864 };
         let mon = coord::Rect { x: 0, y: 0, width: 1920, height: 1200 };
-        let mut tr = GestureTracker::new(range, mon);
+        let mut tr = GestureTracker::new(range, mon, 0, false);
         let mut sm = TapStateMachine::new(TapConfig::default());
         assert_eq!(tap_frame(&mut tr, &mut sm, 15091, 9432, 0), TapOutcome::None);
         assert_eq!(tap_frame(&mut tr, &mut sm, 15091, 9432, 200), TapOutcome::None);
@@ -1271,5 +1452,51 @@ mod tests {
             tap_frame(&mut tr, &mut sm, 15091, 9432, 400),
             TapOutcome::Triggered { x: 960.0, y: 600.0 }
         );
+    }
+
+    #[test]
+    fn default_watch_config_inverts_only_the_top_panel() {
+        let cfg = WatchConfig::default();
+        let top = cfg.devices.iter().find(|d| d.monitor == TOP_MONITOR).unwrap();
+        let bottom = cfg.devices.iter().find(|d| d.monitor == BOTTOM_MONITOR).unwrap();
+        assert!(top.invert, "top panel udev calibration is 180 degrees");
+        assert!(!bottom.invert);
+    }
+
+    #[test]
+    fn input_watch_reports_create_attrib_and_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "yb-touchpad-watch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ino = input_watch(&dir);
+        assert!(ino.is_some(), "the watch must be created before scanning");
+
+        std::fs::write(dir.join("event0"), b"").unwrap();
+        assert!(
+            wait_for_input_devices(&mut ino, Duration::from_millis(500)),
+            "CREATE must wake the watcher"
+        );
+
+        let path = dir.join("event0");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o600);
+        std::fs::set_permissions(&path, perms).unwrap();
+        assert!(
+            wait_for_input_devices(&mut ino, Duration::from_millis(500)),
+            "ATTRIB (the udev chmod) must wake the watcher"
+        );
+
+        assert!(
+            !wait_for_input_devices(&mut ino, Duration::from_millis(50)),
+            "an idle timeout must return so the caller rescans"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

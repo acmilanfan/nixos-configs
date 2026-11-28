@@ -285,6 +285,9 @@ struct PadInput {
     /// gesture — the layout changes at runtime)
     mon_name: String,
     mon: coord::Rect,
+    /// Output transform mirrored with `mon`; the bottom panel has no
+    /// calibration inversion (the top panel is handled by the daemon only).
+    transform: u8,
     range: crate::coord::DeviceRange,
     /// authoritative window geometry (mirrored here; SetGeom commands apply
     /// it on the main thread)
@@ -327,9 +330,15 @@ impl PadInput {
         margin: (i32, i32),
         size: (i32, i32),
     ) -> Self {
+        let transform = ipc::monitors()
+            .into_iter()
+            .find(|m| m.name == mon_name)
+            .map(|m| m.transform)
+            .unwrap_or(0);
         Self {
             mon_name,
             mon,
+            transform,
             range,
             margin,
             size,
@@ -368,6 +377,7 @@ impl PadInput {
     fn refresh_monitor(&mut self) {
         if let Some(m) = ipc::monitors().into_iter().find(|m| m.name == self.mon_name) {
             self.mon = m.rect;
+            self.transform = m.transform;
         }
     }
 
@@ -700,11 +710,27 @@ impl PadInput {
                 // snapshot (first finger) or its first x/y pair (later ones)
             }
             (EventType::ABSOLUTE, MT_POSITION_X, v) => {
-                let gx = coord::device_to_screen(v as f64, 0.0, self.range, self.mon).0;
+                let gx = coord::device_to_screen(
+                    v as f64,
+                    0.0,
+                    self.range,
+                    self.mon,
+                    self.transform,
+                    false,
+                )
+                .0;
                 self.note_axis(self.cur_slot, Some(gx), None, t, tx);
             }
             (EventType::ABSOLUTE, MT_POSITION_Y, v) => {
-                let gy = coord::device_to_screen(0.0, v as f64, self.range, self.mon).1;
+                let gy = coord::device_to_screen(
+                    0.0,
+                    v as f64,
+                    self.range,
+                    self.mon,
+                    self.transform,
+                    false,
+                )
+                .1;
                 self.note_axis(self.cur_slot, None, Some(gy), t, tx);
             }
             (EventType::KEY, BTN_TOUCH, 1) => {
@@ -810,8 +836,16 @@ fn spawn_input_thread(
                     if e.event_type() == EventType::KEY && e.code() == BTN_TOUCH && e.value() == 1
                     {
                         input.refresh_monitor();
-                        cached_down_pos(&dev)
-                            .map(|(x, y)| coord::device_to_screen(x, y, range, input.mon))
+                        cached_down_pos(&dev).map(|(x, y)| {
+                            coord::device_to_screen(
+                                x,
+                                y,
+                                range,
+                                input.mon,
+                                input.transform,
+                                false,
+                            )
+                        })
                     } else {
                         None
                     };

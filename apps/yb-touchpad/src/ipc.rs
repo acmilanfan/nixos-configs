@@ -9,9 +9,18 @@ pub const TOUCHPAD_CLASS: &str = "yb-touchpad";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub name: String,
-    /// LOGICAL rect (width/height already divided by scale)
+    /// LOGICAL rect (width/height already divided by scale and swapped for
+    /// 90/270-degree output transforms)
     pub rect: Rect,
     pub scale: f64,
+    /// Hyprland output transform (0-7); raw touch coordinates must be
+    /// rotated the same way before they are mapped onto the rect.
+    pub transform: u8,
+    /// Name of the active workspace on this monitor. Hyprland 0.57's client
+    /// JSON exposes workspace names (no ids), so this is the matching key.
+    pub active_workspace: Option<String>,
+    /// Open special workspace on this monitor, if any (e.g. a scratchpad).
+    pub special_workspace: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +31,10 @@ pub struct Client {
     /// floating windows can be pixel-moved/resized; tiled ones must be
     /// floated first. Absent in older output → false.
     pub floating: bool,
+    /// Workspace name the client lives on. Absent in older output → None.
+    pub workspace_name: Option<String>,
+    /// Hidden clients must never become drag targets. Absent → false.
+    pub hidden: bool,
 }
 
 pub fn run_hyprctl(args: &[&str]) -> Option<String> {
@@ -42,15 +55,41 @@ pub fn parse_monitors(json: &str) -> Vec<Monitor> {
                 .filter_map(|m| {
                     let name = m.get("name")?.as_str()?.to_string();
                     let scale = m.get("scale").and_then(|s| s.as_f64()).unwrap_or(1.0);
+                    let transform =
+                        m.get("transform").and_then(|t| t.as_u64()).unwrap_or(0) as u8;
                     // hyprctl reports PHYSICAL width/height but LOGICAL x/y;
-                    // the rest of the stack works in logical pixels
+                    // the rest of the stack works in logical pixels. A 90/270
+                    // transform swaps the logical width and height.
+                    let mut width = (m.get("width")?.as_i64()? as f64 / scale).round() as i32;
+                    let mut height = (m.get("height")?.as_i64()? as f64 / scale).round() as i32;
+                    if transform & 1 == 1 {
+                        std::mem::swap(&mut width, &mut height);
+                    }
                     let rect = Rect {
                         x: m.get("x")?.as_i64()? as i32,
                         y: m.get("y")?.as_i64()? as i32,
-                        width: (m.get("width")?.as_i64()? as f64 / scale).round() as i32,
-                        height: (m.get("height")?.as_i64()? as f64 / scale).round() as i32,
+                        width,
+                        height,
                     };
-                    Some(Monitor { name, rect, scale })
+                    let active_workspace = m
+                        .get("activeWorkspace")
+                        .and_then(|w| w.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(str::to_string);
+                    let special_workspace = m
+                        .get("specialWorkspace")
+                        .and_then(|w| w.get("name"))
+                        .and_then(|n| n.as_str())
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_string);
+                    Some(Monitor {
+                        name,
+                        rect,
+                        scale,
+                        transform,
+                        active_workspace,
+                        special_workspace,
+                    })
                 })
                 .collect()
         })
@@ -76,7 +115,20 @@ pub fn parse_clients(json: &str) -> Vec<Client> {
                         height: size.get(1)?.as_i64()? as i32,
                     };
                     let floating = c.get("floating").and_then(|f| f.as_bool()).unwrap_or(false);
-                    Some(Client { address, class, rect, floating })
+                    let workspace_name = c
+                        .get("workspace")
+                        .and_then(|w| w.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(str::to_string);
+                    let hidden = c.get("hidden").and_then(|h| h.as_bool()).unwrap_or(false);
+                    Some(Client {
+                        address,
+                        class,
+                        rect,
+                        floating,
+                        workspace_name,
+                        hidden,
+                    })
                 })
                 .collect()
         })
@@ -172,13 +224,23 @@ mod tests {
     }
 
     const MONITORS: &str = r#"[
-        {"name":"eDP-1","x":0,"y":0,"width":1920,"height":1200,"scale":2.0},
-        {"name":"eDP-2","x":1920,"y":0,"width":1920,"height":1200,"scale":2.0}
+        {"name":"eDP-1","x":0,"y":0,"width":1920,"height":1200,"scale":2.0,"transform":0,
+         "activeWorkspace":{"id":11,"name":"11"},
+         "specialWorkspace":{"id":-99,"name":"special silent"}},
+        {"name":"eDP-2","x":1920,"y":0,"width":1920,"height":1200,"scale":2.0,"transform":0,
+         "activeWorkspace":{"id":10,"name":"10"},"specialWorkspace":{"id":0,"name":""}}
+    ]"#;
+
+    const ROTATED: &str = r#"[
+        {"name":"eDP-1","x":0,"y":0,"width":2880,"height":1800,"scale":1.6,"transform":1,
+         "activeWorkspace":{"id":11,"name":"11"}}
     ]"#;
 
     const CLIENTS: &str = r#"[
-        {"address":"0x55f0aaaa","class":"foot","at":[1930,20],"size":[640,480],"pid":123,"floating":true},
-        {"address":"0x55f0bbbb","class":"yb-touchpad","at":[2000,300],"size":[380,280],"pid":456,"floating":false}
+        {"address":"0x55f0aaaa","class":"foot","at":[1930,20],"size":[640,480],"pid":123,"floating":true,
+         "workspace":{"id":10,"name":"10"},"hidden":false},
+        {"address":"0x55f0bbbb","class":"yb-touchpad","at":[2000,300],"size":[380,280],"pid":456,"floating":false,
+         "workspace":{"id":-1337,"name":"yb-pad"},"hidden":false}
     ]"#;
 
     #[test]
@@ -192,6 +254,23 @@ mod tests {
             Rect { x: 1920, y: 0, width: 960, height: 600 }
         );
         assert_eq!(m[1].scale, 2.0);
+        assert_eq!(m[0].transform, 0);
+        assert_eq!(m[0].active_workspace.as_deref(), Some("11"));
+        assert_eq!(m[0].special_workspace.as_deref(), Some("special silent"));
+        assert_eq!(m[1].special_workspace, None);
+    }
+
+    #[test]
+    fn parse_monitors_swaps_size_for_90_degrees() {
+        let m = parse_monitors(ROTATED);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].transform, 1);
+        // 2880x1800 at 1.6 is 1800x1125; a 90-degree transform swaps it
+        assert_eq!(
+            m[0].rect,
+            Rect { x: 0, y: 0, width: 1125, height: 1800 }
+        );
+        assert_eq!(m[0].active_workspace.as_deref(), Some("11"));
     }
 
     #[test]
@@ -208,7 +287,20 @@ mod tests {
         assert_eq!(tp.address, "0x55f0bbbb");
         assert_eq!(tp.rect, Rect { x: 2000, y: 300, width: 380, height: 280 });
         assert!(!tp.floating);
+        assert_eq!(tp.workspace_name.as_deref(), Some("yb-pad"));
+        assert!(!tp.hidden);
         assert!(c.iter().find(|c| c.class == "foot").unwrap().floating);
+    }
+
+    #[test]
+    fn parse_clients_reads_workspace_and_hidden() {
+        let c = parse_clients(
+            r#"[{"address":"0x1","class":"x","at":[1,2],"size":[3,4],
+                 "workspace":{"id":2,"name":"2"},"hidden":true}]"#,
+        );
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].workspace_name.as_deref(), Some("2"));
+        assert!(c[0].hidden);
     }
 
     #[test]
@@ -216,6 +308,8 @@ mod tests {
         let c = parse_clients(r#"[{"address":"0x1","class":"x","at":[1,2],"size":[3,4]}]"#);
         assert_eq!(c.len(), 1);
         assert!(!c[0].floating);
+        assert_eq!(c[0].workspace_name, None);
+        assert!(!c[0].hidden);
     }
 
     #[test]
