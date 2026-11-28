@@ -167,11 +167,11 @@
   mdn (movemouse-accel-down 20 400 1 30)
   mlft (movemouse-accel-left 20 400 1 30)
   mrgt (movemouse-accel-right 20 400 1 30)
-  ;; Scroll (QMK: WHEEL_DELAY=100ms, WHEEL_DELTA=50, max 8x after 100ms)
-  ms-u (mwheel-up 100 50)
-  ms-d (mwheel-down 100 50)
-  ms-l (mwheel-left 100 50)
-  ms-r (mwheel-right 100 50)
+  ;; Scroll: Linux accumulates 120 units per notch; keep a steady 100 ms cadence.
+  ms-u (mwheel-up 100 120)
+  ms-d (mwheel-down 100 120)
+  ms-l (mwheel-left 100 120)
+  ms-r (mwheel-right 100 120)
   ;; Buttons
   mb-l mouseleft
   mb-r mouseright
