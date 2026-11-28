@@ -252,6 +252,15 @@
           ];
         };
 
+      hyprSmoothScrollFor =
+        system:
+        let
+          unstable = unstableFor system;
+        in
+        unstable.callPackage ./nixos/common/pkgs/hypr-smooth-scroll.nix {
+          mkHyprlandPlugin = unstable.hyprlandPlugins.mkHyprlandPlugin;
+        };
+
       overlay-davinci-resolve = _: prev: {
         davinci-resolve-studio = prev.davinci-resolve-studio.override (old: {
           buildFHSEnv =
@@ -287,6 +296,7 @@
               home-manager.users.${linuxUser} = import (hostDir + "/home.nix");
               home-manager.extraSpecialArgs = {
                 inherit unstable inputs secrets;
+                hyprSmoothScroll = hyprSmoothScrollFor system;
                 linuxSystem = system;
               };
             }
@@ -382,6 +392,8 @@
       packages = nixpkgs.lib.genAttrs [ linuxSystem macSystem vmSystem ] (system:
         {
           inherit (pkgsFor system) opencode opencode-telegram-bot;
+        } // nixpkgs.lib.optionalAttrs (system == linuxSystem) {
+          hypr-smooth-scroll = hyprSmoothScrollFor system;
         } // nixpkgs.lib.optionalAttrs (system == macSystem) {
           youtube-org = (pkgsFor system).youtube-org;
           vm-hyprland-image = self.nixosConfigurations.vm-hyprland.config.system.build.images.qemu-efi;
