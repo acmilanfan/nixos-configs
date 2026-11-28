@@ -3,6 +3,7 @@
   pkgs,
   lib,
   unstable,
+  hyprSmoothScroll,
   ...
 }:
 let
@@ -49,9 +50,7 @@ in
     # Whether to enable hyprland-session.target on hyprland startup
     systemd.enable = true;
     configType = "lua";
-    plugins = with pkgs; [
-      # No plugins needed — touch_gestures is built-in as of Hyprland 0.55+
-    ];
+    plugins = [ hyprSmoothScroll ];
     # HM generates the config header (incl. the dbus/systemd session
     # activation hook) and appends our config from dotfiles/
     extraConfig =
@@ -61,6 +60,13 @@ in
   };
 
   xdg.configFile."hypr/hyprsunset.conf".source = ../../../dotfiles/hypr/hyprsunset.conf;
+
+  xdg.configFile."hypr/smooth-scroll.conf".text = ''
+    enabled = 1
+    step = 4
+    duration = 320
+    exclude = steam_app_*, gamescope, *[Rr]etro[Aa]rch*
+  '';
 
   home.file = {
     ".config/waybar/config".source = ../../../dotfiles/waybar/config;
