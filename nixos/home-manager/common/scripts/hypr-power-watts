@@ -14,9 +14,21 @@ else
   exit 0
 fi
 
+status=""
+[ -r "$BAT_PATH/status" ] && status=$(cat "$BAT_PATH/status")
+
+# Charging power is reported with either sign depending on the EC.
+if [ "$status" = "Charging" ] && [ "$micro" -lt 0 ]; then
+  micro=$(( -micro ))
+fi
+
 watts=$(awk -v u="$micro" 'BEGIN { printf "%.1f", u / 1000000 }')
 if awk -v w="$watts" 'BEGIN { exit !(w < 0.1) }'; then
   echo '{"text": "󱐋 AC", "class": "none", "tooltip": "On AC power"}'
+  exit 0
+fi
+if [ "$status" = "Charging" ]; then
+  printf '{"text": "󰂄 %sW charge", "class": "charging", "tooltip": "Charging: %s W into battery"}\n' "$watts" "$watts"
   exit 0
 fi
 class=low
