@@ -328,6 +328,8 @@ hl.bind(mod .. " + SHIFT + C", function()
   }))
   hl.dispatch(hl.dsp.window.center())
 end)
+hl.bind("SUPER + P", hl.dsp.exec_cmd("sh -c 'command -v hypr-quickshell-shell >/dev/null && hypr-quickshell-shell control'"))
+
 hl.bind(mod .. " + CTRL + C", function()
   hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
   hl.dispatch(hl.dsp.window.center())

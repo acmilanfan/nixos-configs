@@ -24,7 +24,16 @@
   xdg.portal.enable = true;
 
   # The Hyprland portal comes from programs.hyprland.portalPackage.
-  xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+  xdg.portal.extraPortals = [
+    pkgs.xdg-desktop-portal-gtk
+    pkgs.xdg-desktop-portal-termfilechooser
+  ];
+
+  # Use Yazi through the terminal file chooser portal. GTK stays as fallback.
+  xdg.portal.config.common."org.freedesktop.impl.portal.FileChooser" = [
+    "termfilechooser"
+    "gtk"
+  ];
 
   # programs.hyprland = {
   #   enable = true;

@@ -11,4 +11,12 @@ entry=$(find -L "$store" -name '*.gpg' -type f 2>/dev/null |
   sed "s#^$store/##; s#\.gpg\$##" | sort |
   vicinae dmenu -p "Pass:" -W 500) || exit 0
 [ -n "$entry" ] || exit 0
+
+if PASSWORD_STORE_DIR="$store" pass show "$entry" 2>/dev/null | grep -q '^otpauth://'; then
+  kind=$(printf 'Password\nOTP' | vicinae dmenu -p "Copy:" -W 300) || exit 0
+  if [ "$kind" = "OTP" ]; then
+    PASSWORD_STORE_DIR="$store" pass otp -c "$entry"
+    exit
+  fi
+fi
 PASSWORD_STORE_DIR="$store" pass show -c "$entry"

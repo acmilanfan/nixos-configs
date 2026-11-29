@@ -56,7 +56,12 @@ else
     hypr-waybar-toggle restart
 fi
 
-# 2. Reload SwayNC
+# 2. Keep the dock available (starts only if installed and not running)
+if command -v hypr-dock >/dev/null 2>&1; then
+    hypr-dock start >/dev/null 2>&1 || true
+fi
+
+# 3. Reload SwayNC
 if command -v swaync-client >/dev/null; then
     swaync-client -R 2>/dev/null || true
     swaync-client -rs 2>/dev/null || true

@@ -77,6 +77,10 @@ ShellRoot {
         target: "shell"
 
         function control(): string {
+            if (root.popover === "control") {
+                root.popover = ""
+                return "ok"
+            }
             root.popoverScreen = Quickshell.screens[0]
             root.popover = "control"
             return "ok"

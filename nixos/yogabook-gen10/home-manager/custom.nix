@@ -18,6 +18,7 @@ in
     quickshellShell
     pkgs.warpd
     pkgs.pass
+    pkgs.passExtensions.pass-otp
     pkgs.nwg-dock-hyprland
     pkgs.xournalpp
   ];

@@ -61,6 +61,15 @@ in
 
   xdg.configFile."hypr/hyprsunset.conf".source = ../../../dotfiles/hypr/hyprsunset.conf;
 
+  xdg.configFile."xdg-desktop-portal-termfilechooser/config".text = ''
+    [filechooser]
+    cmd=${pkgs.xdg-desktop-portal-termfilechooser}/share/xdg-desktop-portal-termfilechooser/yazi-wrapper.sh
+    default_dir=$HOME
+    env=TERMCMD=${pkgs.alacritty}/bin/alacritty -e
+    open_mode=suggested
+    save_mode=suggested
+  '';
+
   xdg.configFile."hypr/smooth-scroll.conf".text = ''
     enabled = 1
     step = 4
