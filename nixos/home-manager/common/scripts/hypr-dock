@@ -2,17 +2,34 @@
 set -euo pipefail
 
 pattern='^([^ ]*/)?nwg-dock-hyprland'
+
+# Prefer the internal top panel. Starting on the focused output put the dock on
+# eDP-2 (the touchpad screen in laptop mode), where it was invisible.
+output=""
+if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  output=$(hyprctl monitors -j 2>/dev/null |
+    jq -r '.[] | select(.name == "eDP-1" and .disabled != true) | .name' 2>/dev/null |
+    head -1 || true)
+fi
+
+# -hd 0 removes the approach-speed check: a slow move to the edge must still
+# open the auto-hidden dock.
+args=(-d -p left -i 32 -a center -hd 0)
+[ -n "$output" ] && args+=(-o "$output")
+
+start_dock() {
+  pgrep -f "$pattern" >/dev/null 2>&1 && return 0
+  setsid nwg-dock-hyprland "${args[@]}" >/dev/null 2>&1 &
+}
+
 case "${1:-toggle}" in
-  start)
-    pgrep -f "$pattern" >/dev/null 2>&1 ||
-      setsid nwg-dock-hyprland -d -p left -i 32 -a center >/dev/null 2>&1 &
-    ;;
+  start) start_dock ;;
   stop) pkill -f "$pattern" 2>/dev/null || true ;;
   toggle)
     if pgrep -f "$pattern" >/dev/null 2>&1; then
       pkill -f "$pattern" 2>/dev/null || true
     else
-      setsid nwg-dock-hyprland -d -p left -i 32 -a center >/dev/null 2>&1 &
+      start_dock
     fi
     ;;
   status)
