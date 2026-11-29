@@ -12,6 +12,7 @@ PanelWindow {
 
     property bool dual: true
     property bool enabled: true
+    property bool barsReady: true
     signal openControlCenter()
     signal openQuickMenu()
     signal openTouchMenu()
@@ -35,7 +36,12 @@ PanelWindow {
     readonly property color muted: "#7f849c"
     readonly property color accent: "#7b5cff"
 
-    visible: enabled && (!bottom || dual)
+    // Keep the layer surface mapped and collapse it instead of unmapping it.
+    // Unmapping and remapping a layer-shell bar is unreliable in Quickshell, so
+    // a hidden bar would flash and could fail to come back.
+    readonly property bool shown: barsReady && enabled && (!bottom || dual)
+
+    visible: true
     anchors {
         top: true
         left: true
@@ -46,8 +52,8 @@ PanelWindow {
         left: 3
         right: 3
     }
-    implicitHeight: 28
-    exclusiveZone: 31
+    implicitHeight: shown ? 28 : 1
+    exclusiveZone: shown ? 31 : 0
     color: "transparent"
     WlrLayershell.namespace: "quickshell-shell"
 

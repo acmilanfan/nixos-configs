@@ -10,6 +10,7 @@ ShellRoot {
     property bool dual: true
     property string popover: ""
     property var popoverScreen: null
+    property bool barsReady: false
 
     readonly property bool tablet: yogaMode !== "dual"
 
@@ -30,6 +31,8 @@ ShellRoot {
         watchChanges: true
         onFileChanged: reload()
         onAdapterUpdated: writeAdapter()
+        onLoaded: root.barsReady = true
+        onLoadFailed: root.barsReady = true
 
         JsonAdapter {
             id: bars
@@ -55,6 +58,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             dual: root.dual
+            barsReady: root.barsReady
             enabled: modelData.name === "eDP-1" ? bars.top
                 : modelData.name === "eDP-2" ? bars.bottom
                 : bars.external
@@ -71,6 +75,13 @@ ShellRoot {
                 controlCenter.detail = "kanata"
             }
         }
+    }
+
+    // Never leave the bars collapsed forever if the state file is missing.
+    Timer {
+        interval: 250
+        running: !root.barsReady
+        onTriggered: root.barsReady = true
     }
 
     IpcHandler {
