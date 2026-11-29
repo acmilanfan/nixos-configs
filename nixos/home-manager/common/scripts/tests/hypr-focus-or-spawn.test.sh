@@ -14,6 +14,7 @@ cat > "$FIXTURE/hyprctl" <<'EOF'
 case "$*" in
     '-j clients'|'clients -j') cat "$FIXTURE/clients.json" ;;
     '-j activeworkspace'|'activeworkspace -j') cat "$FIXTURE/workspace.json" ;;
+    '-j monitors'|'monitors -j') printf '[{"width":2880,"height":1800,"scale":1.6,"focused":true}]\n' ;;
     dispatch\ *) shift; printf '%s\n' "$*" >> "$FIXTURE/dispatch" ;;
     *) exit 2 ;;
 esac
@@ -40,8 +41,14 @@ spawned_once() {
 workspace '{"id":7,"name":"7"}'
 clients '[{"class":"orgindex","title":"ORGINDEX-AGENDA","address":"0xabc","mapped":true}]'
 run orgindex AGENDA true
-[[ $(dispatches) == $'hl.dsp.focus({window = \'address:0xabc\'})\nhl.dsp.window.move({workspace = \"7\"})\nhl.dsp.window.float({action = \'enable\'})\nhl.dsp.window.center()' ]]
+[[ $(dispatches) == $'hl.dsp.focus({window = \'address:0xabc\'})\nhl.dsp.window.move({workspace = \"7\"})\nhl.dsp.window.float({action = \'enable\'})\nhl.dsp.window.center({window = \'address:0xabc\'})' ]]
 [[ ! -e "$FIXTURE/spawned" ]]
+
+# --size resizes the matched window to 80%% of the focused monitor.
+clients '[{"class":"firefox","title":"Weekenduo","address":"0xabc","mapped":true}]'
+run --size 0.8 firefox weekenduo true
+grep -qx "hl.dsp.window.resize({x = 1440, y = 900, window = 'address:0xabc'})" "$FIXTURE/dispatch"
+grep -qx "hl.dsp.window.center({window = 'address:0xabc'})" "$FIXTURE/dispatch"
 
 # Titles are matched case-insensitively even with quotes, tabs, and newlines.
 clients '[{"class":"orgindex","title":"he said \"AGENDA\"\tnow\nAGENDA","address":"0xdef","mapped":true}]'

@@ -100,7 +100,7 @@ check(":alt + slash", "exec_cmd", "hypr-commands")
 check(":alt + i", "exec_cmd", "hypr-focus-window")
 check(":alt + a", "exec_cmd", "hypr-ai-agents --menu")
 check(":alt + y", "exec_cmd",
-  [[hypr-focus-or-spawn yazi YAZI "alacritty --class yazi --title YAZI -e yazi"]])
+  [[hypr-focus-or-spawn --size 0.8 yazi YAZI "alacritty --class yazi --title YAZI -e yazi"]])
 check(":alt + ctrl + a", "exec_cmd", "yb-mode layout")
 check(":alt + space", "exec_cmd", "hypr-touch-menu")
 check(":alt + n", "exec_cmd", "swaync-client -t -sw")

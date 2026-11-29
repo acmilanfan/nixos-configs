@@ -1,17 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: hypr-focus-or-spawn <class> <title_regex> <command...>
+# Usage: hypr-focus-or-spawn [--size N] <class> <title_regex> <command...>
+size=""
+if [[ "${1:-}" == "--size" ]]; then
+  size=${2:-}
+  shift 2
+fi
 class=$1
 title=$2
 shift 2
 
+find_window() {
+  jq -r --arg class "$class" --arg title "$title" '
+    [ .[] | select(.mapped == true and .class == $class
+        and ((.title // "") | test($title; "i"))) ]
+    | first | .address // empty' <<< "$1"
+}
+
+resize_and_center() {
+  local address=$1 dims w h
+  [[ -n "$size" ]] || return 0
+  dims=$(hyprctl -j monitors | jq -r --argjson n "$size" '
+    .[] | select(.focused)
+    | "\((.width / .scale * $n) | floor) \((.height / .scale * $n) | floor)"')
+  read -r w h <<< "$dims"
+  [[ -n "$w" && -n "$h" ]] || return 0
+  hyprctl dispatch "hl.dsp.window.resize({x = $w, y = $h, window = 'address:$address'})"
+  hyprctl dispatch "hl.dsp.window.center({window = 'address:$address'})"
+}
+
 # Pass inputs to jq as data; never splice them into the program.
 clients=$(hyprctl -j clients) || exit 1
-address=$(jq -r --arg class "$class" --arg title "$title" '
-  [ .[] | select(.mapped == true and .class == $class
-      and ((.title // "") | test($title; "i"))) ]
-  | first | .address // empty' <<< "$clients") || exit 1
+address=$(find_window "$clients") || exit 1
 
 if [[ -n "$address" ]]; then
   # Special workspaces have negative ids; their names are the stable selector.
@@ -20,7 +41,21 @@ if [[ -n "$address" ]]; then
   hyprctl dispatch "hl.dsp.focus({window = 'address:$address'})"
   hyprctl dispatch "hl.dsp.window.move({workspace = $selector})"
   hyprctl dispatch "hl.dsp.window.float({action = 'enable'})"
-  hyprctl dispatch "hl.dsp.window.center()"
+  resize_and_center "$address"
+  hyprctl dispatch "hl.dsp.window.center({window = 'address:$address'})"
 else
   setsid sh -c "$*" >/dev/null 2>&1 &
+  if [[ -n "$size" ]]; then
+    for _ in $(seq 50); do
+      clients=$(hyprctl -j clients 2>/dev/null || true)
+      address=$(find_window "$clients" 2>/dev/null || true)
+      [[ -n "$address" ]] && break
+      sleep 0.2
+    done
+    if [[ -n "$address" ]]; then
+      hyprctl dispatch "hl.dsp.window.float({action = 'enable', window = 'address:$address'})"
+      resize_and_center "$address"
+      hyprctl dispatch "hl.dsp.window.center({window = 'address:$address'})"
+    fi
+  fi
 fi

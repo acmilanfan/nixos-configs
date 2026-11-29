@@ -239,29 +239,29 @@ hl.bind(mod .. " + SHIFT + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle all"))
 
 -- Orgmode/terminal
 hl.bind(mod .. " + SHIFT + O", function()
-  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn orgindex AGENDA "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-AGENDA -e zsh -c 'nvim --cmd \"cd ~/org/life\" -c \"lua require(\\\"orgmode.api.agenda\\\").agenda({span = 1})\" -c \"autocmd VimEnter * ++once lua vim.defer_fn(function() for _, buf in ipairs(vim.api.nvim_list_bufs()) do if vim.api.nvim_buf_get_option(buf, \\\"filetype\\\") ~= \\\"orgagenda\\\" then vim.api.nvim_buf_delete(buf, {force = true}) end end end, 200)\"'"]=]))
+  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn --size 0.6 orgindex AGENDA "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-AGENDA -e zsh -c 'nvim --cmd \"cd ~/org/life\" -c \"lua require(\\\"orgmode.api.agenda\\\").agenda({span = 1})\" -c \"autocmd VimEnter * ++once lua vim.defer_fn(function() for _, buf in ipairs(vim.api.nvim_list_bufs()) do if vim.api.nvim_buf_get_option(buf, \\\"filetype\\\") ~= \\\"orgagenda\\\" then vim.api.nvim_buf_delete(buf, {force = true}) end end end, 200)\"'"]=]))
 end)
 
 hl.bind(mod .. " + SHIFT + W", function()
-  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn orgindex WORK "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-WORK -e zsh -c 'cd ~/org/life && vim ~/org/life/work/work.org'"]=]))
+  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn --size 0.6 orgindex WORK "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-WORK -e zsh -c 'cd ~/org/life && vim ~/org/life/work/work.org'"]=]))
 end)
 
 hl.bind(mod .. " + SHIFT + D", function()
-  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn orgindex DUMP "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-DUMP -e zsh -c 'cd ~/org/life && vim ~/org/life/dump.org'"]=]))
+  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn --size 0.6 orgindex DUMP "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-DUMP -e zsh -c 'cd ~/org/life && vim ~/org/life/dump.org'"]=]))
 end)
 
 hl.bind(mod .. " + SHIFT + Y", function()
-  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn orgindex YOUTUBE "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-YOUTUBE -e zsh -c 'cd ~/org/consume && vim ~/org/consume/youtube/youtube1.org'"]=]))
+  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn --size 0.6 orgindex YOUTUBE "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-YOUTUBE -e zsh -c 'cd ~/org/consume && vim ~/org/consume/youtube/youtube1.org'"]=]))
 end)
 
 -- PWA
 hl.bind(mod .. " + SHIFT + Z", function()
-  hl.dispatch(hl.dsp.exec_cmd([[hypr-focus-or-spawn firefox weekenduo "firefox --new-window 'https://weekenduo.app'"]]))
+  hl.dispatch(hl.dsp.exec_cmd([[hypr-focus-or-spawn --size 0.8 firefox weekenduo "firefox --new-window 'https://weekenduo.app'"]]))
 end)
 
 -- Yazi file manager: reuse its floating window, or spawn it in a terminal.
 hl.bind(mod .. " + Y", hl.dsp.exec_cmd(
-  [[hypr-focus-or-spawn yazi YAZI "alacritty --class yazi --title YAZI -e yazi"]]))
+  [[hypr-focus-or-spawn --size 0.8 yazi YAZI "alacritty --class yazi --title YAZI -e yazi"]]))
 
 -- Window management
 hl.bind(mod .. " + SHIFT + Q", hl.dsp.window.close())
@@ -274,7 +274,7 @@ hl.bind(mod .. " + SHIFT + CTRL + F", function()
 end)
 hl.bind(mod .. " + P", hl.dsp.exec_cmd("hypr-commands"))
 hl.bind(mod .. " + S", hl.dsp.workspace.toggle_special())
-hl.bind(mod .. " + SHIFT + S", hl.dsp.window.move({ workspace = "special silent" }))
+hl.bind(mod .. " + SHIFT + S", hl.dsp.window.move({ workspace = "special", follow = false }))
 hl.bind(mod .. " + U", hl.dsp.focus({ urgent_or_last = true }))
 
 hl.bind(mod .. " + C", hl.dsp.window.center())
@@ -606,7 +606,6 @@ end)
 
 -- weekenduo
 hl.window_rule({ match = { title = ".*weekenduo.*" }, float = true })
-hl.window_rule({ match = { title = ".*weekenduo.*" }, size = { 1000, 650 } })
 hl.window_rule({ match = { title = ".*weekenduo.*" }, center = true })
 
 -- orgindex

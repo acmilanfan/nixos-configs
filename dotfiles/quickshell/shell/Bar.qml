@@ -133,6 +133,14 @@ PanelWindow {
                     }
 
                     ScriptLabel {
+                        visible: text !== ""
+                        command: "hyprctl -j clients | jq -r 'if ([.[] | select(.workspace.id < 0)] | length) > 0 then \"S\" else \"\" end'"
+                        interval: 2
+                        textColor: bar.accent
+                        leftCommand: 'hyprctl dispatch "hl.dsp.workspace.toggle_special()"'
+                    }
+
+                    ScriptLabel {
                         visible: bar.monitor && bar.monitor.focused
                         command: "hyprctl -j activewindow | jq -r '(.title // \"\")[0:38]'"
                         interval: 2
