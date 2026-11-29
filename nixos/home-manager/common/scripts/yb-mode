@@ -87,7 +87,8 @@ write_state() {
 ensure_wayland_env() {
     local info
     if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export XDG_RUNTIME_DIR
     fi
     if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] &&
         [ -d "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE" ]; then
@@ -303,10 +304,10 @@ pad_live_pid() {
 }
 
 close_pad() {
-    local pid i
+    local pid
     pid=$(pad_live_pid) || return 0
     kill -TERM "$pid" 2>/dev/null || true
-    for i in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.05
     done

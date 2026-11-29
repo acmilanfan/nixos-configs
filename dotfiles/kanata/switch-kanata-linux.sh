@@ -3,8 +3,6 @@
 CONFIG_DIR="$HOME/.config/kanata"
 ACTIVE_CONFIG="$CONFIG_DIR/active_config.kbd"
 
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
-
 type=$1
 
 case $type in

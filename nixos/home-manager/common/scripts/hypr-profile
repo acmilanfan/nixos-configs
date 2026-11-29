@@ -60,12 +60,14 @@ set_monitor_disable() { hyprctl eval "hl.monitor({output='$1',disabled=true})"; 
 
 rotate_monitor() {
     local mon=$1
-    local mon_info=$(hyprctl monitors -j | jq -r ".[] | select(.name == \"$mon\")")
+    local mon_info
+    mon_info=$(hyprctl monitors -j | jq -r ".[] | select(.name == \"$mon\")")
     [[ -z "$mon_info" ]] && return
-    local current_trans=$(echo "$mon_info" | jq -r '.transform')
-    local current_x=$(echo "$mon_info" | jq -r '.x')
-    local current_y=$(echo "$mon_info" | jq -r '.y')
-    local current_scale=$(echo "$mon_info" | jq -r '.scale')
+    local current_trans current_x current_y current_scale
+    current_trans=$(echo "$mon_info" | jq -r '.transform')
+    current_x=$(echo "$mon_info" | jq -r '.x')
+    current_y=$(echo "$mon_info" | jq -r '.y')
+    current_scale=$(echo "$mon_info" | jq -r '.scale')
     [[ "$current_trans" == "null" || -z "$current_trans" ]] && current_trans=0
     local new_trans=$(( (current_trans + 1) % 4 ))
     echo "$new_trans" > "$ROT_CACHE_DIR/$mon"
@@ -76,7 +78,8 @@ rotate_monitor() {
 
 rescue_pinned() {
     sleep 0.5
-    local active_ws=$(hyprctl activeworkspace -j | jq -r '.id')
+    local active_ws
+    active_ws=$(hyprctl activeworkspace -j | jq -r '.id')
     local target_bottom=false
     hyprctl monitors -j | jq -e '.[] | select(.name == "eDP-2")' > /dev/null && target_bottom=true
     for addr in $(hyprctl clients -j | jq -r '.[] | select(.pinned == true) | .address'); do

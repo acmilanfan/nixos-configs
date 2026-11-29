@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-TOUCH_DEVICE="INGENIC Gadget Serial and keyboard Touchscreen"
-
 # Set coordinate transformation matrices
 set_touch_top() {
     xinput set-prop "INGENIC Gadget Serial and keyboard Touchscreen Top" "Coordinate Transformation Matrix" 1 0 0 0 0.5 0 0 0 1

@@ -56,8 +56,7 @@ require_hyprland() {
 }
 
 wait_locked() {
-  local i
-  for i in $(seq 1 $((TIMEOUT * 10))); do
+  for _ in $(seq 1 $((TIMEOUT * 10))); do
     locked && return 0
     sleep 0.1
   done
@@ -65,8 +64,7 @@ wait_locked() {
 }
 
 wait_unlocked() {
-  local i
-  for i in $(seq 1 $((TIMEOUT * 10))); do
+  for _ in $(seq 1 $((TIMEOUT * 10))); do
     locked || return 0
     sleep 0.1
   done
@@ -74,13 +72,13 @@ wait_unlocked() {
 }
 
 reap_stale() {
-  local i pids
+  local pids
   pids=$(pgrep -x "$PROC" || true)
   [ -n "$pids" ] || return 0
 
   log "reaping stale ${PROC} process(es): $(printf '%s' "$pids" | tr '\n' ' ')"
   pkill -x "$PROC" 2>/dev/null || true
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     pgrep -x "$PROC" >/dev/null || return 0
     sleep 0.1
   done

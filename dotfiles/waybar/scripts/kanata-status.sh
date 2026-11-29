@@ -7,7 +7,7 @@ ACTIVE_CONFIG="$HOME/.config/kanata/active_config.kbd"
 # Check if Yoga Book BT keyboard is present.
 # Returns 0 if found, 1 if not.
 yogabook_keyboard_present() {
-    local in_kbd=0 kbd_name=""
+    local kbd_name=""
     while IFS= read -r line; do
         case "$line" in
             N:*)

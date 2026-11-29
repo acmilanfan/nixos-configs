@@ -18,7 +18,7 @@ esac
 DP="${DISPLAYPLACER:-/opt/homebrew/bin/displayplacer}"
 list=$("$DP" list)
 
-b_id="" b_w=0 b_h=0 b_main=0 e_id="" e_w=0 e_h=0 e_main=0 externals=0
+b_id="" b_w=0 b_h=0 e_id="" e_w=0 e_h=0 e_main=0 externals=0
 id="" type="" w=0 h=0
 while IFS= read -r line; do
   case "$line" in
@@ -29,7 +29,7 @@ while IFS= read -r line; do
       main=0
       [[ $line == *"main display"* ]] && main=1
       if [[ $type == *"built in"* ]]; then
-        b_id=$id b_w=$w b_h=$h b_main=$main
+        b_id=$id b_w=$w b_h=$h
       else
         externals=$((externals + 1))
         if [[ -z $e_id ]]; then e_id=$id e_w=$w e_h=$h e_main=$main; fi

@@ -4,7 +4,6 @@ set -euo pipefail
 # Usage: hypr-quickshell-shell start|stop|toggle|restart|status
 #        hypr-quickshell-shell bars-on|bars-off
 unit=quickshell-shell.service
-waybar_pattern='^([^ ]*/)?waybar -c .*config-hypr'
 shell_pattern='^([^ ]*/)?quickshell -c shell'
 
 service_enabled() { systemctl --user is-enabled --quiet "$unit" 2>/dev/null; }

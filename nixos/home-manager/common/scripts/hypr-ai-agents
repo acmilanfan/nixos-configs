@@ -21,7 +21,7 @@ get_agents() {
 
   local MAX_PRIO=0 STATUS="idle" C_COUNT=0 G_COUNT=0 A_COUNT=0 O_COUNT=0
 
-  while IFS='|' read -r pane_id state type project cwd title; do
+  while IFS='|' read -r pane_id state type _; do
     [ -z "$pane_id" ] && continue
     [[ "$type" == "Claude" ]] && ((C_COUNT++))
     [[ "$type" == "Gemini" ]] && ((G_COUNT++))

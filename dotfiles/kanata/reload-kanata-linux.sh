@@ -15,7 +15,7 @@ case $ACTION in
         fi
 
         echo "Waiting for kanata to start..."
-        for i in {1..10}; do
+        for _ in {1..10}; do
             if systemctl --user is-active kanata &>/dev/null || systemctl is-active kanata &>/dev/null; then
                 echo "Kanata is running."
                 exit 0
