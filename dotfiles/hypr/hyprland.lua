@@ -367,9 +367,17 @@ hl.bind(mod .. " + Space", hl.dsp.exec_cmd("hypr-touch-menu"))
 -- Cycle the scrolling layout column through 50/70/100%; no-op elsewhere.
 hl.bind(mod .. " + R", hl.dsp.layout("colresize +conf"))
 
--- Resize binds (master layout)
-hl.bind(mod .. " + H", hl.dsp.layout("mfact -0.02"), { repeating = true })
-hl.bind(mod .. " + L", hl.dsp.layout("mfact +0.02"), { repeating = true })
+-- Resize binds (master layout). mfact is the master width, so a focused slave
+-- grows when mfact shrinks; invert to keep H narrower and L wider per window.
+local function adjust_mfact(delta)
+  local w = hl.get_active_window()
+  if w and w.layout and w.layout.is_master == false then
+    delta = -delta
+  end
+  hl.dispatch(hl.dsp.layout("mfact " .. (delta > 0 and "+0.02" or "-0.02")))
+end
+hl.bind(mod .. " + H", function() adjust_mfact(-0.02) end, { repeating = true })
+hl.bind(mod .. " + L", function() adjust_mfact(0.02) end, { repeating = true })
 hl.bind(mod .. " + CTRL + K", hl.dsp.layout("orientationleft"))
 hl.bind(mod .. " + CTRL + J", hl.dsp.layout("orientationright"))
 
