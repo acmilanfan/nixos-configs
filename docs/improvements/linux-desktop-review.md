@@ -8,10 +8,12 @@ service (`6c4021e`), hyprlock inheriting the start lock (`ad2c380`).
 
 > **Status (2026-11-29):** the nine main issues below are fixed and committed
 > (`5e82e54`, `d9eadf1`, `30b0402`, `259186d`, `5f3fe80`, `0782f7a`,
-> `35e98b8`). Item 8's transform code is committed; its on-device
-> tap/rotation check is still pending. The hardcoded UID, stale sshd comment,
-> and cross-host brightness commands are also fixed. Suspend-during-SSH, the
-> CI/docker trust boundary, and broad hidraw access remain open.
+> `35e98b8`). The on-device item 8 check is complete: transform 0 and 90°
+> drags follow the finger. It also showed that Hyprland overrides the top
+> panel's udev 180° matrix with its identity touchdevice transform, so the
+> daemon's top inversion was removed. The hardcoded UID, stale sshd comment,
+> cross-host brightness commands, SSH-aware idle suspend, and broad hidraw
+> access are also fixed. The CI/docker trust boundary remains open.
 
 Most severe first. Each item: where, what goes wrong, a fix to start from.
 `scripts/…` means `nixos/home-manager/common/scripts/…`; `hyprland.nix` is
@@ -105,18 +107,21 @@ Most severe first. Each item: where, what goes wrong, a fix to start from.
 - **Fix:** filter by the monitor's `activeWorkspace.id` and `!hidden`, or use
   `hyprctl activewindow -j`.
 
-### 8. Rotation and the top panel's calibration are ignored (code confirmed, effect on the device not)
+### 8. Rotation and the top panel's calibration are ignored (fixed; on-device check 2026-11-29)
 
 - **Where:** `src/coord.rs` (`device_to_screen`), `src/ipc.rs` (monitor size),
   `src/watch.rs` (raw evdev reads); `nixos/yogabook-gen10/configs/env.nix`
   (`LIBINPUT_CALIBRATION_MATRIX="-1 0 1 0 -1 1 0 0 1"` on the top touchscreen).
 - **What:** raw coordinates map linearly onto the unrotated monitor size, but
   hypr-iio-rotate applies transforms 1–3 to both panels, so taps, edge swipes
-  and pad hit-tests land in the wrong place when rotated. The daemon also never
-  applies the top panel's 180° calibration, so top-screen gestures may come out
-  mirrored.
-- **Fix:** read the monitor `transform` and apply rotation and inversion
-  before `device_to_screen`.
+  and pad hit-tests land in the wrong place when rotated. The review originally
+  assumed the top panel's 180° calibration also had to be applied.
+- **Fix:** read the monitor `transform` and apply the wlroots rotation before
+  `device_to_screen`. Do **not** apply the top panel's udev 180° matrix:
+  Hyprland's identity touchdevice transform overrides it.
+- **On-device result (2026-11-29):** with the top inversion removed,
+  three-finger drags followed the finger at transform 0 and 90°; the
+  output-transform dimensions and mapping were correct.
 
 ### 9. A re-plugged touchscreen can be missed for good
 
@@ -130,10 +135,10 @@ Most severe first. Each item: where, what goes wrong, a fix to start from.
 
 ## Smaller
 
-- **Suspend during remote sessions (open):** hypridle's 1800 s
-  `systemctl suspend` ignores SSH activity, so yogabook/t480 suspend in the
-  middle of a Tailscale SSH session. Hold a `systemd-inhibit` while sshd
-  sessions exist, and mention it in `docs/remote-access.md`.
+- **Suspend during remote sessions (fixed 2026-11-29):** the 30-minute hypridle
+  suspend now runs `hypr-suspend-if-no-ssh`, which skips while an SSH
+  connection to port 22 is established; `docs/remote-access.md` documents it.
+  Lid-close and explicit suspend are unchanged.
 - **Yoga Book commands on every host (fixed 2026-11-29):** the hypridle
   listeners now guard `set-sync-brightness` / `restore-sync-brightness` with
   `command -v`, so they no-op on t480 and vm-hyprland.
@@ -145,9 +150,9 @@ Most severe first. Each item: where, what goes wrong, a fix to start from.
   the `docker` group (`nixos/common/ci-runner/default.nix`), so any CI job is
   effectively root on yogabook. Fine only while no untrusted MR/fork pipelines
   run there.
-- **hidraw access (open):** `nixos/common/services.nix` gives every hidraw
-  device mode 0660 group `users` (raw keyboard and FIDO access); the
-  Vial-specific rule on the line above already covers the stated need.
+- **hidraw access (fixed 2026-11-29):** the broad hidraw rule was removed; only
+  the Vial-specific rule remains. FIDO still gets `uaccess` from systemd's
+  `70-uaccess.rules`.
 
 ## shellcheck status
 
