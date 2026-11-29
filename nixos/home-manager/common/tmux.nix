@@ -180,7 +180,8 @@ let
       done
     fi
 
-    lsof_bin="$(command -v lsof 2>/dev/null || true)"
+    lsof_bin="${pkgs.lsof}/bin/lsof"
+    [ -x "$lsof_bin" ] || lsof_bin="$(command -v lsof 2>/dev/null || true)"
     [ -n "$lsof_bin" ] || [ ! -x /usr/sbin/lsof ] || lsof_bin=/usr/sbin/lsof
     if [ -n "$lsof_bin" ]; then
       for pid in $(pgrep -x agy 2>/dev/null); do
