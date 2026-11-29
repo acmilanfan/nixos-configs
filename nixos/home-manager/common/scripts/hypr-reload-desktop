@@ -19,12 +19,26 @@ echo "🔄 Reloading desktop components..."
 # 1. Restart the bar. The Quickshell service is enabled only on the Yoga
 # Book; restarting it reloads the new QML without bringing Waybar back.
 if systemctl --user is-enabled --quiet quickshell-shell.service 2>/dev/null; then
-    # Activation can restart the unit at the same time, which cancels this job.
-    # Verify afterwards and start it only if neither job left it running.
-    systemctl --user restart quickshell-shell.service >/dev/null 2>&1 || true
-    sleep 0.5
-    systemctl --user is-active --quiet quickshell-shell.service ||
-        systemctl --user start quickshell-shell.service >/dev/null 2>&1 || true
+    qml_dir="$HOME/.config/quickshell/shell"
+    hash_file="${XDG_RUNTIME_DIR:-/tmp}/quickshell-qml.sha256"
+    current=""
+    if [ -d "$qml_dir" ]; then
+        current=$(cat "$qml_dir"/*.qml 2>/dev/null | sha256sum | cut -d' ' -f1)
+    fi
+    previous=$(cat "$hash_file" 2>/dev/null || true)
+
+    if [ "$current" != "$previous" ] ||
+        ! systemctl --user is-active --quiet quickshell-shell.service; then
+        # Activation can restart the unit at the same time, which cancels this
+        # job. Verify afterwards and start it only if neither job left it up.
+        systemctl --user restart quickshell-shell.service >/dev/null 2>&1 || true
+        sleep 0.5
+        systemctl --user is-active --quiet quickshell-shell.service ||
+            systemctl --user start quickshell-shell.service >/dev/null 2>&1 || true
+        if systemctl --user is-active --quiet quickshell-shell.service; then
+            printf '%s\n' "$current" > "$hash_file"
+        fi
+    fi
 else
     # pkill -USR2 sometimes kills waybar if there are config issues, so a full
     # restart is more reliable for nixos-rebuild.
