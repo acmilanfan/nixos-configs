@@ -13,7 +13,8 @@ service (`6c4021e`), hyprlock inheriting the start lock (`ad2c380`).
 > panel's udev 180° matrix with its identity touchdevice transform, so the
 > daemon's top inversion was removed. The hardcoded UID, stale sshd comment,
 > cross-host brightness commands, SSH-aware idle suspend, and broad hidraw
-> access are also fixed. The CI/docker trust boundary remains open.
+> access are also fixed. The CI/docker trust boundary and a full SSH sleep
+> inhibitor are deferred (see below).
 
 Most severe first. Each item: where, what goes wrong, a fix to start from.
 `scripts/…` means `nixos/home-manager/common/scripts/…`; `hyprland.nix` is
@@ -153,10 +154,17 @@ Most severe first. Each item: where, what goes wrong, a fix to start from.
   `$XDG_RUNTIME_DIR/ssh-agent` instead of `/run/user/1000/ssh-agent`.
 - **Stale comment (fixed 2026-11-29):** `nixos/vm-hyprland/configs/ssh.nix` now
   notes that the real hosts also run key-only sshd for remote access.
-- **CI runner and docker (open):** the `weekenduo-ci` shell-executor user is in
-  the `docker` group (`nixos/common/ci-runner/default.nix`), so any CI job is
-  effectively root on yogabook. Fine only while no untrusted MR/fork pipelines
-  run there.
+- **CI runner and docker (deferred):** the `weekenduo-ci` shell-executor user is
+  in the `docker` group (`nixos/common/ci-runner/default.nix`), so any CI job is
+  effectively root on yogabook. Fine while only trusted pipelines run there.
+  The longer-term options are rootless Docker or a restricted Docker socket
+  proxy; decide when the runner trust model is revisited.
+- **Full SSH sleep inhibitor (deferred):** `hypr-suspend-if-no-ssh` only skips
+  the 30-minute hypridle suspend. Lid-close and explicit suspend can still
+  sleep the host during an SSH session. A persistent
+  `systemd-inhibit --what=sleep --mode=block` service while port 22 has
+  established sessions is the next step; it needs a defined owner, process
+  lifetime, and shutdown/restart behavior.
 - **hidraw access (fixed 2026-11-29):** the broad hidraw rule was removed; only
   the Vial-specific rule remains. FIDO still gets `uaccess` from systemd's
   `70-uaccess.rules`.
