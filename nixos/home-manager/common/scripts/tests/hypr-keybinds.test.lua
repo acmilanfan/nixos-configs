@@ -56,6 +56,14 @@ local function invoke(key)
   return calls
 end
 
+local function invoke_window(key, window)
+  calls = {}
+  state.window = window
+  local action = get(key)
+  assert(type(action) == "function", key .. " should be a function")
+  action()
+  return calls
+end
 check(":alt + shift + space", "window.float", { action = "toggle" })
 check(":alt + shift + 0", "window.move", { workspace = "10" })
 check(":alt + shift + minus", "exec_cmd", "hyprctl eval \"hl.config({ cursor = { zoom_factor = 1 } })\"")
@@ -77,14 +85,6 @@ check(":alt + ctrl + l", "layout", "orientationleft")
 check(":alt + ctrl + j", "layout", "orientationright")
 check(":alt + ctrl + k", "layout", "orientationleft")
 assert(flags(":alt + h").repeating and flags(":alt + l").repeating)
-local function invoke_window(key, window)
-  calls = {}
-  state.window = window
-  local action = get(key)
-  assert(type(action) == "function", key .. " should be a function")
-  action()
-  return calls
-end
 for key, step in pairs({ h = { -40, 0 }, l = { 40, 0 }, k = { 0, -40 }, j = { 0, 40 } }) do
   equal(invoke_window(":alt + shift + " .. key, { floating = true }), {
     { name = "window.resize", args = { x = step[1], y = step[2], relative = true } },
