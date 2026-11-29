@@ -83,11 +83,11 @@ show_menu() {
   rows=$(ai-agent-list)
 
   if [ -z "$rows" ]; then
-    echo "No AI agents running" | vicinae dmenu -W 550 >/dev/null
+    echo "No AI agents running" | vicinae dmenu -W 900 >/dev/null
     return
   fi
 
-  choice=$(printf '%s\n' "$rows" | awk -F'|' '{printf "%s  %s  %s: %s%s\n", $1, $2, $3, $4, ($6 != "" ? "  —  " $6 : "")}' | vicinae dmenu -W 550)
+  choice=$(printf '%s\n' "$rows" | awk -F'|' '{printf "%s  %s  %s: %s%s\n", $1, $2, $3, $4, ($6 != "" ? "  —  " $6 : "")}' | vicinae dmenu -W 900)
   [ -z "$choice" ] && return
   pane_id=$(echo "$choice" | awk '{print $1}')
   focus_agent "$pane_id"
