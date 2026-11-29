@@ -1,0 +1,19 @@
+--- a/hypr.go
++++ b/hypr.go
+@@ -139,6 +139,16 @@
+ }
+ 
+ func focusWindow(address string) {
++	// Hyprland's focus dispatcher warps the pointer to the middle of the
++	// target window. The dock should leave it where the user clicked, so
++	// save the position and restore it after focusing.
++	pos, _ := hyprctl("cursorpos")
++	defer func() {
++		var x, y int
++		if _, err := fmt.Sscanf(string(pos), "%d,%d", &x, &y); err == nil {
++			hyprctl(fmt.Sprintf("dispatch hl.dsp.cursor.move({ x = %d, y = %d })", x, y))
++		}
++	}()
+ 	lua := fmt.Sprintf("dispatch hl.dsp.focus({ window = 'address:%s' })", address)
+ 	legacy := fmt.Sprintf("dispatch focuswindow address:%s ", address)
+ 	dispatch(lua, legacy)

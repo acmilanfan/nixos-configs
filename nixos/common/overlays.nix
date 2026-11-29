@@ -51,6 +51,16 @@ final: prev: {
 
   yb-touchpad = final.callPackage ./pkgs/yb-touchpad.nix { };
 
+  # nwg-dock 0.4.11 focuses through Hyprland's Lua dispatcher, which warps
+  # the pointer to the window centre. Restore the pointer after a dock click.
+  nwg-dock-hyprland =
+    if final.stdenv.hostPlatform.isLinux && prev.nwg-dock-hyprland.version == "0.4.11" then
+      prev.nwg-dock-hyprland.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./pkgs/nwg-dock-hyprland/keep-cursor.patch ];
+      })
+    else
+      prev.nwg-dock-hyprland;
+
   # Top-anchored wvkbd for the Yoga Book virtual-keyboard mode.
   wvkbd-top = prev.wvkbd.overrideAttrs (old: {
     pname = "wvkbd-top";
