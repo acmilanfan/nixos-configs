@@ -242,7 +242,9 @@ does not require exposing their web/API ports.
   `no-sleep on` keeps it running with the lid closed, and `no-sleep off` restores
   normal sleep. This is system-wide and affects battery use; enable it deliberately.
   On Linux, keep the destination awake using its existing power settings; this
-  change does not override lid/suspend behavior.
+  change does not override lid/suspend behavior. The desktop's 30-minute idle
+  suspend is skipped while an SSH connection to port 22 is established
+  (`hypr-suspend-if-no-ssh`); lid-close and explicit suspend are unchanged.
 - The Linux profile uses host-wide loose reverse-path filtering for compatibility
   with Tailscale policy routing. It is less strict than NixOS's default and has
   not been shown necessary on these two laptops; testing stricter filtering is

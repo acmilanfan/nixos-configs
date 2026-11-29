@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Skip hypridle's desktop idle suspend while an SSH client is connected to this
+# host. Lid-close and explicit suspend are handled by logind and are unchanged.
+#
+# This runs as the 1800 s hypridle listener; it is not a sleep inhibitor.
+set -uo pipefail
+
+if command -v ss >/dev/null 2>&1 &&
+    ss -Htn state established 'sport = :22' 2>/dev/null | grep -q .; then
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -u low "Suspend skipped" "An SSH session is active" || true
+    fi
+    exit 0
+fi
+
+systemctl suspend

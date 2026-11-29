@@ -20,6 +20,9 @@ let
   hyprlock-absence = pkgs.writeShellScriptBin "hyprlock-absence" (
     lib.readFile ./scripts/hyprlock-absence
   );
+  hypr-suspend-if-no-ssh = pkgs.writeShellScriptBin "hypr-suspend-if-no-ssh" (
+    lib.readFile ./scripts/hypr-suspend-if-no-ssh
+  );
   # hyprlock's "Scan Face" button; read by the hyprlock-proximity service.
   # Per-user runtime dir rather than a predictable /tmp path.
   hyprlock-face-trigger = pkgs.writeShellScript "hyprlock-face-trigger" ''
@@ -279,7 +282,7 @@ in
         }
         {
           timeout = 1800;
-          on-timeout = "systemctl suspend";
+          on-timeout = "${hypr-suspend-if-no-ssh}/bin/hypr-suspend-if-no-ssh";
         }
       ];
     };
@@ -338,6 +341,7 @@ in
     hypridle
     hyprlock
     hyprlock-session
+    hypr-suspend-if-no-ssh
     libnotify
     wlogout
     wdisplays
