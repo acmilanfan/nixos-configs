@@ -57,8 +57,20 @@ PanelWindow {
         return values
     }
 
-    onDetailChanged: if (wifiDevice) wifiDevice.scannerEnabled = detail === "wifi"
+    onDetailChanged: {
+        if (wifiDevice)
+            wifiDevice.scannerEnabled = detail === "wifi"
+        if (visible)
+            focusFirst()
+    }
     onPasswordPromptChanged: if (passwordPrompt) passwordInput.forceActiveFocus()
+    onPageChanged: if (visible) focusFirst()
+
+    function focusFirst() {
+        const next = focusScope.nextItemInFocusChain()
+        if (next)
+            next.forceActiveFocus(Qt.TabFocusReason)
+    }
     onVisibleChanged: {
         if (!visible)
             detail = ""
@@ -107,7 +119,7 @@ PanelWindow {
     exclusiveZone: 0
     color: "transparent"
     WlrLayershell.namespace: "quickshell-control-center"
-    WlrLayershell.keyboardFocus: cc.visible ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: cc.visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     PwObjectTracker {
         objects: Pipewire.defaultAudioSink ? [Pipewire.defaultAudioSink] : []
@@ -422,6 +434,10 @@ PanelWindow {
         id: focusScope
         anchors.fill: parent
         focus: true
+        Keys.onRightPressed: cc.focusFirst()
+        Keys.onDownPressed: cc.focusFirst()
+        Keys.onLeftPressed: cc.focusFirst()
+        Keys.onUpPressed: cc.focusFirst()
         Keys.onEscapePressed: {
             if (cc.detail.length > 0)
                 cc.detail = ""
