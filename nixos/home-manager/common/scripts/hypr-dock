@@ -14,7 +14,7 @@ fi
 
 # -hd 0 removes the approach-speed check: a slow move to the edge must still
 # open the auto-hidden dock.
-args=(-d -p left -i 32 -a center -hd 0)
+args=(-d -p left -i 40 -a center -hd 0 -ml 8 -mt 8 -mb 8)
 [ -n "$output" ] && args+=(-o "$output")
 
 start_dock() {

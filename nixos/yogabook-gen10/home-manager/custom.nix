@@ -1,4 +1,4 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, unstable, ... }:
 let
   quickshellShell = pkgs.writeShellScriptBin "hypr-quickshell-shell"
     (lib.readFile ../../home-manager/common/scripts/hypr-quickshell-shell);
@@ -18,11 +18,12 @@ in
     quickshellShell
     pkgs.pass
     pkgs.passExtensions.pass-otp
-    pkgs.nwg-dock-hyprland
+    unstable.nwg-dock-hyprland
     pkgs.xournalpp
   ];
 
   xdg.configFile = {
+    "nwg-dock-hyprland/style.css".source = ../../../dotfiles/nwg-dock/style.css;
     "quickshell/shell/shell.qml".source = ../../../dotfiles/quickshell/shell/shell.qml;
     "quickshell/shell/Bar.qml".source = ../../../dotfiles/quickshell/shell/Bar.qml;
     "quickshell/shell/ScriptLabel.qml".source = ../../../dotfiles/quickshell/shell/ScriptLabel.qml;

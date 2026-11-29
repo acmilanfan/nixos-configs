@@ -1,0 +1,41 @@
+/* macOS-like floating dock for nwg-dock-hyprland.
+   A translucent rounded panel; Hyprland blurs the nwg-dock layer. */
+window {
+  background: rgba(28, 28, 34, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 20px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+}
+
+#box {
+  padding: 8px;
+}
+
+button, image {
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: #f2f2f7;
+}
+
+button {
+  padding: 4px;
+  margin: 2px 0;
+  border-radius: 12px;
+  transition: background-color 140ms ease;
+}
+
+button:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+button:active {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+/* The running-app marker sits on the inner edge of a vertical dock. */
+#active {
+  background-color: rgba(255, 255, 255, 0.10);
+  border-left: 3px solid rgba(255, 255, 255, 0.82);
+  border-radius: 3px;
+}

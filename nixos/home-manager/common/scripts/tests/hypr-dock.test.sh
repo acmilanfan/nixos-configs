@@ -44,6 +44,8 @@ wait_log() {
 wait_log || { echo "dock did not start" >&2; exit 1; }
 args=$(cat "$FIXTURE/dock.log")
 [[ "$args" == *"-hd 0"* ]] || { echo "missing -hd 0: $args" >&2; exit 1; }
+[[ "$args" == *"-i 40"* ]] || { echo "missing -i 40: $args" >&2; exit 1; }
+[[ "$args" == *"-ml 8"* ]] || { echo "missing -ml 8: $args" >&2; exit 1; }
 [[ "$args" == *"-o eDP-1"* ]] || { echo "missing -o eDP-1: $args" >&2; exit 1; }
 
 # If the internal panel is absent, let nwg-dock use the focused output.

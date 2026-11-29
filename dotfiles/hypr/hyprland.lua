@@ -744,6 +744,7 @@ hl.window_rule({ match = { float = false, workspace = "f[1]" }, rounding = 0 })
 -- --- LAYER RULES ---
 hl.layer_rule({ match = { namespace = "wvkbd" }, above_lock = 2 })
 hl.layer_rule({ match = { namespace = "wvkbd-mobintl" }, above_lock = 2 })
+hl.layer_rule({ match = { namespace = "nwg-dock" }, blur = true })
 
 -- ================================================================================
 -- --- PLUGIN: TOUCH GESTURES (TODO: fix API for this Hyprland version) ---
