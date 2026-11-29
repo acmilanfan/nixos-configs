@@ -262,9 +262,9 @@ inherent Linux limitations:
   [`hypr-ai-agents`](../nixos/home-manager/common/scripts/hypr-ai-agents) counts
   Claude/Gemini/Antigravity, but not OpenCode. Its focusing path also does not
   use the newer shared title-based helper.
-- **Warpd:** the Linux configuration starts it daemon-style, while upstream
-  documents [Wayland-specific limitations](https://github.com/rvaiya/warpd#wayland),
-  including no daemon mode. That integration needs revisiting.
+- **Warpd:** Linux uses `wl-kbptr` instead, because warpd's Wayland support
+  documents [limitations](https://github.com/rvaiya/warpd#wayland) that make
+  it unreliable under Hyprland. Warpd remains the macOS pointer tool.
 - **Window behavior:** Linux uses Alacritty as its default launcher, and the
   shortcuts/layout semantics differ from NanoWM.
 - **Gestures/overview:** parts of the Hyprland gesture and overview

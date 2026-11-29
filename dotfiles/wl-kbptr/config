@@ -1,0 +1,20 @@
+# wl-kbptr configuration for the Yoga Book
+# Docs: https://github.com/moverest/wl-kbptr
+
+[general]
+modes=tile,bisect
+cancellation_status_code=0
+
+[mode_tile]
+label_color=#ffffffdd
+label_select_color=#7b5cffdd
+unselectable_bg_color=#16161f66
+selectable_bg_color=#7b5cff44
+selectable_border_color=#7b5cffcc
+label_font_family=sans-serif
+label_font_size=10 50% 100
+label_symbols=abcdefghijklmnopqrstuvwxyz
+
+[mode_bisect]
+pointer_color=#7b5cffcc
+pointer_size=20

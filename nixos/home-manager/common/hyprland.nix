@@ -61,6 +61,8 @@ in
 
   xdg.configFile."hypr/hyprsunset.conf".source = ../../../dotfiles/hypr/hyprsunset.conf;
 
+  xdg.configFile."wl-kbptr/config".source = ../../../dotfiles/wl-kbptr/config;
+
   xdg.configFile."xdg-desktop-portal-termfilechooser/config".text = ''
     [filechooser]
     cmd=${pkgs.xdg-desktop-portal-termfilechooser}/share/xdg-desktop-portal-termfilechooser/yazi-wrapper.sh
@@ -389,21 +391,8 @@ in
     (writeShellScriptBin "hypr-idle-inhibit" (lib.readFile ./scripts/hypr-idle-inhibit))
     wlinhibit
     wtype
+    wl-kbptr
   ];
-
-  systemd.user.services.warpd = {
-    Unit = {
-      Description = "A modal keyboard-driven pointer manipulation tool";
-      After = [ "graphical-session.target" ];
-    };
-    Service = {
-      ExecStart = "${pkgs.warpd}/bin/warpd -f";
-      Restart = "always";
-    };
-    Install = {
-      WantedBy = [ "graphical-session.target" ];
-    };
-  };
 
   systemd.user.services.hyprlock-proximity = {
     Unit = {

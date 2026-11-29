@@ -365,10 +365,10 @@ end
 hl.bind(mod .. " + Escape", hl.dsp.exec_cmd("hypr-previous-workspace"))
 hl.bind(mod .. " + V", hl.dsp.focus({ window = "title:^(Picture-in-Picture)$" }))
 
--- warpd pointer control (matches the macOS bindings)
-hl.bind(mod .. " + X", hl.dsp.exec_cmd("warpd --hint --oneshot"))
-hl.bind(mod .. " + SHIFT + X", hl.dsp.exec_cmd("warpd --normal --oneshot"))
-hl.bind(mod .. " + SUPER + X", hl.dsp.exec_cmd("warpd --grid --oneshot"))
+-- Keyboard pointer control (matches the macOS warpd bindings)
+hl.bind(mod .. " + X", hl.dsp.exec_cmd("wl-kbptr"))
+hl.bind(mod .. " + SHIFT + X", hl.dsp.exec_cmd("wl-kbptr -o modes=bisect"))
+hl.bind(mod .. " + SUPER + X", hl.dsp.exec_cmd("wl-kbptr -o modes=tile"))
 
 -- Notifications
 hl.bind(mod .. " + N", hl.dsp.exec_cmd("swaync-client -t -sw"))

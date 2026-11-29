@@ -16,14 +16,11 @@ in
   home.packages = [
     pkgs.quickshell
     quickshellShell
-    pkgs.warpd
     pkgs.pass
     pkgs.passExtensions.pass-otp
     pkgs.nwg-dock-hyprland
     pkgs.xournalpp
   ];
-
-  xdg.configFile."warpd/config".source = ../../../dotfiles/warpd/config;
 
   xdg.configFile = {
     "quickshell/shell/shell.qml".source = ../../../dotfiles/quickshell/shell/shell.qml;
