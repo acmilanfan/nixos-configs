@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
 
-# Only run if Hyprland is active
-if [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
-    exit 0
+# The start-hyprland watchdog relaunches Hyprland after crashes with socket
+# handover, so long-lived shells keep env pointing at dead instances. Shells
+# that live outside the compositor's process tree (the systemd-managed tmux
+# server, SSH) have no signature at all, and tmux's update-environment does
+# not carry it. Trust the inherited signature only if it answers, otherwise
+# pick the newest runtime directory that does.
+SIG_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr"
+live=""
+if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] &&
+    hyprctl version >/dev/null 2>&1; then
+    live=$HYPRLAND_INSTANCE_SIGNATURE
+else
+    for candidate in $(ls -t "$SIG_DIR" 2>/dev/null); do
+        if HYPRLAND_INSTANCE_SIGNATURE=$candidate hyprctl version >/dev/null 2>&1; then
+            live=$candidate
+            break
+        fi
+    done
 fi
 
-# The start-hyprland watchdog relaunches Hyprland after crashes with socket
-# handover, so long-lived shells keep env pointing at dead instances.
-# Resolve the live one if the inherited signature no longer exists.
-SIG_DIR="/run/user/$(id -u)/hypr"
-if [ ! -d "$SIG_DIR/$HYPRLAND_INSTANCE_SIGNATURE" ]; then
-    LIVE=$(ls -t "$SIG_DIR" 2>/dev/null | head -1)
-    [ -n "$LIVE" ] && export HYPRLAND_INSTANCE_SIGNATURE="$LIVE"
-fi
+# Only run if there is a live compositor to talk to (TTY, SSH, another
+# desktop, or a stale socket from a crashed instance).
+[ -n "$live" ] || exit 0
+export HYPRLAND_INSTANCE_SIGNATURE=$live
 
 echo "🔄 Reloading desktop components..."
 
