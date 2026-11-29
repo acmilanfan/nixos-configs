@@ -244,6 +244,11 @@ restore_dual_workspaces() {
 
 enforce_top_only() {
     local focused
+    # eDP-2 can be disabled by a top-screen-only profile. Never leave the
+    # touchpad window behind on eDP-1 when its monitor disappears.
+    if ! monitor_exists "$BOTTOM_MONITOR"; then
+        close_pad
+    fi
     top_rules_ok || set_workspace_rules_top
     if [ -n "$(numeric_workspaces_on "$BOTTOM_MONITOR")" ]; then
         move_workspaces_to_top
@@ -349,9 +354,11 @@ pad_geometry() {
 
 open_pad() {
     local signal=$1 geom cx cy pw ph
+    # Close any previous pad first: if eDP-2 is disabled (top-screen-only),
+    # pad_geometry is empty and an old window must not survive on eDP-1.
+    close_pad
     geom=$(pad_geometry "$signal") || return 0
     read -r cx cy pw ph <<< "$geom"
-    close_pad
     spawn_detached yb-touchpad window "$cx" "$cy" --size "${pw}x${ph}"
     sleep 0.2
 }

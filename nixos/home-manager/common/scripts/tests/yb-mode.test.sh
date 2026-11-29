@@ -417,6 +417,33 @@ cat > "$STATE/workspaces.json" <<'JSON'
 ]
 JSON
 
+# --- eDP-2 disappearing closes a stale pad --------------------------------
+cp "$STATE/monitors.json" "$STATE/monitors.both.json"
+set_signal 1
+"$YB_MODE" laptop >/dev/null
+: > "$LOG"
+YB_MODE_POLL_SECONDS=0.05 "$YB_MODE" daemon >/dev/null &
+DAEMON_PID=$!
+wait_for_log 'for i=1,20 do hl.workspace_rule'
+# Simulate a pad window that was opened while eDP-2 was still present.
+"$SHIM/yb-touchpad" window 900 1366 --size 1760x433 &
+PAD_PID=$!
+for _ in {1..100}; do [ -r "$RUN/yb-touchpad/pid" ] && break; sleep 0.02; done
+jq 'map(select(.name != "eDP-2"))' "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+  mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+for _ in {1..100}; do kill -0 "$PAD_PID" 2>/dev/null || break; sleep 0.02; done
+if kill -0 "$PAD_PID" 2>/dev/null; then
+  printf 'FAIL daemon closes the pad when eDP-2 disappears\n'
+  FAIL=1
+else
+  printf 'PASS daemon closes the pad when eDP-2 disappears\n'
+fi
+kill "$PAD_PID" 2>/dev/null || true
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=""
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+
 # --- SUPER+M cycle ---------------------------------------------------------
 set_signal 0
 "$YB_MODE" auto >/dev/null

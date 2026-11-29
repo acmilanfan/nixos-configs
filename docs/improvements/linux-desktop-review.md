@@ -133,6 +133,13 @@ Most severe first. Each item: where, what goes wrong, a fix to start from.
   the unit looks healthy.
 - **Fix:** watch before scanning, add ATTRIB to the mask, rescan periodically.
 
+## Follow-up fixes (2026-11-29)
+
+- **Top-screen-only pad:** with eDP-2 disabled, the pad window could be
+  pinned to eDP-1 using stale eDP-2 geometry. `yb-touchpad window` now refuses
+  to create a pad without eDP-2, and `yb-mode` closes a stale pad when eDP-2
+  disappears. Verified live with eDP-2 disabled.
+
 ## Smaller
 
 - **Suspend during remote sessions (fixed 2026-11-29):** the 30-minute hypridle
