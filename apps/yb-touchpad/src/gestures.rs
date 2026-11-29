@@ -289,8 +289,9 @@ impl GestureEngine {
             return None;
         }
         let live: Vec<&Finger> = self.fingers.values().filter(|f| !f.lifted).collect();
-        // 1-finger long-press is unused: do not emit.
-        if !(2..=5).contains(&live.len()) {
+        // Two fingers are reserved for app pinch-to-zoom; 1/2-finger
+        // long-press is unused and must not emit.
+        if !(3..=5).contains(&live.len()) {
             return None;
         }
         let f0 = self.first_t?;
@@ -305,8 +306,8 @@ impl GestureEngine {
 }
 
 /// Shell command for a gesture event; "" means NO command (the caller logs
-/// instead of executing). LongPress 2/3 intentionally map to "" — Task 12
-/// wires the interactive drag from the emitted event.
+/// instead of executing). LongPress 3/4 intentionally map to "" — `watch.rs`
+/// turns them into the interactive window move/resize drag.
 pub fn action_for(event: &GestureEvent) -> &'static str {
     match *event {
         GestureEvent::Tap { fingers: 3 } => "hypr-touch-action",
@@ -784,12 +785,14 @@ mod tests {
     }
 
     #[test]
-    fn longpress2_exactly_once() {
+    fn longpress2_reserved_for_pinch() {
         let mut e = eng();
         do_longpress_hold(&mut e, 2);
         assert!(e.poll(499).is_empty());
-        assert_eq!(e.poll(501), vec![GestureEvent::LongPress { fingers: 2 }]);
-        assert!(e.poll(900).is_empty());
+        assert!(
+            e.poll(900).is_empty(),
+            "two fingers must stay available for app pinch-to-zoom"
+        );
     }
 
     #[test]
@@ -809,15 +812,15 @@ mod tests {
     #[test]
     fn longpress_at_500ms_boundary_quiet() {
         let mut e = eng();
-        do_longpress_hold(&mut e, 2);
+        do_longpress_hold(&mut e, 3);
         assert!(e.poll(500).is_empty());
-        assert_eq!(e.poll(501), vec![GestureEvent::LongPress { fingers: 2 }]);
+        assert_eq!(e.poll(501), vec![GestureEvent::LongPress { fingers: 3 }]);
     }
 
     #[test]
     fn longpress_cancelled_by_motion() {
         let mut e = eng();
-        do_longpress_hold(&mut e, 2);
+        do_longpress_hold(&mut e, 3);
         e.on_move(0, 530.0, 500.0, 200);
         assert!(e.poll(600).is_empty());
     }
@@ -825,9 +828,9 @@ mod tests {
     #[test]
     fn longpress_jitter_14px_ok() {
         let mut e = eng();
-        do_longpress_hold(&mut e, 2);
+        do_longpress_hold(&mut e, 3);
         e.on_move(0, 514.0, 500.0, 200);
-        assert_eq!(e.poll(600), vec![GestureEvent::LongPress { fingers: 2 }]);
+        assert_eq!(e.poll(600), vec![GestureEvent::LongPress { fingers: 3 }]);
     }
 
     #[test]
@@ -916,7 +919,8 @@ mod tests {
     #[test]
     fn action_longpress() {
         assert_eq!(action_for(&GestureEvent::LongPress { fingers: 5 }), "wlogout");
-        // 2/3 are Task 12 interactive drags: no shell command here
+        // 3/4 are interactive drags handled by watch.rs; 2 is reserved for
+        // app pinch-to-zoom and never reaches this table.
         assert_eq!(action_for(&GestureEvent::LongPress { fingers: 2 }), "");
         assert_eq!(action_for(&GestureEvent::LongPress { fingers: 3 }), "");
         assert_eq!(action_for(&GestureEvent::LongPress { fingers: 4 }), "");

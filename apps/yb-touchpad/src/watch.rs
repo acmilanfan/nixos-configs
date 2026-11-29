@@ -329,7 +329,7 @@ fn cached_down_pos(dev: &Device) -> Option<(f64, f64)> {
 }
 
 /// Shell commands run via `sh -c` in a spawned thread — never block the
-/// event loop. LongPress 2/3 never reach here: `handle_gesture` intercepts
+/// event loop. LongPress 3/4 never reach here: `handle_gesture` intercepts
 /// them for the interactive uinput drag. Unmapped gestures log one line per
 /// gesture (events fire at most once per gesture, so this cannot spam).
 fn dispatch_gesture(ev: &gestures::GestureEvent) {
@@ -342,8 +342,18 @@ fn dispatch_gesture(ev: &gestures::GestureEvent) {
     }
 }
 
-/// Gesture entry point for the device loop: LongPress 2/3 start a
-/// pixel-follow drag (LongPress 2 = window move, 3 = resize). The compositor
+/// Long-press drag kind: three fingers move a window, four resize it.
+/// Two fingers are deliberately absent: they belong to app pinch-to-zoom.
+fn longpress_drag(fingers: u8) -> Option<bool> {
+    match fingers {
+        3 => Some(false),
+        4 => Some(true),
+        _ => None,
+    }
+}
+
+/// Gesture entry point for the device loop: LongPress 3/4 start a
+/// pixel-follow drag (3 = window move, 4 = resize). The compositor
 /// is driven directly through move/resize dispatches — the BTN-held
 /// interactive drag needs real mousebind context hyprctl cannot provide.
 /// Only one drag session at a time; further LongPress events while a session
@@ -361,7 +371,11 @@ fn handle_gesture(
     monitor_name: &str,
 ) {
     match ev {
-        gestures::GestureEvent::LongPress { fingers } if fingers == 2 || fingers == 3 => {
+        gestures::GestureEvent::LongPress { fingers } => {
+            let Some(resize) = longpress_drag(fingers) else {
+                dispatch_gesture(&ev);
+                return;
+            };
             let Some((x, y)) = feed.primary_pos() else {
                 eprintln!("yb-touchpad: {ev:?} with no live position; drag skipped");
                 return;
@@ -415,7 +429,7 @@ fn handle_gesture(
                 eprintln!("yb-touchpad: floating tiled window {}", t.address);
                 ipc::dispatch("hl.dsp.window.float()");
             }
-            driver.start(fingers == 3, slot, x, y, t.rect.width, t.rect.height, Instant::now());
+            driver.start(resize, slot, x, y, t.rect.width, t.rect.height, Instant::now());
             eprintln!(
                 "yb-touchpad: {ev:?} drag started at ({} {})",
                 x.round() as i32,
@@ -519,7 +533,7 @@ impl DispatchThrottle {
 }
 
 /// Pixel-follow drag session: drives windows directly through compositor
-/// move/resize dispatches (LongPress 2 = move, 3 = resize). After the warp +
+/// move/resize dispatches (LongPress 3 = move, 4 = resize). After the warp +
 /// target resolution, finger motion accumulates here and flushes at most
 /// every 40ms: relative deltas for move, absolute sizes from the press-time
 /// anchor for resize (absolute, not incremental — resize is absolute in
@@ -1158,6 +1172,14 @@ mod tests {
 
     fn drive_session() -> DragDriver {
         DragDriver::new()
+    }
+
+    #[test]
+    fn longpress_drag_moves_with_three_and_resizes_with_four() {
+        assert_eq!(longpress_drag(2), None, "two fingers belong to app pinch");
+        assert_eq!(longpress_drag(3), Some(false), "three fingers move a window");
+        assert_eq!(longpress_drag(4), Some(true), "four fingers resize a window");
+        assert_eq!(longpress_drag(5), None);
     }
 
     #[test]
