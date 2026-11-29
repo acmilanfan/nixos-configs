@@ -28,9 +28,8 @@ ShellRoot {
     FileView {
         id: barsState
         path: Quickshell.env("HOME") + "/.local/state/quickshell-bars.json"
-        watchChanges: true
-        onFileChanged: reload()
-        onAdapterUpdated: writeAdapter()
+        atomicWrites: true
+        onAdapterUpdated: writeTimer.restart()
         onLoaded: root.barsReady = true
         onLoadFailed: root.barsReady = true
 
@@ -40,6 +39,15 @@ ShellRoot {
             property bool bottom: true
             property bool external: true
         }
+    }
+
+    // Toggling all three flags at once fires one adapter update per property.
+    // Writing each update raced itself and left stale values on disk, so wait
+    // for the batch to settle and write the final state once.
+    Timer {
+        id: writeTimer
+        interval: 50
+        onTriggered: barsState.writeAdapter()
     }
 
     function open(page, screen) {
@@ -120,29 +128,40 @@ ShellRoot {
         }
 
         function bars(mode: string): string {
+            // eDP-2 is the touchpad in laptop/virtual-laptop mode. Its bar is
+            // intentionally unavailable there, so leave the saved bottom state
+            // alone; otherwise a toggle in laptop mode would hide the bar after
+            // switching back to dual-screen mode.
+            const dual = root.dual
             if (mode === "all-on") {
                 bars.top = true
-                bars.bottom = true
                 bars.external = true
+                if (dual) bars.bottom = true
             } else if (mode === "all-off") {
                 bars.top = false
-                bars.bottom = false
                 bars.external = false
+                if (dual) bars.bottom = false
             } else if (mode === "top") {
                 bars.top = !bars.top
             } else if (mode === "bottom") {
-                bars.bottom = !bars.bottom
+                if (dual) bars.bottom = !bars.bottom
             } else if (mode === "external") {
                 bars.external = !bars.external
             } else if (mode === "all") {
-                const show = !(bars.top || bars.bottom || bars.external)
+                const show = dual
+                    ? !(bars.top || bars.bottom || bars.external)
+                    : !(bars.top || bars.external)
                 bars.top = show
-                bars.bottom = show
                 bars.external = show
+                if (dual) bars.bottom = show
             } else if (mode === "both") {
-                const show = !(bars.top && bars.bottom)
-                bars.top = show
-                bars.bottom = show
+                if (dual) {
+                    const show = !(bars.top && bars.bottom)
+                    bars.top = show
+                    bars.bottom = show
+                } else {
+                    bars.top = !bars.top
+                }
             }
             return "ok"
         }
