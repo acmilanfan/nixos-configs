@@ -28,7 +28,8 @@
   '';
 
   services.udev.extraRules = ''
+    # Only the Vial keyboard needs raw hidraw access. Do not grant every
+    # hidraw device to users: that also exposes raw keyboards and other HID.
     KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{serial}=="*vial:f64c2b3c*", MODE="0660", GROUP="users", TAG+="uaccess", TAG+="udev-acl"
-    KERNEL=="hidraw*", SUBSYSTEM=="hidraw", MODE="0660", GROUP="users", TAG+="uaccess", TAG+="udev-acl"
   '';
 }
