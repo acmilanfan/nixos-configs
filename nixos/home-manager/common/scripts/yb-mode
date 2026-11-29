@@ -152,6 +152,24 @@ rescue_bottom_windows() {
     done
 }
 
+# Special workspaces are exempt from monitor-bound workspace rules and can
+# stay shown on eDP-2 with their floating windows above the black backdrop but
+# under the translucent pad layer. Move the shown special workspace to the top
+# screen, like the numeric workspaces, so nothing remains on the pad screen.
+monitor_special_workspace() {
+    hyprctl monitors -j 2>/dev/null |
+        jq -r --arg mon "$1" '.[] | select(.name == $mon) | .specialWorkspace.name // ""' 2>/dev/null |
+        head -n1
+}
+
+move_special_workspace_to_top() {
+    local name quoted
+    name=$(monitor_special_workspace "$BOTTOM_MONITOR")
+    [ -n "$name" ] || return 0
+    quoted=$(printf '%s' "$name" | jq -Rr @json)
+    hypr_eval "hl.dispatch(hl.dsp.workspace.move({ workspace = $quoted, monitor = \"$TOP_MONITOR\" }))"
+}
+
 top_rules_ok() {
     local top bad
     read -r top bad <<< "$(hyprctl workspacerules -j 2>/dev/null |
@@ -230,6 +248,7 @@ enforce_top_only() {
         move_workspaces_to_top
     fi
     rescue_bottom_windows
+    move_special_workspace_to_top
     focused=$(hyprctl monitors -j 2>/dev/null |
         jq -r '.[] | select(.focused) | .name' 2>/dev/null) || focused=""
     if [ "$focused" = "$BOTTOM_MONITOR" ]; then
@@ -370,6 +389,7 @@ apply_layout() {
             set_workspace_rules_top
             move_workspaces_to_top
             rescue_bottom_windows
+            move_special_workspace_to_top
             ;;
     esac
 }

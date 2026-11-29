@@ -116,9 +116,11 @@ chmod +x "$SHIM"/*
 cat > "$STATE/monitors.json" <<'JSON'
 [
   {"id":0,"name":"eDP-1","x":0,"y":0,"width":2880,"height":1800,"scale":1.6,"focused":true,
-   "activeWorkspace":{"id":11,"name":"11"}},
+   "activeWorkspace":{"id":11,"name":"11"},
+   "specialWorkspace":{"address":"","type":"","name":""}},
   {"id":1,"name":"eDP-2","x":0,"y":1130,"width":2880,"height":1800,"scale":1.6,"focused":false,
-   "activeWorkspace":{"id":10,"name":"10"}}
+   "activeWorkspace":{"id":10,"name":"10"},
+   "specialWorkspace":{"address":"","type":"","name":""}}
 ]
 JSON
 
@@ -224,6 +226,12 @@ set_bottom_transform() {
     "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
     mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
 }
+set_bottom_special() {
+  jq --arg name "$1" \
+    'map(if .name == "eDP-2" then .specialWorkspace = {address: $name, type: (if $name == "" then "" else "special" end), name: $name} else . end)' \
+    "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+    mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+}
 
 # --- signal mapping ---------------------------------------------------------
 set_signal 2
@@ -295,6 +303,18 @@ check_not_contains "laptop leaves the placeholder workspace alone" 'workspace.mo
 check_contains "laptop returns focus to the top screen" 'focus({ monitor = "eDP-1" })'
 check_contains "laptop rescues windows from the bottom screen" 'window.move({ monitor = "eDP-1", window = "0xabc" })'
 
+# A shown special workspace is not covered by the monitor-bound workspace
+# rules; it must follow the other bottom-screen content to eDP-1.
+set_bottom_special 'special:special'
+: > "$LOG"
+mode_apply laptop
+check_contains "laptop moves a shown bottom special workspace to the top" 'workspace.move({ workspace = "special:special", monitor = "eDP-1" })'
+set_bottom_special ''
+
+: > "$LOG"
+mode_apply laptop
+check_not_contains "laptop leaves an empty special workspace alone" 'workspace.move({ workspace = "special:special"'
+
 : > "$LOG"
 set_signal 1
 mode_apply laptop
@@ -339,10 +359,13 @@ check_not_contains "dual leaves the bottom bar to the Quickshell shell" 'config-
 set_signal 2
 "$YB_MODE" auto >/dev/null
 cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
+set_bottom_special 'special:special'
 : > "$LOG"
 "$YB_MODE" layout >/dev/null
 check_contains "layout reapplies the current mode's rules" 'for i=1,20 do hl.workspace_rule'
 check_contains "layout merges workspaces in laptop mode" 'workspace.move({ workspace = 1, monitor = "eDP-1" })'
+check_contains "layout moves a shown bottom special workspace to the top" 'workspace.move({ workspace = "special:special", monitor = "eDP-1" })'
+set_bottom_special ''
 check_not_contains "layout does not respawn the pad" 'yb-touchpad window'
 check_not_contains "layout does not black the screen again" 'swaybg -o eDP-2'
 
@@ -359,6 +382,9 @@ YB_MODE_POLL_SECONDS=0.05 "$YB_MODE" daemon >/dev/null &
 DAEMON_PID=$!
 wait_for_log 'for i=1,20 do hl.workspace_rule'
 : > "$LOG"
+# A special workspace shown on eDP-2 after the daemon already applied the
+# mode must be picked up by the steady-state enforcement as well.
+set_bottom_special 'special:demo'
 cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
 cat > "$STATE/workspaces.json" <<'JSON'
 [
@@ -368,15 +394,17 @@ cat > "$STATE/workspaces.json" <<'JSON'
 ]
 JSON
 if wait_for_log 'for i=1,20 do hl.workspace_rule' &&
-  wait_for_log 'workspace.move({ workspace = 7, monitor = "eDP-1" })'; then
-  printf 'PASS daemon heals workspace rules and empty bottom workspaces\n'
+  wait_for_log 'workspace.move({ workspace = 7, monitor = "eDP-1" })' &&
+  wait_for_log 'workspace.move({ workspace = "special:demo", monitor = "eDP-1" })'; then
+  printf 'PASS daemon heals workspace rules, empty bottom workspaces and specials\n'
 else
-  printf 'FAIL daemon heals workspace rules and empty bottom workspaces\n'
+  printf 'FAIL daemon heals workspace rules, empty bottom workspaces and specials\n'
   FAIL=1
 fi
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 DAEMON_PID=""
+set_bottom_special ''
 cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
 cat > "$STATE/workspaces.json" <<'JSON'
 [
