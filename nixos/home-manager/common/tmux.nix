@@ -49,9 +49,16 @@ let
     postInstall = (old.postInstall or "") + ''
       rm -rf $out/share/tmux-plugins/resurrect/tests $out/share/tmux-plugins/resurrect/run_tests
     '';
+    # Also drop empty saves: the status-right save can run before the
+    # auto-restore at startup, and an empty environment must not repoint `last`.
     postPatch = (old.postPatch or "") + ''
       substituteInPlace scripts/save.sh \
-        --replace-fail 'format+="#{pane_title}"' 'format+="#{?pane_title,#{pane_title},#{pane_current_path}}"'
+        --replace-fail 'format+="#{pane_title}"' 'format+="#{?pane_title,#{pane_title},#{pane_current_path}}"' \
+        --replace-fail 'if files_differ "$resurrect_file_path" "$last_resurrect_file"; then' 'if ! grep -q "^pane" "$resurrect_file_path"; then
+          rm -f "$resurrect_file_path"
+          return 1
+        fi
+        if files_differ "$resurrect_file_path" "$last_resurrect_file"; then'
     '';
   });
 
