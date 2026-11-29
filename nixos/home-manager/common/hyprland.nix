@@ -265,8 +265,8 @@ in
         }
         {
           timeout = 300;
-          on-timeout = "set-sync-brightness 2";
-          on-resume = "restore-sync-brightness";
+          on-timeout = "command -v set-sync-brightness >/dev/null 2>&1 && set-sync-brightness 2 || true";
+          on-resume = "command -v restore-sync-brightness >/dev/null 2>&1 && restore-sync-brightness || true";
         }
         {
           timeout = 300;
@@ -275,7 +275,7 @@ in
         {
           timeout = 330;
           on-timeout = "hyprctl dispatch \"hl.dsp.dpms({ action = 'off' })\"";
-          on-resume = "hyprctl dispatch \"hl.dsp.dpms({ action = 'on' })\" && restore-sync-brightness";
+          on-resume = "hyprctl dispatch \"hl.dsp.dpms({ action = 'on' })\"; command -v restore-sync-brightness >/dev/null 2>&1 && restore-sync-brightness || true";
         }
         {
           timeout = 1800;
