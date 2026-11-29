@@ -854,6 +854,7 @@ PanelWindow {
                     Tile { glyph: "󰒓"; label: "Profiles"; command: "hypr-profile" }
                     Tile { glyph: "󰑓"; label: "Rotate"; command: "hypr-iio-toggle" }
                     Tile { glyph: "󰌌"; label: "Keyboard"; command: "hypr-toggle-kb" }
+                    Tile { glyph: "󰓩"; label: "Tablet mode"; command: "yb-mode cycle" }
                     Tile {
                         glyph: "󰤢"
                         label: "Wi-Fi"

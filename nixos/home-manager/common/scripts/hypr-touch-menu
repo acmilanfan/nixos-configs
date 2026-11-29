@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Main menu items
-choice=$(echo -e "🚀 Apps\n💻 Profiles\n🔄 Auto-rotate: $(systemctl --user is-active hypr-iio-rotate.service >/dev/null && echo "ON" || echo "OFF")\n📊 Bars\n⌨️ Keyboard\n📶 Network\n Bluetooth\n💡 Brightness\n🔊 Volume\n🔒 Power" | \
+choice=$(echo -e "🚀 Apps\n💻 Profiles\n🔄 Auto-rotate: $(systemctl --user is-active hypr-iio-rotate.service >/dev/null && echo "ON" || echo "OFF")\n📊 Bars\n⌨️ Keyboard\n💻 Tablet mode\n📶 Network\n Bluetooth\n💡 Brightness\n🔊 Volume\n🔒 Power" | \
     vicinae dmenu -p "Touch Menu: ")
 
 case "$choice" in
@@ -19,6 +19,9 @@ case "$choice" in
         ;;
     "⌨️ Keyboard")
         hypr-toggle-kb
+        ;;
+    "💻 Tablet mode")
+        yb-mode cycle
         ;;
     "📶 Network")
         iwmenu -l custom --launcher-command 'vicinae dmenu -p "{hint}"'
