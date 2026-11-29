@@ -84,6 +84,15 @@ for key, step in pairs({ h = { -40, 0 }, l = { 40, 0 }, k = { 0, -40 }, j = { 0,
     { name = "window.resize", args = { x = step[1], y = step[2], relative = true } },
   }, "floating " .. key)
 end
+calls = {}
+state.window = { floating = false, monitor = { width = 2880, height = 1800, scale = 1.6 } }
+get(":alt + shift + c")()
+equal(calls, {
+  { name = "window.float", args = { action = "enable" } },
+  { name = "window.resize", args = { x = 1080, y = 787 } },
+  { name = "window.center", args = nil },
+}, "float 60x70")
+
 for key, nxt in pairs({ h = false, k = false, l = true, j = true }) do
   equal(invoke_window(":alt + shift + " .. key, { floating = false }), {
     { name = "window.swap", args = nxt and { next = true } or { prev = true } },
@@ -91,9 +100,11 @@ for key, nxt in pairs({ h = false, k = false, l = true, j = true }) do
 end
 equal(invoke_window(":alt + shift + c", {
   floating = true,
-  monitor = { width = 1000, height = 800 },
+  monitor = { width = 1000, height = 800, scale = 1 },
 }), {
+  { name = "window.float", args = { action = "enable" } },
   { name = "window.resize", args = { x = 600, y = 560 } },
+  { name = "window.center", args = nil },
 }, "absolute resize")
 check(":alt + p", "exec_cmd", "hypr-commands")
 check(":alt + slash", "exec_cmd", "hypr-commands")

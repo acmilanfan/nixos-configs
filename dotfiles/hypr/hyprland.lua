@@ -281,10 +281,14 @@ hl.bind(mod .. " + C", hl.dsp.window.center())
 hl.bind(mod .. " + SHIFT + C", function()
   local w = hl.get_active_window()
   if not w or not w.monitor then return end
+  local m = w.monitor
+  local scale = m.scale or 1
+  hl.dispatch(hl.dsp.window.float({ action = "enable" }))
   hl.dispatch(hl.dsp.window.resize({
-    x = math.floor(w.monitor.width * 0.6),
-    y = math.floor(w.monitor.height * 0.7),
+    x = math.floor(m.width / scale * 0.6),
+    y = math.floor(m.height / scale * 0.7),
   }))
+  hl.dispatch(hl.dsp.window.center())
 end)
 hl.bind(mod .. " + CTRL + C", function()
   hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
