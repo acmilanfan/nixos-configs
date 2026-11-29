@@ -63,7 +63,10 @@ impl Default for WatchConfig {
                     device_substr: TOP_TOUCH_SUBSTR.into(),
                     monitor: TOP_MONITOR.into(),
                     tap: false,
-                    invert: true,
+                    // Hyprland's touchdevice transform defaults to identity and
+                    // overrides the udev 180-degree matrix; the live top-screen
+                    // drag test confirms the raw coordinates are screen-oriented.
+                    invert: false,
                 },
             ],
         }
@@ -1477,12 +1480,9 @@ mod tests {
     }
 
     #[test]
-    fn default_watch_config_inverts_only_the_top_panel() {
+    fn default_watch_config_does_not_invert_panels() {
         let cfg = WatchConfig::default();
-        let top = cfg.devices.iter().find(|d| d.monitor == TOP_MONITOR).unwrap();
-        let bottom = cfg.devices.iter().find(|d| d.monitor == BOTTOM_MONITOR).unwrap();
-        assert!(top.invert, "top panel udev calibration is 180 degrees");
-        assert!(!bottom.invert);
+        assert!(cfg.devices.iter().all(|d| !d.invert));
     }
 
     #[test]
