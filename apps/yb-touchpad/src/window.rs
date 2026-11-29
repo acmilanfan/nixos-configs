@@ -857,6 +857,13 @@ fn spawn_input_thread(
 
 // --- GTK side ---------------------------------------------------------------
 
+/// The eDP-2 monitor, if Hyprland currently exposes it. The pad must never
+/// fall back to eDP-1: in top-screen-only mode eDP-2 may be disabled, and a
+/// pad window there is both unusable and misleading.
+fn pad_monitor(monitors: &[ipc::Monitor]) -> Option<ipc::Monitor> {
+    monitors.iter().find(|m| m.name == "eDP-2").cloned()
+}
+
 /// The gdk::Monitor whose geometry origin (logical) matches `origin`, for
 /// pinning the surface to eDP-2.
 fn monitor_by_origin(origin: (i32, i32)) -> Option<gdk::Monitor> {
@@ -899,24 +906,16 @@ fn build_ui(app_args: WindowArgs, quit_loop: glib::MainLoop) {
     // must be the exact position
     win.set_exclusive_zone(-1);
 
-    let found = ipc::monitors().into_iter().find(|m| m.name == "eDP-2");
-    let mon_name = found.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "eDP-2".into());
-    let (gdk_mon, mon) = match found.map(|m| m.rect).and_then(|r| monitor_by_origin((r.x, r.y))) {
-        Some(m) => {
-            let rect = monitor_rect(&m);
-            (m, rect)
-        }
-        None => {
-            let disp = gdk::Display::default().expect("gdk display");
-            let m = disp
-                .monitors()
-                .item(0)
-                .and_then(|o| o.downcast::<gdk::Monitor>().ok())
-                .expect("no monitors");
-            let rect = monitor_rect(&m);
-            (m, rect)
-        }
+    let Some(found) = pad_monitor(&ipc::monitors()) else {
+        eprintln!("yb-touchpad: eDP-2 unavailable; not creating pad window");
+        std::process::exit(1);
     };
+    let mon_name = found.name.clone();
+    let Some(gdk_mon) = monitor_by_origin((found.rect.x, found.rect.y)) else {
+        eprintln!("yb-touchpad: eDP-2 not present in GDK; not creating pad window");
+        std::process::exit(1);
+    };
+    let mon = monitor_rect(&gdk_mon);
     win.set_monitor(Some(&gdk_mon));
 
     let provider = gtk4::CssProvider::new();
@@ -1058,6 +1057,29 @@ pub fn run(args: WindowArgs) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_monitor(name: &str, x: i32, y: i32, width: i32, height: i32) -> ipc::Monitor {
+        ipc::Monitor {
+            name: name.into(),
+            rect: coord::Rect { x, y, width, height },
+            scale: 1.0,
+            transform: 0,
+            active_workspace: None,
+            special_workspace: None,
+        }
+    }
+
+    #[test]
+    fn pad_monitor_requires_edp2() {
+        let only_top = [test_monitor("eDP-1", 0, 0, 1800, 1125)];
+        assert!(pad_monitor(&only_top).is_none());
+
+        let both = [
+            test_monitor("eDP-1", 0, 0, 1800, 1125),
+            test_monitor("eDP-2", 0, 1130, 1800, 1125),
+        ];
+        assert_eq!(pad_monitor(&both).unwrap().name, "eDP-2");
+    }
 
     #[test]
     fn margin_clamps_to_screen() {
