@@ -234,10 +234,8 @@ hl.bind(mod .. " + SHIFT + V", hl.dsp.exec_cmd("vicinae vicinae://launch/clipboa
 hl.bind(mod .. " + SHIFT + CTRL + SUPER + L", hl.dsp.exec_cmd("hyprlock-session start"))
 
 hl.bind("CTRL + SHIFT + S", hl.dsp.exec_cmd("hypr-profile"))
-hl.bind("SUPER + X", hl.dsp.exec_cmd("hypr-bar-toggle top"))
-hl.bind("SUPER + SHIFT + X", hl.dsp.exec_cmd("hypr-bar-toggle bottom"))
-hl.bind("SUPER + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle external"))
-hl.bind("SUPER + SHIFT + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle all"))
+-- Same toggle as the macOS SketchyBar keybind.
+hl.bind(mod .. " + SHIFT + G", hl.dsp.exec_cmd("hypr-bar-toggle all"))
 
 -- Orgmode/terminal
 hl.bind(mod .. " + SHIFT + O", function()

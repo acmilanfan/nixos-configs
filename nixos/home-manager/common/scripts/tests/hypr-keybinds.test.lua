@@ -90,10 +90,7 @@ equal(invoke_window(":alt + h", { layout = { is_master = false } }),
 equal(invoke_window(":alt + l", { layout = { is_master = false } }),
   { { name = "layout", args = "mfact -0.02" } }, "slave l")
 check(":alt + r", "layout", "colresize +conf")
-check(":super + x", "exec_cmd", "hypr-bar-toggle top")
-check(":super + shift + x", "exec_cmd", "hypr-bar-toggle bottom")
-check(":super + ctrl + x", "exec_cmd", "hypr-bar-toggle external")
-check(":super + shift + ctrl + x", "exec_cmd", "hypr-bar-toggle all")
+check(":alt + shift + g", "exec_cmd", "hypr-bar-toggle all")
 check(":alt + x", "exec_cmd", "warpd --hint --oneshot")
 check(":alt + shift + x", "exec_cmd", "warpd --normal --oneshot")
 check(":alt + super + x", "exec_cmd", "warpd --grid --oneshot")
