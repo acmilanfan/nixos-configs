@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+file="${XDG_STATE_HOME:-$HOME/.local/state}/scratchpad.md"
+mkdir -p "$(dirname "$file")"
+exec hypr-focus-or-spawn --size 0.6 scratchpad SCRATCHPAD \
+  "alacritty --class scratchpad --title SCRATCHPAD -e nvim $file"

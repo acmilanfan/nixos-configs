@@ -150,6 +150,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("hypr-profile restore")
   hl.exec_cmd("bash -c 'sleep 3 && sync-volume'")
   hl.exec_cmd("ln -sf /run/user/1000/ssh-agent ~/.ssh/ssh_auth_sock")
+  hl.exec_cmd("sh -c 'command -v nwg-dock-hyprland >/dev/null && hypr-dock start'")
   hl.exec_cmd("ssh-add-login")
 end)
 
@@ -218,7 +219,8 @@ hl.bind(mod .. " + B", hl.dsp.exec_cmd(browser))
 hl.bind(mod .. " + D", hl.dsp.exec_cmd("vicinae toggle"))
 hl.bind(mod .. " + CTRL + D", hl.dsp.exec_cmd("vicinae vicinae://launch/clipboard/history?toggle=true"))
 hl.bind(mod .. " + SHIFT + T", hl.dsp.exec_cmd("rofi -show top -modi top"))
-hl.bind(mod .. " + SHIFT + P", hl.dsp.exec_cmd("wlogout"))
+hl.bind(mod .. " + SHIFT + P", hl.dsp.exec_cmd("hypr-pass"))
+hl.bind(mod .. " + SHIFT + Escape", hl.dsp.exec_cmd("wlogout"))
 hl.bind(mod .. " + SHIFT + B", hl.dsp.exec_cmd(bluetooth_menu))
 hl.bind(mod .. " + CTRL + B", hl.dsp.exec_cmd(wifi_menu))
 hl.bind(mod .. " + CTRL + S", hl.dsp.exec_cmd("rofi-systemd"))
@@ -232,10 +234,10 @@ hl.bind(mod .. " + SHIFT + V", hl.dsp.exec_cmd("vicinae vicinae://launch/clipboa
 hl.bind(mod .. " + SHIFT + CTRL + SUPER + L", hl.dsp.exec_cmd("hyprlock-session start"))
 
 hl.bind("CTRL + SHIFT + S", hl.dsp.exec_cmd("hypr-profile"))
-hl.bind(mod .. " + X", hl.dsp.exec_cmd("hypr-bar-toggle top"))
-hl.bind(mod .. " + SHIFT + X", hl.dsp.exec_cmd("hypr-bar-toggle bottom"))
-hl.bind(mod .. " + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle external"))
-hl.bind(mod .. " + SHIFT + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle all"))
+hl.bind("SUPER + X", hl.dsp.exec_cmd("hypr-bar-toggle top"))
+hl.bind("SUPER + SHIFT + X", hl.dsp.exec_cmd("hypr-bar-toggle bottom"))
+hl.bind("SUPER + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle external"))
+hl.bind("SUPER + SHIFT + CTRL + X", hl.dsp.exec_cmd("hypr-bar-toggle all"))
 
 -- Orgmode/terminal
 hl.bind(mod .. " + SHIFT + O", function()
@@ -258,6 +260,12 @@ end)
 hl.bind(mod .. " + SHIFT + Z", function()
   hl.dispatch(hl.dsp.exec_cmd([[hypr-focus-or-spawn --size 0.8 firefox weekenduo "firefox --new-window 'https://weekenduo.app'"]]))
 end)
+
+-- Draw notes
+hl.bind("SUPER + SHIFT + D", hl.dsp.exec_cmd("xournalpp"))
+
+-- Scratchpad: same behaviour as the macOS nvim scratchpad
+hl.bind("SUPER + ALT + CTRL + S", hl.dsp.exec_cmd("hypr-scratchpad"))
 
 -- Yazi file manager: reuse its floating window, or spawn it in a terminal.
 hl.bind(mod .. " + Y", hl.dsp.exec_cmd(
@@ -356,6 +364,11 @@ end
 
 hl.bind(mod .. " + Escape", hl.dsp.exec_cmd("hypr-previous-workspace"))
 hl.bind(mod .. " + V", hl.dsp.focus({ window = "title:^(Picture-in-Picture)$" }))
+
+-- warpd pointer control (matches the macOS bindings)
+hl.bind(mod .. " + X", hl.dsp.exec_cmd("warpd --hint --oneshot"))
+hl.bind(mod .. " + SHIFT + X", hl.dsp.exec_cmd("warpd --normal --oneshot"))
+hl.bind(mod .. " + SUPER + X", hl.dsp.exec_cmd("warpd --grid --oneshot"))
 
 -- Notifications
 hl.bind(mod .. " + N", hl.dsp.exec_cmd("swaync-client -t -sw"))

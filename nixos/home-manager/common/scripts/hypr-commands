@@ -14,6 +14,8 @@ LABELS=(
   "Bars: Bottom"
   "Bars: Both"
   "Bars: External"
+  "Dock: Toggle"
+  "Draw Notes"
   "Toggle Pseudo-Tile"
   "Previous Master Orientation"
   "Timer: Start 25m"
@@ -46,6 +48,8 @@ case "$CHOICE" in
   "Bars: Bottom") hypr-bar-toggle bottom ;;
   "Bars: Both") hypr-bar-toggle both ;;
   "Bars: External") hypr-bar-toggle external ;;
+  "Dock: Toggle") hypr-dock toggle ;;
+  "Draw Notes") xournalpp ;;
   "Toggle Pseudo-Tile") hyprctl dispatch 'hl.dsp.window.pseudo()' ;;
   "Previous Master Orientation") hyprctl dispatch 'hl.dsp.layout("orientationprev")' ;;
   "Quickshell shell: Restart") hypr-quickshell-shell restart ;;

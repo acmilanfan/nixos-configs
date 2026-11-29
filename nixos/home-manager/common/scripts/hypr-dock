@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+pattern='^([^ ]*/)?nwg-dock-hyprland'
+case "${1:-toggle}" in
+  start)
+    pgrep -f "$pattern" >/dev/null 2>&1 ||
+      setsid nwg-dock-hyprland -d -p left -i 32 -a center >/dev/null 2>&1 &
+    ;;
+  stop) pkill -f "$pattern" 2>/dev/null || true ;;
+  toggle)
+    if pgrep -f "$pattern" >/dev/null 2>&1; then
+      pkill -f "$pattern" 2>/dev/null || true
+    else
+      setsid nwg-dock-hyprland -d -p left -i 32 -a center >/dev/null 2>&1 &
+    fi
+    ;;
+  status)
+    if pgrep -f "$pattern" >/dev/null 2>&1; then echo "dock: running"; else echo "dock: stopped"; fi
+    ;;
+  *) echo "usage: ${0##*/} start|stop|toggle|status" >&2; exit 2 ;;
+esac

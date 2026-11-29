@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+store="${PASSWORD_STORE_DIR:-$HOME/.password-store}"
+if [ ! -d "$store" ]; then
+  store="$HOME/configs/secrets/passwords"
+fi
+[ -d "$store" ] || exit 0
+
+entry=$(find -L "$store" -name '*.gpg' -type f 2>/dev/null |
+  sed "s#^$store/##; s#\.gpg\$##" | sort |
+  vicinae dmenu -p "Pass:" -W 500) || exit 0
+[ -n "$entry" ] || exit 0
+PASSWORD_STORE_DIR="$store" pass show -c "$entry"
