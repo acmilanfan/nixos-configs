@@ -265,8 +265,38 @@ hl.bind(mod .. " + Y", hl.dsp.exec_cmd(
 
 -- Window management
 hl.bind(mod .. " + SHIFT + Q", hl.dsp.window.close())
-hl.bind(mod .. " + F", hl.dsp.window.fullscreen())
-hl.bind(mod .. " + SUPER + F", hl.dsp.window.fullscreen_state({ internal = 1, client = 1 }))
+
+-- Clear every compositor/client fullscreen or maximize state. `fullscreen()`
+-- only toggles mode 2, so a maximized (1/1) window or a client-only maximize
+-- would otherwise require several presses or never exit.
+local function toggle_fullscreen()
+  local w = hl.get_active_window()
+  if not w then return end
+
+  local active = (w.fullscreen or 0) ~= 0 or (w.fullscreen_client or 0) ~= 0
+  hl.dispatch(hl.dsp.window.fullscreen_state({
+    internal = active and 0 or 2,
+    client = active and 0 or 2,
+    layout_aware = w.fullscreen_handler == "scrolling",
+    window = "address:" .. w.address,
+  }))
+end
+
+local function toggle_maximized()
+  local w = hl.get_active_window()
+  if not w then return end
+
+  local maximized = (w.fullscreen or 0) == 1 and (w.fullscreen_client or 0) == 1
+  hl.dispatch(hl.dsp.window.fullscreen_state({
+    internal = maximized and 0 or 1,
+    client = maximized and 0 or 1,
+    layout_aware = w.fullscreen_handler == "scrolling",
+    window = "address:" .. w.address,
+  }))
+end
+
+hl.bind(mod .. " + F", toggle_fullscreen)
+hl.bind(mod .. " + SUPER + F", toggle_maximized)
 hl.bind(mod .. " + SHIFT + F", hl.dsp.exec_cmd("hypr-expand-float"))
 hl.bind(mod .. " + SHIFT + CTRL + F", function()
   hl.dispatch(hl.dsp.window.set_prop({ prop = "noborder", value = 0 }))
@@ -342,37 +372,53 @@ hl.bind(mod .. " + SHIFT + CTRL + S", hl.dsp.window.pin({ action = "toggle" }))
 -- Move focus
 -- Cycle focus like NanoWM: if the focused window is fullscreen, keep the
 -- fullscreen view when focus moves to the next window on the workspace.
+-- While a tiled window is fullscreen/maximized, only tiled windows
+-- participate: focusing a floating window deliberately leaves the tiled
+-- fullscreen window underneath, and applying the same state to the floating
+-- window leaves two "fullscreen" windows at once.
 local function cycle_focus(next)
   local w = hl.get_active_window()
   local ws = hl.get_active_workspace()
   if not w or not ws then return end
 
+  local preserving = (not w.floating) and (w.fullscreen or 0) ~= 0
   local windows = {}
   for _, win in ipairs(hl.get_windows()) do
-    if win.mapped and win.workspace and win.workspace.id == ws.id then
+    if win.mapped and win.workspace and win.workspace.id == ws.id and (not preserving or not win.floating) then
       table.insert(windows, win)
     end
   end
-  if #windows < 2 then return end
+  if #windows == 0 then return end
 
-  local index = 1
+  local index = nil
   for i, win in ipairs(windows) do
     if win.address == w.address then
       index = i
       break
     end
   end
-  local target = next and windows[index % #windows + 1]
-    or windows[(index - 2) % #windows + 1]
-  if not target then return end
 
-  local internal = w.fullscreen or 0
-  local client = w.fullscreen_client or 0
+  local target
+  if index then
+    if #windows < 2 then return end
+    target = next and windows[index % #windows + 1]
+      or windows[(index - 2) % #windows + 1]
+  else
+    -- The active window is floating: move back into the tiled set.
+    target = next and windows[1] or windows[#windows]
+  end
+  if not target or target.address == w.address then return end
+
+  -- Copy one consistent mode. Copying fullscreen_client independently
+  -- propagates client-only maximize states (0/1) and leaves windows unable to
+  -- exit; layout_aware must follow the layout that owns the fullscreen.
+  local internal = (not w.floating) and (w.fullscreen or 0) or 0
   hl.dispatch(hl.dsp.focus({ window = "address:" .. target.address }))
-  if internal ~= 0 or client ~= 0 then
+  if internal ~= 0 then
     hl.dispatch(hl.dsp.window.fullscreen_state({
       internal = internal,
-      client = client,
+      client = internal,
+      layout_aware = w.fullscreen_handler == "scrolling",
       window = "address:" .. target.address,
     }))
   end

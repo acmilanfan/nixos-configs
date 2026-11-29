@@ -1,6 +1,7 @@
 -- Run with nvim --headless -u NONE -l <this file> from the repo root.
 local binds, calls, scope = {}, {}, ""
-local state = { window = nil, submap = "" }
+local state = { window = nil, submap = "", workspace = { id = 1 } }
+local workspace_windows = {}
 local handlers = {}
 local function noop() end
 local function dispatcher(path)
@@ -26,6 +27,8 @@ hl = setmetatable({
   dispatch = function(action) table.insert(calls, action) end,
   exec_cmd = function(cmd) table.insert(calls, { name = "exec_cmd", args = cmd }) end,
   get_active_window = function() return state.window end,
+  get_active_workspace = function() return state.workspace end,
+  get_windows = function() return workspace_windows end,
   get_current_submap = function() return state.submap end,
   on = function(name, fn) handlers[name] = fn end,
 }, { __index = function() return noop end })
@@ -59,6 +62,17 @@ end
 local function invoke_window(key, window)
   calls = {}
   state.window = window
+  local action = get(key)
+  assert(type(action) == "function", key .. " should be a function")
+  action()
+  return calls
+end
+
+local function invoke_cycle(key, active, windows, workspace)
+  calls = {}
+  state.window = active
+  state.workspace = workspace or { id = 1 }
+  workspace_windows = windows
   local action = get(key)
   assert(type(action) == "function", key .. " should be a function")
   action()
@@ -112,6 +126,122 @@ equal(invoke_window(":alt + shift + c", {
   { name = "window.resize", args = { x = 600, y = 560 } },
   { name = "window.center", args = nil },
 }, "absolute resize")
+-- Fullscreen cycling only considers tiled windows and copies one consistent
+-- mode. A floating window must never receive the tiled window's fullscreen
+-- state (that leaves both windows "fullscreen" and the exit key stuck).
+local function win(address, floating, internal, client, handler)
+  return {
+    address = address,
+    mapped = true,
+    floating = floating,
+    workspace = { id = 1 },
+    fullscreen = internal,
+    fullscreen_client = client,
+    fullscreen_handler = handler or "default",
+  }
+end
+local tiled_a = win("0xa", false, 1, 1)
+local tiled_b = win("0xb", false, 0, 0)
+local floating = win("0xf", true, 0, 0)
+local max_state = function(address, layout_aware)
+  return {
+    name = "window.fullscreen_state",
+    args = {
+      internal = 1,
+      client = 1,
+      layout_aware = layout_aware or false,
+      window = "address:" .. address,
+    },
+  }
+end
+equal(invoke_cycle(":alt + j", tiled_a, { tiled_a, tiled_b, floating }), {
+  { name = "focus", args = { window = "address:0xb" } },
+  max_state("0xb"),
+}, "j preserves maximize with a consistent mode")
+equal(invoke_cycle(":alt + j", win("0xb", false, 1, 1), { tiled_a, tiled_b, floating }), {
+  { name = "focus", args = { window = "address:0xa" } },
+  max_state("0xa"),
+}, "j wraps past a floating window")
+equal(invoke_cycle(":alt + k", win("0xb", false, 1, 1), { tiled_a, tiled_b, floating }), {
+  { name = "focus", args = { window = "address:0xa" } },
+  max_state("0xa"),
+}, "k skips floating and preserves maximize")
+equal(invoke_cycle(":alt + j", win("0xa", false, 0, 0), { tiled_a, tiled_b, floating }), {
+  { name = "focus", args = { window = "address:0xb" } },
+}, "j without fullscreen only changes focus")
+local tiled_idle = win("0xa", false, 0, 0)
+equal(invoke_cycle(":alt + j", tiled_idle, { tiled_idle, floating }), {
+  { name = "focus", args = { window = "address:0xf" } },
+}, "non-fullscreen cycle still reaches floating windows")
+equal(invoke_cycle(":alt + j", win("0xf", true, 1, 1), { tiled_a, tiled_b, win("0xf", true, 1, 1) }), {
+  { name = "focus", args = { window = "address:0xa" } },
+}, "floating source does not transfer fullscreen")
+
+local mismatched = win("0xa", false, 2, 1)
+equal(invoke_cycle(":alt + j", mismatched, { mismatched, tiled_b, floating }), {
+  { name = "focus", args = { window = "address:0xb" } },
+  {
+    name = "window.fullscreen_state",
+    args = { internal = 2, client = 2, layout_aware = false, window = "address:0xb" },
+  },
+}, "mismatched client mode is normalized")
+
+local only_tiled = win("0xa", false, 1, 1)
+local only_float = win("0xf", true, 0, 0)
+equal(invoke_cycle(":alt + j", only_tiled, { only_tiled, only_float }), {},
+  "one tiled window does not cycle into a floating window")
+equal(invoke_cycle(":alt + j", only_float, { only_tiled, only_float }), {
+  { name = "focus", args = { window = "address:0xa" } },
+}, "floating focus returns to the tiled window")
+
+local scrolling = win("0xa", false, 2, 2, "scrolling")
+equal(invoke_cycle(":alt + j", scrolling, { scrolling, win("0xb", false, 0, 0, "scrolling") }), {
+  { name = "focus", args = { window = "address:0xb" } },
+  {
+    name = "window.fullscreen_state",
+    args = { internal = 2, client = 2, layout_aware = true, window = "address:0xb" },
+  },
+}, "scrolling layout keeps its handler")
+
+-- The exit keys clear any fullscreen/maximize/client state instead of only
+-- toggling mode 2 or doing nothing on a set-only 1/1 state.
+local clear = function(address, layout_aware)
+  return {
+    name = "window.fullscreen_state",
+    args = {
+      internal = 0,
+      client = 0,
+      layout_aware = layout_aware or false,
+      window = "address:" .. address,
+    },
+  }
+end
+local set_true_fs = function(address, layout_aware)
+  return {
+    name = "window.fullscreen_state",
+    args = {
+      internal = 2,
+      client = 2,
+      layout_aware = layout_aware or false,
+      window = "address:" .. address,
+    },
+  }
+end
+equal(invoke_window(":alt + f", win("0xa", false, 2, 2)), { clear("0xa") }, "exit 2/2")
+equal(invoke_window(":alt + f", win("0xa", false, 1, 1)), { clear("0xa") }, "exit 1/1")
+equal(invoke_window(":alt + f", win("0xa", false, 0, 1)), { clear("0xa") }, "exit client-only maximize")
+equal(invoke_window(":alt + f", win("0xa", false, 0, 0)), { set_true_fs("0xa") }, "enter fullscreen")
+equal(invoke_window(":alt + f", win("0xa", false, 0, 0, "scrolling")), { set_true_fs("0xa", true) },
+  "enter fullscreen on scrolling layout")
+
+equal(invoke_window(":alt + super + f", win("0xa", false, 1, 1)), { clear("0xa") }, "exit maximize")
+equal(invoke_window(":alt + super + f", win("0xa", false, 2, 2)), { max_state("0xa") },
+  "fullscreen becomes maximize")
+equal(invoke_window(":alt + super + f", win("0xa", false, 0, 0)), { max_state("0xa") }, "enter maximize")
+equal(invoke_window(":alt + super + f", win("0xa", false, 0, 1)), { max_state("0xa") },
+  "normalize client-only maximize")
+
+check(":alt + shift + f", "exec_cmd", "hypr-expand-float")
 check(":alt + p", "exec_cmd", "hypr-commands")
 check(":alt + slash", "exec_cmd", "hypr-commands")
 check(":alt + i", "exec_cmd", "hypr-focus-window")

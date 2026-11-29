@@ -1,14 +1,31 @@
 #!/usr/bin/env bash
 
 # --- Main Menu ---
-CHOICE=$(echo -e "Close\nFullscreen\nFloat\nMove\nThrow" | vicinae dmenu -p "Action > ")
+CHOICE=$(echo -e "Close\nFullscreen\nExpand screens\nFloat\nMove\nThrow" | vicinae dmenu -p "Action > ")
 
 case "$CHOICE" in
     "Close")
         hyprctl dispatch "hl.dsp.window.close()"
         ;;
     "Fullscreen")
-        hyprctl dispatch "hl.dsp.window.fullscreen_state({internal = 1, client = 1})"
+        # Clear every fullscreen/client state so a maximized or client-only
+        # state exits on one tap. Keep in sync with toggle_fullscreen in
+        # dotfiles/hypr/hyprland.lua.
+        window=$(hyprctl activewindow -j)
+        jq -e '.address != null' >/dev/null 2>&1 <<<"$window" || exit 0
+        fs=$(jq -r '.fullscreen // 0' <<<"$window")
+        client=$(jq -r '.fullscreenClient // 0' <<<"$window")
+        handler=$(jq -r '.fullscreenHandler // "default"' <<<"$window")
+        layout_aware=false
+        [[ "$handler" == "scrolling" ]] && layout_aware=true
+        if [[ "$fs" -ne 0 || "$client" -ne 0 ]]; then
+            hyprctl dispatch "hl.dsp.window.fullscreen_state({internal = 0, client = 0, layout_aware = $layout_aware})"
+        else
+            hyprctl dispatch "hl.dsp.window.fullscreen_state({internal = 2, client = 2, layout_aware = $layout_aware})"
+        fi
+        ;;
+    "Expand screens")
+        hypr-expand-float
         ;;
     "Float")
         hyprctl dispatch "hl.dsp.window.float({action = 'toggle'})"
