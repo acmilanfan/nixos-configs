@@ -6,6 +6,13 @@ were rechecked against the code on the same day. Already fixed from the same
 review: vm-hyprland evaluation (`f9a34e6`), howdy as `required` on every PAM
 service (`6c4021e`), hyprlock inheriting the start lock (`ad2c380`).
 
+> **Status (2026-11-29):** the nine main issues below are fixed and committed
+> (`5e82e54`, `d9eadf1`, `30b0402`, `259186d`, `5f3fe80`, `0782f7a`,
+> `35e98b8`). Item 8's transform code is committed; its on-device
+> tap/rotation check is still pending. The hardcoded UID, stale sshd comment,
+> and cross-host brightness commands are also fixed. Suspend-during-SSH, the
+> CI/docker trust boundary, and broad hidraw access remain open.
+
 Most severe first. Each item: where, what goes wrong, a fix to start from.
 `scripts/…` means `nixos/home-manager/common/scripts/…`; `hyprland.nix` is
 `nixos/home-manager/common/hyprland.nix`.
@@ -123,38 +130,28 @@ Most severe first. Each item: where, what goes wrong, a fix to start from.
 
 ## Smaller
 
-- **Suspend during remote sessions:** hypridle's 1800 s `systemctl suspend`
-  ignores SSH activity, so yogabook/t480 suspend in the middle of a Tailscale
-  SSH session. Hold a `systemd-inhibit` while sshd sessions exist, and mention
-  it in `docs/remote-access.md`.
-- **Yoga Book commands on every host:** `hyprland.nix` hypridle calls
-  `set-sync-brightness` / `restore-sync-brightness`, which exist only on
-  yogabook-gen10; they fail quietly on t480 and vm-hyprland.
-- **Hardcoded UID:** `dotfiles/hypr/hyprland.lua` links
-  `/run/user/1000/ssh-agent`; use `$XDG_RUNTIME_DIR`.
-- **Stale comment:** `nixos/vm-hyprland/configs/ssh.nix` says no real host runs
-  sshd, no longer true with remote access.
-- **CI runner and docker:** the `weekenduo-ci` shell-executor user is in the
-  `docker` group (`nixos/common/ci-runner/default.nix`), so any CI job is
+- **Suspend during remote sessions (open):** hypridle's 1800 s
+  `systemctl suspend` ignores SSH activity, so yogabook/t480 suspend in the
+  middle of a Tailscale SSH session. Hold a `systemd-inhibit` while sshd
+  sessions exist, and mention it in `docs/remote-access.md`.
+- **Yoga Book commands on every host (fixed 2026-11-29):** the hypridle
+  listeners now guard `set-sync-brightness` / `restore-sync-brightness` with
+  `command -v`, so they no-op on t480 and vm-hyprland.
+- **Hardcoded UID (fixed 2026-11-29):** `dotfiles/hypr/hyprland.lua` now links
+  `$XDG_RUNTIME_DIR/ssh-agent` instead of `/run/user/1000/ssh-agent`.
+- **Stale comment (fixed 2026-11-29):** `nixos/vm-hyprland/configs/ssh.nix` now
+  notes that the real hosts also run key-only sshd for remote access.
+- **CI runner and docker (open):** the `weekenduo-ci` shell-executor user is in
+  the `docker` group (`nixos/common/ci-runner/default.nix`), so any CI job is
   effectively root on yogabook. Fine only while no untrusted MR/fork pipelines
   run there.
-- **hidraw access:** `nixos/common/services.nix` gives every hidraw device
-  mode 0660 group `users` (raw keyboard and FIDO access); the Vial-specific rule
-  on the line above already covers the stated need.
+- **hidraw access (open):** `nixos/common/services.nix` gives every hidraw
+  device mode 0660 group `users` (raw keyboard and FIDO access); the
+  Vial-specific rule on the line above already covers the stated need.
 
-## shellcheck warnings in Linux-only scripts
+## shellcheck status
 
-`shellcheck -S warning`, all low risk:
-
-- unused variables (SC2034): `dotfiles/kanata/reload-kanata-linux.sh` (`i`),
-  `dotfiles/kanata/switch-kanata-linux.sh` (`SCRIPT_DIR`),
-  `dotfiles/waybar/scripts/kanata-status.sh` (`in_kbd`),
-  `nixos/common/scripts/display-arrange` (`b_main`),
-  `scripts/hypr-ai-agents` (`project`, `cwd`, `title`),
-  `scripts/hypr-quickshell-shell` (`waybar_pattern`),
-  `scripts/hyprlock-session` (`i`), `scripts/touch-toggle` (`TOUCH_DEVICE`),
-  `scripts/yb-mode` (`i`);
-- `local x=$(…)` masking the exit status (SC2155): `scripts/hypr-profile`
-  (6 places), `scripts/yb-mode` (1);
-- word-split array from command output (SC2207): `scripts/hypr-focus-other-monitor`;
-- `scripts/kb-taps` is not a POSIX/bash script, so shellcheck skips it.
+`shellcheck -S warning` is clean for the Linux-only bash scripts as of
+2026-11-29: the SC2034 unused variables, SC2155 declarations, and the SC2207
+array split were fixed. `scripts/kb-taps` is zsh, so shellcheck still skips it
+with SC1071.
