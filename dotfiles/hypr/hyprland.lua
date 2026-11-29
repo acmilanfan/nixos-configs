@@ -340,8 +340,45 @@ hl.bind(mod .. " + CTRL + O", hl.dsp.exec_cmd("hypr-send-to-other-monitor"))
 hl.bind(mod .. " + SHIFT + CTRL + S", hl.dsp.window.pin({ action = "toggle" }))
 
 -- Move focus
-hl.bind(mod .. " + J", hl.dsp.window.cycle_next())
-hl.bind(mod .. " + K", hl.dsp.window.cycle_next({ next = false }))
+-- Cycle focus like NanoWM: if the focused window is fullscreen, keep the
+-- fullscreen view when focus moves to the next window on the workspace.
+local function cycle_focus(next)
+  local w = hl.get_active_window()
+  local ws = hl.get_active_workspace()
+  if not w or not ws then return end
+
+  local windows = {}
+  for _, win in ipairs(hl.get_windows()) do
+    if win.mapped and win.workspace and win.workspace.id == ws.id then
+      table.insert(windows, win)
+    end
+  end
+  if #windows < 2 then return end
+
+  local index = 1
+  for i, win in ipairs(windows) do
+    if win.address == w.address then
+      index = i
+      break
+    end
+  end
+  local target = next and windows[index % #windows + 1]
+    or windows[(index - 2) % #windows + 1]
+  if not target then return end
+
+  local internal = w.fullscreen or 0
+  local client = w.fullscreen_client or 0
+  hl.dispatch(hl.dsp.focus({ window = "address:" .. target.address }))
+  if internal ~= 0 or client ~= 0 then
+    hl.dispatch(hl.dsp.window.fullscreen_state({
+      internal = internal,
+      client = client,
+      window = "address:" .. target.address,
+    }))
+  end
+end
+hl.bind(mod .. " + J", function() cycle_focus(true) end)
+hl.bind(mod .. " + K", function() cycle_focus(false) end)
 
 -- Change layout orientation / stack
 hl.bind(mod .. " + CTRL + L", hl.dsp.layout("orientationleft"))
