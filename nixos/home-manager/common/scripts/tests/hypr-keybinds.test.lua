@@ -59,8 +59,14 @@ end
 check(":alt + shift + space", "window.float", { action = "toggle" })
 check(":alt + shift + 0", "window.move", { workspace = "10" })
 check(":alt + shift + minus", "exec_cmd", "hyprctl eval \"hl.config({ cursor = { zoom_factor = 1 } })\"")
-check(":alt + h", "layout", "mfact -0.02")
-check(":alt + l", "layout", "mfact +0.02")
+equal(invoke_window(":alt + h", { layout = { is_master = true } }),
+  { { name = "layout", args = "mfact -0.02" } }, "master h")
+equal(invoke_window(":alt + l", { layout = { is_master = true } }),
+  { { name = "layout", args = "mfact +0.02" } }, "master l")
+equal(invoke_window(":alt + h", { layout = { is_master = false } }),
+  { { name = "layout", args = "mfact +0.02" } }, "slave h")
+equal(invoke_window(":alt + l", { layout = { is_master = false } }),
+  { { name = "layout", args = "mfact -0.02" } }, "slave l")
 check(":alt + r", "layout", "colresize +conf")
 check(":alt + x", "exec_cmd", "hypr-bar-toggle top")
 check(":alt + shift + x", "exec_cmd", "hypr-bar-toggle bottom")
