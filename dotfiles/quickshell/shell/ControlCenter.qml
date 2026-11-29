@@ -145,8 +145,8 @@ PanelWindow {
         radius: 8
         activeFocusOnTab: true
         color: tile.active ? "#2a2350" : (hover.hovered ? cc.cardHover : cc.card)
-        border.width: 1
-        border.color: tile.active || tile.activeFocus ? cc.accent : cc.border
+        border.width: tile.activeFocus ? 2 : 1
+        border.color: tile.activeFocus ? "#f5e0dc" : (tile.active ? cc.accent : cc.border)
         Keys.onReturnPressed: run()
         Keys.onEnterPressed: run()
         Keys.onSpacePressed: run()
@@ -233,8 +233,8 @@ PanelWindow {
         radius: 6
         activeFocusOnTab: true
         color: hover.hovered ? cc.cardHover : cc.card
-        border.width: 1
-        border.color: mini.activeFocus ? cc.accent : cc.border
+        border.width: mini.activeFocus ? 2 : 1
+        border.color: mini.activeFocus ? "#f5e0dc" : cc.border
         Keys.onReturnPressed: run()
         Keys.onEnterPressed: run()
         Keys.onSpacePressed: run()
@@ -284,8 +284,8 @@ PanelWindow {
         radius: 7
         activeFocusOnTab: true
         color: row.activeFocus || area.hovered ? cc.cardHover : cc.card
-        border.width: 1
-        border.color: row.activeFocus ? cc.accent : cc.border
+        border.width: row.activeFocus ? 2 : 1
+        border.color: row.activeFocus ? "#f5e0dc" : cc.border
         Keys.onReturnPressed: run()
         Keys.onEnterPressed: run()
         Keys.onSpacePressed: run()
