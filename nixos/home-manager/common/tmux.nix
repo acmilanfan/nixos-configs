@@ -59,6 +59,11 @@ let
           return 1
         fi
         if files_differ "$resurrect_file_path" "$last_resurrect_file"; then'
+      # Upstream echoes every matching inline mapping, so a command whose
+      # arguments contain another tool name sends two commands on restore.
+      # The override matches only the executable and takes its arguments from
+      # the first token; see scripts/resurrect-inline-strategy.sh.
+      cat ${./scripts/resurrect-inline-strategy.sh} >> scripts/process_restore_helpers.sh
     '';
   });
 

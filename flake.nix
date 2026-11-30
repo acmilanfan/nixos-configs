@@ -405,7 +405,7 @@
       checks.${macSystem}.script-tests =
         let pkgs = pkgsFor macSystem;
         in pkgs.runCommand "script-tests" {
-          nativeBuildInputs = with pkgs; [ bash git jq ];
+          nativeBuildInputs = with pkgs; [ bash git jq tmux ];
         } ''
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
@@ -421,7 +421,9 @@
             nixos/home-manager/common/scripts/tests/pr-watch.test.sh \
             nixos/home-manager/common/scripts/tests/ai-agent-list.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-agent-switcher.test.sh \
-            nixos/home-manager/common/scripts/tests/tmux-sessionizer.test.sh
+            nixos/home-manager/common/scripts/tests/tmux-sessionizer.test.sh \
+            nixos/home-manager/common/scripts/tests/resurrect-inline.test.sh \
+            nixos/home-manager/common/scripts/tests/tmux-status-format.test.sh
           do
             echo "== $t"
             bash "$t"
