@@ -137,6 +137,88 @@ local params = {
 
 orgmode.setup(params)
 
+-- The ORGINDEX-AGENDA launcher sets g:org_agenda_full. Keep that dedicated
+-- agenda full-window on every open: hide the source window instead of splitting
+-- above it, clear the remembered split so later renders keep the height, and
+-- keep task navigation (<Tab>) in the same window. bufhidden=hide keeps the
+-- agenda alive so <C-o> in the source returns to it instead of a blank buffer.
+local org_agenda_group = vim.api.nvim_create_augroup("OrgAgendaFull", { clear = true })
+
+local function fill_org_agenda_window(buf)
+  if vim.g.org_agenda_full ~= 1 or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local win = vim.fn.bufwinid(buf)
+  if win == -1 then
+    return
+  end
+  if vim.api.nvim_get_current_win() ~= win then
+    vim.api.nvim_set_current_win(win)
+  end
+  vim.bo[buf].bufhidden = "hide"
+  if #vim.api.nvim_list_wins() > 1 then
+    vim.cmd("only")
+  end
+  vim.w.org_window_split_mode = nil
+  vim.w.org_window_pos = nil
+  vim.bo[buf].modifiable = false
+end
+
+local function set_org_agenda_maps(buf)
+  vim.keymap.set("n", "<Tab>", function()
+    require("orgmode").agenda:switch_to_item()
+  end, { buffer = buf, desc = "Open agenda item in this window" })
+  vim.keymap.set("n", "q", function()
+    local alternate = vim.fn.bufnr("#")
+    if
+      alternate ~= -1
+      and alternate ~= buf
+      and vim.api.nvim_buf_is_valid(alternate)
+      and vim.api.nvim_buf_get_name(alternate) ~= ""
+    then
+      vim.cmd("buffer #")
+    elseif #vim.api.nvim_list_wins() > 1 then
+      vim.cmd("close")
+    else
+      vim.cmd("qa")
+    end
+  end, { buffer = buf, desc = "Leave the agenda" })
+end
+
+local function schedule_org_agenda(buf)
+  if vim.g.org_agenda_full ~= 1 then
+    return
+  end
+  vim.schedule(function()
+    if not vim.api.nvim_buf_is_valid(buf) then
+      return
+    end
+    fill_org_agenda_window(buf)
+    set_org_agenda_maps(buf)
+  end)
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+  group = org_agenda_group,
+  pattern = "orgagenda",
+  callback = function(event)
+    schedule_org_agenda(event.buf)
+  end,
+})
+
+vim.api.nvim_create_autocmd("BufWinEnter", {
+  group = org_agenda_group,
+  callback = function(event)
+    if vim.bo[event.buf].filetype == "orgagenda" and vim.g.org_agenda_full == 1 then
+      -- A hidden agenda buffer is not modifiable, but orgmode only unlocks
+      -- visible agenda windows before rendering. Unlock it for this display;
+      -- the scheduled cleanup restores the read-only state afterwards.
+      vim.bo[event.buf].modifiable = true
+      schedule_org_agenda(event.buf)
+    end
+  end,
+})
+
 -- ── Load Org Domain Modules ──────────────────────────────────────────
 local calories = require("plugins.org.calories")
 local youtube = require("plugins.org.youtube")

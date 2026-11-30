@@ -238,8 +238,11 @@ hl.bind("CTRL + SHIFT + S", hl.dsp.exec_cmd("hypr-profile"))
 hl.bind(mod .. " + SHIFT + G", hl.dsp.exec_cmd("hypr-bar-toggle all"))
 
 -- Orgmode/terminal
+-- orgmode.lua keeps the dedicated agenda full-window while g:org_agenda_full
+-- is set (also after opening a source and reopening).
 hl.bind(mod .. " + SHIFT + O", function()
-  hl.dispatch(hl.dsp.exec_cmd([=[hypr-focus-or-spawn --size 0.6 orgindex AGENDA "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-AGENDA -e zsh -c 'nvim --cmd \"cd ~/org/life\" -c \"lua require(\\\"orgmode.api.agenda\\\").agenda({span = 1})\" -c \"autocmd VimEnter * ++once lua vim.defer_fn(function() for _, buf in ipairs(vim.api.nvim_list_bufs()) do if vim.api.nvim_buf_get_option(buf, \\\"filetype\\\") ~= \\\"orgagenda\\\" then vim.api.nvim_buf_delete(buf, {force = true}) end end end, 200)\"'"]=]))
+  hl.dispatch(hl.dsp.exec_cmd(
+    [=[hypr-focus-or-spawn --size 0.6 orgindex AGENDA "alacritty -o 'window.dimensions.lines=20' -o 'window.dimensions.columns=100' --class orgindex --title ORGINDEX-AGENDA -e zsh -c 'nvim --cmd \"cd ~/org/life\" -c \"let g:org_agenda_full = 1\" -c \"lua require(\\\"orgmode.api.agenda\\\").agenda({span = 1})\"'"]=]))
 end)
 
 hl.bind(mod .. " + SHIFT + W", function()

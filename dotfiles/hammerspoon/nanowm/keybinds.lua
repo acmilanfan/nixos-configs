@@ -281,11 +281,13 @@ function M.setup()
         })
     end
 
+    -- orgmode.lua keeps the dedicated agenda full-window while
+    -- g:org_agenda_full is set (also after opening a source and reopening).
     hs.hotkey.bind(altShift, "o", function()
         focusOrCreateApp(
             "ORGINDEX-AGENDA",
             { cwd = home .. "/org/life",
-              command = [[nvim -c 'lua require("orgmode.api.agenda").agenda({span = 1})']] },
+              command = [[nvim -c 'let g:org_agenda_full = 1' -c 'lua require("orgmode.api.agenda").agenda({span = 1})']] },
             0.6,
             "Ghostty"
         )
