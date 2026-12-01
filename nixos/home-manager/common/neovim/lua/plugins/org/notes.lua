@@ -59,8 +59,37 @@ function M.refile_entries(source)
   end, M.collect("refile"))
 end
 
--- Save the destination before removing the source; Orgmode's built-in refile
--- suppresses some write errors, so this operation owns its transaction.
+local function moved_selector(source, target, first, last)
+  local cache = {}
+  local function inside(h)
+    local line = h:get_range().start_line
+    return line >= first and line <= last
+  end
+  return function(selector)
+    if cache[selector] ~= nil then return cache[selector] end
+    local matches = core.resolve_selector(source, selector)
+    local heading = vim.iter(matches):find(inside)
+    if not heading then
+      cache[selector] = false
+      return false
+    end
+    assert(#matches == 1, "Ambiguous heading in source: " .. selector)
+    local replacement = selector
+    if #core.resolve_selector(target, selector) > 0 then
+      local id = heading:get_property("CUSTOM_ID")
+      assert(selector:match("^::%*") and id, "Ambiguous heading in destination: " .. selector)
+      replacement = "::#" .. id
+      local ids = vim.tbl_filter(inside, core.resolve_selector(source, replacement))
+      assert(#ids == 1 and #core.resolve_selector(target, replacement) == 0,
+        "Ambiguous heading in destination: " .. replacement)
+    end
+    cache[selector] = replacement
+    return replacement
+  end
+end
+
+-- Save the destination before removing the source. Keep a snapshot of every
+-- affected file and write inbound references as part of the same transaction.
 function M.refile_to(source, item)
   local source_path, target = source.file.filename, item.filename
   local capture_buf = vim.fn.bufnr(source_path)
@@ -78,11 +107,20 @@ function M.refile_to(source, item)
   if source_path == target then
     assert(not (item.lnum >= first and item.lnum <= last) or item.file_root, "Cannot refile a heading into its own subtree")
   end
+  local redirect_selector
+  if not capture and source_path ~= target then
+    local files = require("orgmode").files
+    redirect_selector = moved_selector(files:get(source_path), files:get(target), first, last)
+  end
+  local function rewrite(lines, old_path, new_path)
+    if not redirect_selector then return lines end
+    return core.rewrite_links(lines, old_path, new_path, source_path, target, redirect_selector)
+  end
   local moved = core.relevel(vim.list_slice(source_lines, first, last), level - source.level)
-  if not capture then moved = core.rewrite_links(moved, source_path, target, "", "") end
+  moved = rewrite(moved, source_path, target)
   local remaining = vim.list_slice(source_lines, 1, first - 1)
   vim.list_extend(remaining, vim.list_slice(source_lines, last + 1, #source_lines))
-  local destination = target_lines
+  local destination = rewrite(target_lines, target, target)
   if source_path == target then
     destination = remaining
     if insertion >= last then insertion = insertion - (last - first + 1) end
@@ -91,13 +129,56 @@ function M.refile_to(source, item)
   if #result > 0 and result[#result] ~= "" then result[#result + 1] = "" end
   vim.list_extend(result, moved)
   vim.list_extend(result, vim.list_slice(destination, insertion + 1, #destination))
+  local changes = { { path = target, before = target_lines, after = result } }
+  if source_path ~= target and not capture then
+    changes[#changes + 1] = { path = source_path, before = source_lines, after = rewrite(remaining, source_path, source_path) }
+    for _, path in ipairs(core.files("all")) do
+      if path ~= source_path and path ~= target then
+        local before = core.read(path)
+        local after = rewrite(before, path, path)
+        local buf = vim.fn.bufnr(path)
+        local loaded = buf ~= -1 and vim.api.nvim_buf_is_loaded(buf)
+        local disk = loaded and vim.fn.readfile(path) or before
+        if not vim.deep_equal(after, before)
+            or not vim.deep_equal(disk, before) and not vim.deep_equal(rewrite(disk, path, path), disk) then
+          if loaded then
+            assert(not vim.bo[buf].modified and vim.deep_equal(disk, before), "Save or reload referencing buffer: " .. path)
+            assert(not vim.bo[buf].readonly and vim.bo[buf].modifiable, "Cannot edit referencing buffer: " .. path)
+          end
+          changes[#changes + 1] = { path = path, before = before, after = after }
+        end
+      end
+    end
+  end
+  for _, change in ipairs(changes) do
+    change.disk = vim.fn.readfile(change.path, "b")
+  end
+  local attempted = 0
   local ok, err = pcall(function()
-    core.write(target, result)
-    if source_path ~= target and not capture then core.write(source_path, remaining) end
+    for i, change in ipairs(changes) do
+      local buf = vim.fn.bufnr(change.path)
+      local loaded = buf ~= -1 and vim.api.nvim_buf_is_loaded(buf)
+      assert((not loaded or not vim.bo[buf].modified and not vim.bo[buf].readonly and vim.bo[buf].modifiable)
+          and vim.deep_equal(vim.fn.readfile(change.path, "b"), change.disk)
+          and vim.deep_equal(core.read(change.path), change.before),
+        "File changed during refile: " .. change.path)
+      attempted = i
+      core.write(change.path, change.after, change.disk)
+    end
   end)
   if not ok then
-    core.restore(target, target_lines)
-    if source_path ~= target and not capture then core.restore(source_path, source_lines) end
+    local failures = {}
+    for i = attempted, 1, -1 do
+      local change = changes[i]
+      local restored = pcall(function()
+        if not vim.deep_equal(core.read(change.path), change.before)
+            or not vim.deep_equal(vim.fn.readfile(change.path, "b"), change.disk) then
+          core.restore(change.path, change.before, change.disk)
+        end
+      end)
+      if not restored then failures[#failures + 1] = change.path end
+    end
+    assert(#failures == 0, "Refile rollback failed for " .. table.concat(failures, ", ") .. ": " .. tostring(err))
     error("Refile rolled back: " .. tostring(err))
   end
   if capture then require("orgmode").capture:kill(false, vim.b[capture_buf].org_capture_window_id) end

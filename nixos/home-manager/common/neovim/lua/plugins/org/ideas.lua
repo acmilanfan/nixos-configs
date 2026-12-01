@@ -77,15 +77,24 @@ function M.promote(path, lnum, kind, name)
     core.save(target)
     before = vim.fn.filereadable(target) == 1 and core.read(target) or {}
     lines = vim.deepcopy(before)
-    if #lines > 0 then lines[#lines + 1] = "" end
-    local heading_line = #lines + 1
-    lines[#lines + 1] = "* TODO " .. h.title .. (#tags > 0 and " :" .. table.concat(tags, ":") .. ":" or "")
-    local copied = core.rewrite_links(core.relevel(body, 1 - h.level), path, target, "", "")
-    vim.list_extend(lines, copied)
-    lines = core.with_property(lines, heading_line, "ID", destination_id)
-    lines = core.with_property(lines, heading_line, "CUSTOM_ID", destination_id)
-    lines = core.with_property(lines, heading_line, "SOURCE_ID", source_id)
-    lines = core.with_property(lines, heading_line, "ORIGIN", core.link(target, path, h.title, source_selector))
+    local root = core.task_root(target)
+    local insertion = root and root.position.end_line
+    if not insertion then
+      core.add_task_root(lines)
+      insertion = #lines
+    end
+    local task = { "** TODO " .. h.title .. (#tags > 0 and " :" .. table.concat(tags, ":") .. ":" or "") }
+    vim.list_extend(task, core.rewrite_links(core.relevel(body, 2 - h.level), path, target, "", ""))
+    task = core.with_property(task, 1, "ID", destination_id)
+    task = core.with_property(task, 1, "CUSTOM_ID", destination_id)
+    task = core.with_property(task, 1, "SOURCE_ID", source_id)
+    task = core.with_property(task, 1, "ORIGIN", core.link(target, path, h.title, source_selector))
+    local trailing = vim.list_slice(lines, insertion + 1)
+    lines = vim.list_slice(lines, 1, insertion)
+    if lines[#lines] ~= "" then lines[#lines + 1] = "" end
+    vim.list_extend(lines, task)
+    if #trailing > 0 and lines[#lines] ~= "" then lines[#lines + 1] = "" end
+    vim.list_extend(lines, trailing)
   end
   local promoted = core.with_property(original, lnum, "ID", source_id)
   promoted = core.with_property(promoted, lnum, "CUSTOM_ID", source_selector:sub(4))

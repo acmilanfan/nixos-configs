@@ -17,7 +17,7 @@ local ok, err = xpcall(function()
     return path
   end
   local ideas_path = fixture("notes/ideas/ideas.org", { "* Ideas :idea:" })
-  fixture("tasks/tasks.org", { "* Tasks :task:" })
+  local tasks_path = fixture("tasks/tasks.org", { "* Other section", "** Tasks", "* Tasks :task:" })
   fixture("refile.org", { "* Inbox" })
   local current = fixture("projects/current/active.org", {
     "#+TITLE: Active", "#+CATEGORY: Active", "#+FILETAGS: :project:", "* Active",
@@ -49,6 +49,48 @@ local ok, err = xpcall(function()
   assert(#ideas == 1 and ideas[1].title == "Integration capture" and ideas[1].headline.level == 2)
   assert(vim.tbl_contains(ideas[1].tags, "next"))
   print("PASS idea capture lands under Ideas and keeps the next planning tag")
+
+  orgmode.capture:open_template_by_shortcut("t")
+  assert(vim.wait(5000, function() return vim.b.org_capture == true end, 10))
+  vim.cmd("stopinsert")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "* TODO Integration task" })
+  orgmode.capture:refile()
+  assert(vim.wait(5000, function()
+    return table.concat(core.read(tasks_path), "\n"):find("Integration task", 1, true) ~= nil
+  end, 10))
+  local task = assert(vim.iter(core.headlines(tasks_path)):find(function(h) return h.title == "Integration task" end))
+  assert(task.level == 2 and task.parent.title == "Tasks" and vim.tbl_contains(task.all_tags, "task"))
+  print("PASS task capture lands under Tasks and inherits its tag")
+
+  local task_buf = vim.fn.bufnr(tasks_path)
+  if task_buf ~= -1 then vim.api.nvim_buf_delete(task_buf, {}) end
+  assert(vim.fn.writefile({ "* Separate section" }, tasks_path) == 0)
+  orgmode.capture:open_template_by_shortcut("t")
+  assert(vim.wait(5000, function() return vim.b.org_capture == true end, 10))
+  vim.cmd("stopinsert")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "* TODO First task" })
+  orgmode.capture:refile()
+  assert(vim.wait(1000, function()
+    return table.concat(core.read(tasks_path), "\n"):find("First task", 1, true) ~= nil
+  end, 10), "Capture should create the missing Tasks heading")
+  assert(vim.tbl_contains(core.read(tasks_path), "* Tasks :task:"))
+  assert(vim.tbl_contains(core.read(tasks_path), "** TODO First task"))
+  assert(vim.tbl_contains(core.read(tasks_path), "* Separate section"))
+  print("PASS task capture creates a missing Tasks heading without replacing existing sections")
+
+  local clean_tasks = core.read(tasks_path)
+  local ambiguous = vim.list_extend(vim.list_slice(clean_tasks), { "* TASKS" })
+  core.write(tasks_path, ambiguous)
+  orgmode.capture:open_template_by_shortcut("t")
+  assert(vim.wait(5000, function() return vim.b.org_capture == true end, 10))
+  vim.cmd("stopinsert")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "* TODO Must not be written" })
+  local captured, capture_err = pcall(orgmode.capture.refile, orgmode.capture)
+  assert(not captured and tostring(capture_err):find("Multiple top-level Tasks headings", 1, true))
+  assert(vim.deep_equal(core.read(tasks_path), ambiguous) and vim.b.org_capture)
+  orgmode.capture:kill(false)
+  core.write(tasks_path, clean_tasks)
+  print("PASS ambiguous Tasks roots leave the capture and destination unchanged")
 
   local capture_target = fixture("notes/tech/captured-note.org", { "* Captured notes" })
   orgmode.capture:open_template_by_shortcut("n")

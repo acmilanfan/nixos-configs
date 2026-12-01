@@ -71,6 +71,32 @@ test("link diagnostics skip code examples and comments and retain precise line n
   eq(diagnostics[1].lnum, 3)
 end)
 
+test("generated same-directory links resolve from a different cwd", function()
+  local core = workflow("core")
+  local source = fixture("life/notes/tech/relative-source.org", { "* Relative link source" })
+  local target = fixture("life/notes/tech/relative-target.org", { "* Target" })
+  vim.cmd.edit(source)
+  local link = core.link(source, target, "Target", "::*Target")
+  eq(link, "[[file:./relative-target.org::*Target][Target]]")
+  local url = require("orgmode.org.links.url"):new(link:match("%[%[([^%]]+)"))
+  eq(vim.uv.fs_realpath(url:get_file_path()), vim.uv.fs_realpath(target))
+  eq(core.link(source, root .. "/life/tasks/tasks.org", "Tasks"), "[[file:../../tasks/tasks.org][Tasks]]")
+end)
+
+test("link diagnostics validate selectors in the target file", function()
+  fixture("life/notes/tech/anchor-other.org", { "* Other", ":PROPERTIES:", ":CUSTOM_ID: elsewhere", ":END:" })
+  fixture("life/notes/tech/anchor-target.org", {
+    "* TODO Section :test:", ":PROPERTIES:", ":CUSTOM_ID: present", ":END:",
+  })
+  local path = fixture("life/notes/tech/anchors.org", {
+    "[[file:./anchor-target.org::#PRESENT]]", "[[file:./anchor-target.org::#elsewhere]]",
+    "[[file:./anchor-target.org::*sec]]", "[[file:./anchor-target.org::*Missing]]",
+    "[[file:./anchor-target.org::30]]", "# [[file:./anchor-target.org::#ignored]]",
+  })
+  local diagnostics = workflow("health").check_links(path)
+  eq(vim.tbl_map(function(d) return d.lnum end, diagnostics), { 2, 4 })
+end)
+
 test("project review reports outcome, open counts and the immediate action", function()
   local path = fixture("life/projects/current/review.org", {
     "#+TITLE: Review fixture", "#+FILETAGS: :project:", "* Review fixture",
@@ -124,7 +150,7 @@ test("moving a project preserves inbound links, selectors and outgoing relative 
   assert(vim.uv.fs_stat(target))
   eq(vim.fn.readfile(ref)[2], "[[file:../../projects/current/move.org::*Move][Project]]")
   eq(vim.fn.readfile(target)[4], "[[file:../planning/sibling.org][Sibling]]")
-  eq(vim.fn.readfile(target)[3], "[[file:move.org::*Move][Self]]")
+  eq(vim.fn.readfile(target)[3], "[[file:./move.org::*Move][Self]]")
 end)
 
 test("dirty referencing buffers abort moves and keep unsaved text", function()
@@ -219,9 +245,12 @@ test("task promotion preserves idea body, child headings, planning tags and prov
   local target = ideas.promote(source, 2, "task")
   eq(target, root .. "/life/tasks/tasks.org")
   local content = table.concat(vim.fn.readfile(target), "\n")
-  assert(content:find("* TODO Build this :next:recurring:", 1, true))
+  assert(content:find("\n** TODO Build this :next:recurring:", 1, true))
   assert(content:find("A useful explanation.", 1, true))
-  assert(content:find("** Details", 1, true))
+  assert(content:find("\n*** Details", 1, true))
+  local task = assert(vim.iter(workflow("core").headlines(target)):find(function(h) return h.title == "Build this" end))
+  eq(task.parent.title, "Tasks")
+  assert(vim.tbl_contains(task.all_tags, "task"))
   assert(content:find("[[file:../notes/tech/a note.org][Reference]]", 1, true))
   assert(content:find(":EFFORT: 1h", 1, true))
   assert(content:find(":ORIGIN:", 1, true))
@@ -333,6 +362,149 @@ test("transactional refiling rebases links and restores both files on a failed s
   notes.refile_to(h, { filename = target, lnum = 1, file_root = true })
   assert(table.concat(vim.fn.readfile(target), "\n"):find("[[file:../notes/tech/a note.org::*Section][Reference]]", 1, true))
   eq(#workflow("health").check_links(target), 0)
+end)
+
+local function linked_refile(name)
+  local source = fixture("life/notes/tech/" .. name .. ".org", {
+    "* TODO Refile anchor", ":PROPERTIES:", ":CUSTOM_ID: moved", ":END:",
+    "[[file:./" .. name .. ".org::#child][Child from moved text]]",
+    "** Child", ":PROPERTIES:", ":CUSTOM_ID: child", ":END:",
+    "* Stays", ":PROPERTIES:", ":CUSTOM_ID: stays", ":END:",
+    "[[file:./" .. name .. ".org::#moved][From source]]",
+  })
+  local target = fixture("life/projects/current/" .. name .. ".org", {
+    "* Destination", "[[file:../../notes/tech/" .. name .. ".org::#moved][From destination]]",
+  })
+  local reference = fixture("life/tasks/" .. name .. ".org", {
+    "[[file:../notes/tech/" .. name .. ".org::#moved][Task]]",
+    "[[file:../notes/tech/" .. name .. ".org::#child][Child]]",
+    "[[file:../notes/tech/" .. name .. ".org::#stays][Other task]]",
+    "[[file:../notes/tech/" .. name .. ".org::*Refile anchor][Title]]",
+    "[[file:../notes/tech/" .. name .. ".org][Whole file]]",
+  })
+  local h = require("orgmode.api").load(source):get_headline_on_line(1)
+  return source, target, reference, function()
+    workflow("notes").refile_to(h, { filename = target, file_root = true })
+  end
+end
+
+test("cross-file refiles preserve inbound heading links without redirecting the entire source", function()
+  local source, target, ref, move = linked_refile("inbound-refile")
+  move()
+  eq(vim.fn.readfile(ref), {
+    "[[file:../projects/current/inbound-refile.org::#moved][Task]]",
+    "[[file:../projects/current/inbound-refile.org::#child][Child]]",
+    "[[file:../notes/tech/inbound-refile.org::#stays][Other task]]",
+    "[[file:../projects/current/inbound-refile.org::*Refile anchor][Title]]",
+    "[[file:../notes/tech/inbound-refile.org][Whole file]]",
+  })
+  assert(vim.tbl_contains(vim.fn.readfile(source), "[[file:../../projects/current/inbound-refile.org::#moved][From source]]"))
+  assert(vim.tbl_contains(vim.fn.readfile(target), "[[file:./inbound-refile.org::#moved][From destination]]"))
+  assert(vim.tbl_contains(vim.fn.readfile(target), "[[file:./inbound-refile.org::#child][Child from moved text]]"))
+  eq(#workflow("health").check_links(ref), 0)
+end)
+
+test("cross-file refiles never overwrite an unsaved inbound reference", function()
+  local source, target, ref, move = linked_refile("dirty-inbound-refile")
+  local before = { vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }
+  local buf = vim.fn.bufadd(ref)
+  vim.fn.bufload(buf)
+  vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "Unsaved" })
+  eq(pcall(move), false)
+  eq({ vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }, before)
+  eq(vim.api.nvim_buf_get_lines(buf, -2, -1, false), { "Unsaved" })
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("cross-file refiles roll back when a third file fails to save", function()
+  local source, target, ref, move = linked_refile("failed-inbound-refile")
+  local before = { vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }
+  local core = workflow("core")
+  local write = core.write
+  core.write = function(path, lines)
+    write(path, lines)
+    if path == ref then error("simulated failure after writing the reference") end
+  end
+  local ok = pcall(move)
+  core.write = write
+  eq(ok, false)
+  eq({ vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }, before)
+end)
+
+test("refile preserves an inbound edit made by an earlier file's write hook", function()
+  local source, target, ref, move = linked_refile("refile-hook-edit")
+  local before = { vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }
+  local target_buf, ref_buf = vim.fn.bufadd(target), vim.fn.bufadd(ref)
+  vim.fn.bufload(target_buf)
+  vim.fn.bufload(ref_buf)
+  local hook = vim.api.nvim_create_autocmd("BufWritePost", {
+    buffer = target_buf, once = true,
+    callback = function()
+      vim.api.nvim_buf_set_lines(ref_buf, 0, 0, false, { "Unsaved hook edit" })
+    end,
+  })
+  local ok, err = pcall(move)
+  pcall(vim.api.nvim_del_autocmd, hook)
+  eq(ok, false)
+  assert(tostring(err):find("changed during refile", 1, true), tostring(err))
+  eq({ vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }, before)
+  eq(vim.api.nvim_buf_get_lines(ref_buf, 0, 1, false), { "Unsaved hook edit" })
+  eq(vim.bo[ref_buf].modified, true)
+  vim.api.nvim_buf_delete(ref_buf, { force = true })
+  vim.api.nvim_buf_delete(target_buf, { force = true })
+end)
+
+test("refile follows native case and title matching without introducing ambiguous links", function()
+  local source = fixture("life/notes/tech/native-refile.org", {
+    "* Release checklist", ":PROPERTIES:", ":CUSTOM_ID: Anchor", ":END:", "[[#Remains][Back]]",
+    "* Keep", ":PROPERTIES:", ":CUSTOM_ID: Remains", ":END:", "[[#anchor][Moved heading]]",
+  })
+  local target = fixture("life/tasks/native-refile.org", { "* Release guidelines" })
+  local ref = fixture("life/tasks/native-refile-ref.org", {
+    "[[file:../notes/tech/native-refile.org::#anchor][ID]]",
+    "[[file:../notes/tech/native-refile.org::*release][Prefix]]",
+  })
+  local h = require("orgmode.api").load(source):get_headline_on_line(1)
+  workflow("notes").refile_to(h, { filename = target, file_root = true })
+  eq(vim.fn.readfile(ref), {
+    "[[file:./native-refile.org::#anchor][ID]]",
+    "[[file:./native-refile.org::#Anchor][Prefix]]",
+  })
+  assert(vim.tbl_contains(vim.fn.readfile(source), "[[file:../../tasks/native-refile.org::#anchor][Moved heading]]"))
+  assert(vim.tbl_contains(vim.fn.readfile(target), "[[file:../notes/tech/native-refile.org::#Remains][Back]]"))
+  eq(#workflow("health").check_links(ref), 0)
+end)
+
+test("refile refuses an inbound CUSTOM_ID collision regardless of case", function()
+  local source, target, ref, move = linked_refile("refile-id-collision")
+  vim.fn.writefile({ "* Already here", ":PROPERTIES:", ":CUSTOM_ID: MoVeD", ":END:" }, target, "a")
+  local before = { vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }
+  eq(pcall(move), false)
+  eq({ vim.fn.readfile(source), vim.fn.readfile(target), vim.fn.readfile(ref) }, before)
+end)
+
+test("refile preserves CRLF and a missing final newline in inbound references", function()
+  local _, _, ref, move = linked_refile("refile-crlf")
+  local before = {
+    "[[file:../notes/tech/refile-crlf.org::#moved][Task]]\r",
+    "* No final newline",
+  }
+  assert(vim.fn.writefile(before, ref, "b") == 0)
+  local core = workflow("core")
+  local write = core.write
+  core.write = function(path, lines, ...)
+    write(path, lines, ...)
+    if path == ref then error("simulated failure after writing the reference") end
+  end
+  local ok = pcall(move)
+  core.write = write
+  eq(ok, false)
+  eq(vim.fn.readfile(ref, "b"), before)
+  move()
+  eq(vim.fn.readfile(ref, "b"), {
+    "[[file:../projects/current/refile-crlf.org::#moved][Task]]\r",
+    "* No final newline",
+  })
 end)
 
 test("a moved loaded project supports ordinary writes and persists finish metadata", function()

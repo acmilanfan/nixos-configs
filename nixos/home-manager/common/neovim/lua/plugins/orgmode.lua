@@ -6,6 +6,7 @@ local core = require("plugins.org.core")
 
 local org_root = core.root()
 local org_dir = org_root .. "/life"
+local task_file = org_dir .. "/tasks/tasks.org"
 local cwd = vim.fn.getcwd()
 local agenda_files = {}
 
@@ -38,7 +39,7 @@ local params = {
     t = {
       description = "Task",
       template = "* TODO %?\n  %u",
-      target = org_dir .. "/tasks/tasks.org",
+      target = task_file,
     },
     r = {
       description = "Refile / Quick Thought",
@@ -136,6 +137,33 @@ local params = {
 }
 
 orgmode.setup(params)
+
+local function configure_task_capture()
+  local capture = orgmode.capture
+  local previous = capture.on_pre_refile
+  capture.on_pre_refile = function(self, opts)
+    if previous then previous(self, opts) end
+    local file = opts.template and opts.template:get_target()
+    if file ~= vim.fn.resolve(task_file) then return end
+    -- Orgmode calls the hook first while resolving the automatic capture
+    -- destination and again before writing. Leave manually chosen targets alone.
+    if not opts.destination_file then
+      core.save(file)
+      if not core.task_root(file) then
+        local exists = vim.fn.filereadable(file) == 1
+        local lines = exists and core.read(file) or {}
+        core.add_task_root(lines)
+        if exists then core.write(file, lines) else core.create_file(file, lines) end
+      end
+      opts.org_tasks_root = true
+    elseif opts.org_tasks_root then
+      local root = assert(core.task_root(file), "Tasks heading disappeared during capture")
+      opts.destination_headline = assert(vim.iter(opts.destination_file:get_headlines()):find(function(h)
+        return h:get_range().start_line == root.position.start_line
+      end), "Could not resolve the Tasks heading")
+    end
+  end
+end
 
 -- The ORGINDEX-AGENDA launcher sets g:org_agenda_full. Keep that dedicated
 -- agenda full-window on every open: hide the source window instead of splitting
@@ -258,4 +286,10 @@ vim.api.nvim_create_autocmd("FileType", {
       calories.setup_buffer_keymaps()
     end
   end,
+})
+
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "org",
+  once = true,
+  callback = configure_task_capture,
 })

@@ -14,6 +14,7 @@
     ./ideavim.nix
     ./kitty.nix
     ./neovim.nix
+    ./org-syncthing.nix
     ./non-free-packages.nix
     ./packages.nix
     ./shell.nix

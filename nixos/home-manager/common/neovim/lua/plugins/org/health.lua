@@ -1,12 +1,26 @@
 local core = require("plugins.org.core")
 local M = {}
 
-function M.check_links(path)
+function M.check_links(path, files)
   local items = {}
+  files = files or {}
   for _, link in ipairs(core.links(core.read(path))) do
-    local target = core.local_target(path, link.target)
-    if target and not vim.uv.fs_stat(target) then
-      items[#items + 1] = { filename = path, lnum = link.lnum, type = "W", text = "Missing link: " .. link.target }
+    local target, selector = core.local_target(path, link.target, true)
+    local issue
+    if target then
+      local stat = vim.uv.fs_stat(target)
+      if not stat then
+        issue = "Missing link: "
+      elseif stat.type == "file" and (target:match("%.org$") or target:match("%.org_archive$"))
+          and selector:match("^::[#*].+") then
+        files[target] = files[target] or require("orgmode").files:get(target)
+        if #core.resolve_selector(files[target], selector) == 0 then
+          issue = "Missing heading: "
+        end
+      end
+    end
+    if issue then
+      items[#items + 1] = { filename = path, lnum = link.lnum, type = "W", text = issue .. link.target }
     end
   end
   return items
@@ -65,7 +79,8 @@ function M.collect(scope)
   assert(scope == "all" or scope == "links" or scope == "projects", "Use OrgCheck [links|projects|all]")
   local issues = {}
   if scope ~= "projects" then
-    for _, path in ipairs(core.files("all")) do vim.list_extend(issues, M.check_links(path)) end
+    local files = {}
+    for _, path in ipairs(core.files("all")) do vim.list_extend(issues, M.check_links(path, files)) end
   end
   if scope ~= "links" then
     for _, stage in ipairs({ "current", "finished" }) do

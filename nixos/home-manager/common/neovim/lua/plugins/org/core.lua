@@ -57,6 +57,24 @@ function M.headlines(path)
   return require("orgmode.api").load(path).headlines
 end
 
+function M.task_root(path)
+  local root
+  if vim.fn.filereadable(path) == 1 then
+    for _, h in ipairs(M.headlines(path)) do
+      if h.level == 1 and h.title:lower() == "tasks" then
+        assert(not root, "Multiple top-level Tasks headings")
+        root = h
+      end
+    end
+  end
+  return root
+end
+
+function M.add_task_root(lines)
+  if #lines > 0 and lines[#lines] ~= "" then lines[#lines + 1] = "" end
+  lines[#lines + 1] = "* Tasks :task:"
+end
+
 function M.current_headline()
   assert(vim.bo.filetype == "org", "Open an Org file first")
   return assert(require("orgmode.api").current():get_closest_headline(), "Place the cursor in an Org heading")
@@ -76,7 +94,7 @@ function M.save(path)
   end
 end
 
-function M.write(path, lines)
+function M.write(path, lines, original_bytes)
   local buf = vim.fn.bufnr(path)
   if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
     assert(not vim.bo[buf].readonly, "Cannot write readonly buffer: " .. path)
@@ -86,14 +104,30 @@ function M.write(path, lines)
     if first < #current or first < #lines then
       vim.api.nvim_buf_set_lines(buf, first, #current - last, false, vim.list_slice(lines, first + 1, #lines - last))
     end
-    M.save(path)
+    if original_bytes then
+      local fixendofline = vim.bo[buf].fixendofline
+      vim.bo[buf].fixendofline = false
+      local ok, err = pcall(M.save, path)
+      vim.bo[buf].fixendofline = fixendofline
+      if not ok then error(err) end
+    else
+      M.save(path)
+    end
+  elseif original_bytes then
+    local local_lines = vim.list_slice(lines)
+    if vim.iter(original_bytes):any(function(line) return line:sub(-1) == "\r" end) then
+      local eol = original_bytes[#original_bytes] == ""
+      for i = 1, eol and #local_lines or #local_lines - 1 do local_lines[i] = local_lines[i] .. "\r" end
+    end
+    if original_bytes[#original_bytes] == "" and #local_lines > 0 then local_lines[#local_lines + 1] = "" end
+    assert(vim.fn.writefile(local_lines, path, "b") == 0, "Failed to write " .. path)
   else
     assert(vim.fn.writefile(lines, path) == 0, "Failed to write " .. path)
   end
 end
 
-function M.restore(path, lines)
-  assert(vim.fn.writefile(lines, path) == 0, "Could not restore " .. path)
+function M.restore(path, lines, original_bytes)
+  assert(vim.fn.writefile(original_bytes or lines, path, original_bytes and "b" or "") == 0, "Could not restore " .. path)
   local buf = vim.fn.bufnr(path)
   if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -193,8 +227,21 @@ function M.relative(source, destination)
   return table.concat(parts, "/")
 end
 
+function M.relative_file(source, destination)
+  local relative = M.relative(source, destination)
+  return vim.startswith(relative, "../") and relative or "./" .. relative
+end
+
 function M.link(source, destination, title, selector)
-  return "[[file:" .. M.relative(source, destination) .. (selector or "") .. "][" .. title:gsub("[%[%]\r\n]", "") .. "]]"
+  return "[[file:" .. M.relative_file(source, destination) .. (selector or "") .. "][" .. title:gsub("[%[%]\r\n]", "") .. "]]"
+end
+
+-- Use the same file-local selectors as the plugin's link followers.
+function M.resolve_selector(file, selector)
+  local kind, value = selector:match("^::([#*])(.+)$")
+  if kind == "#" then return file:find_headlines_with_property("CUSTOM_ID", vim.trim(value)) end
+  if kind == "*" then return file:find_headlines_by_title(vim.trim(value)) end
+  return {}
 end
 
 function M.heading_selector(path, lnum)
@@ -238,18 +285,20 @@ function M.pick(title, items, callback)
   }):find()
 end
 
-function M.rewrite_links(lines, source, new_source, old_target, new_target)
+function M.rewrite_links(lines, source, new_source, old_target, new_target, redirect_selector)
   local result = vim.deepcopy(lines)
   for _, line in ipairs(M.active_lines(lines)) do
     result[line.lnum] = line.text:gsub("(%[%[)([^%]]+)(%])", function(open, target, close)
-      local destination, suffix = M.local_target(source, target)
+      local destination, suffix = M.local_target(source, target, redirect_selector ~= nil)
       if not destination then return open .. target .. close end
-      if destination == old_target then destination = new_target end
-      if source == new_source and destination ~= new_target then return open .. target .. close end
-      local explicit = target:sub(1, 5) == "file:"
-      local raw = explicit and target:sub(6) or target
+      local redirect = destination == old_target and (not redirect_selector and suffix or redirect_selector(suffix))
+      if redirect then destination, suffix = new_target, redirect end
+      if source == new_source and not redirect then return open .. target .. close end
+      local file_prefix = target:sub(1, 5) == "file:"
+      local explicit = file_prefix or target:match("^[#*]") ~= nil
+      local raw = file_prefix and target:sub(6) or target
       local absolute = raw:sub(1, 1) == "/" or raw:sub(1, 1) == "~"
-      local replacement = absolute and destination or M.relative(new_source, destination)
+      local replacement = absolute and destination or M.relative_file(new_source, destination)
       return open .. (explicit and "file:" or "") .. replacement .. suffix .. close
     end)
   end
@@ -324,7 +373,8 @@ function M.active_lines(lines)
 end
 
 -- Return the local destination and untouched Org search/line selector.
-function M.local_target(source, target)
+function M.local_target(source, target, include_internal)
+  if include_internal and target:match("^[#*].+") then return source, "::" .. target end
   local explicit = target:sub(1, 5) == "file:"
   local path = explicit and target:sub(6) or target
   if not explicit and (path:match("^[%w+.-]+:") or path:match("^[*#]")) then return nil end
