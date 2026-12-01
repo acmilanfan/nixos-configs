@@ -207,6 +207,55 @@ local function suite_tag_memory()
 end
 
 -- =============================================================================
+-- Suite: Alt+O monitor context (empty tag) -- stubbed focused window
+-- =============================================================================
+
+-- Regression cover: focusNextMonitor resolved the current monitor from
+-- hs.window.focusedWindow(). An empty tag has no window of its own, and gotoTag's empty-tag
+-- hand-off (Finder, or the frontmost app) keeps its window on whichever screen holds it, so
+-- "next monitor" resolved back to the tag already showing on the other screen and gotoTag
+-- returned early -- Alt+O did nothing at all on an empty tag. The tag context decides the
+-- monitor; the focused window is stubbed onto the other screen so a regression cannot pass by
+-- accident.
+local function suite_monitor_context()
+    local tags = require("nanowm.tags")
+    local screens = hs.screen.allScreens()
+    if #screens < 2 then
+        pass("Alt+O monitor context", "single screen: skipped")
+        return
+    end
+
+    local saved = { tag = state.currentTag, special = state.special.active }
+    local realFocused = hs.window.focusedWindow
+    local fakeOnFirst = { screen = function() return screens[1] end }
+    hs.window.focusedWindow = function() return fakeOnFirst end
+
+    local ok, err = pcall(function()
+        state.special.active = false
+        state.currentTag = 20          -- tags 11-20 cycle on the second monitor
+        check("monitor context: tag 20 follows the tag, not the focused window",
+            tags.currentScreen() == screens[2],
+            "tag 20 -> " .. tostring(tags.currentScreen() and tags.currentScreen():name())
+                .. ", focused window on " .. screens[1]:name())
+
+        state.currentTag = 2
+        check("monitor context: tag 2 resolves to the first screen",
+            tags.currentScreen() == screens[1],
+            tostring(tags.currentScreen() and tags.currentScreen():name()))
+
+        state.special.active = true -- the special tag is shown on the first screen
+        state.currentTag = 20
+        check("monitor context: the special tag is the first screen",
+            tags.currentScreen() == screens[1],
+            tostring(tags.currentScreen() and tags.currentScreen():name()))
+    end)
+
+    hs.window.focusedWindow = realFocused
+    state.currentTag, state.special.active = saved.tag, saved.special
+    if not ok then fail("Alt+O monitor context", "errored: " .. tostring(err)) end
+end
+
+-- =============================================================================
 -- Suite: overview grid navigation (M18) -- pure
 -- =============================================================================
 
@@ -750,8 +799,8 @@ function M.run()
 
     -- Synchronous suites first.
     for i, suite in ipairs({ suite_state, suite_classify, suite_floating_titles,
-                             suite_tag_memory, suite_grid, suite_geometry, suite_park_cache,
-                             suite_close_focus }) do
+                             suite_tag_memory, suite_monitor_context, suite_grid, suite_geometry,
+                             suite_park_cache, suite_close_focus }) do
         M.progress = "sync suite " .. i
         local ok, err = pcall(suite)
         if not ok then fail("sync suite " .. i .. " crashed", tostring(err)) end

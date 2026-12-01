@@ -216,12 +216,21 @@ end
 -- Tag Navigation
 -- =============================================================================
 
+-- Screen of the tag context (the active tag on that monitor's cycle), never of the focused
+-- window. An empty tag has no window of its own: gotoTag's empty-tag hand-off activates Finder,
+-- or leaves the frontmost app, with its window on whichever screen holds it. Reading the monitor
+-- from hs.window.focusedWindow() then reported the other monitor, so "next" resolved back to the
+-- tag already showing and gotoTag returned early -- Alt+O did nothing at all on an empty tag.
+function M.currentScreen()
+    local ctxTag = state.special.active and state.special.tag or state.currentTag
+    return state.getScreenForTag(ctxTag) or hs.screen.mainScreen()
+end
+
 function M.focusNextMonitor()
     local screens = hs.screen.allScreens()
     if #screens <= 1 then return end
 
-    local focusedWin = hs.window.focusedWindow()
-    local currentScreen = focusedWin and focusedWin:screen() or hs.screen.mainScreen()
+    local currentScreen = M.currentScreen()
     local nextScreen = screens[1]
 
     for i, s in ipairs(screens) do
