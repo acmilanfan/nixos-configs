@@ -222,8 +222,7 @@ end
 -- from hs.window.focusedWindow() then reported the other monitor, so "next" resolved back to the
 -- tag already showing and gotoTag returned early -- Alt+O did nothing at all on an empty tag.
 function M.currentScreen()
-    local ctxTag = state.special.active and state.special.tag or state.currentTag
-    return state.getScreenForTag(ctxTag) or hs.screen.mainScreen()
+    return state.getScreenForTag(core.currentTag()) or hs.screen.mainScreen()
 end
 
 function M.focusNextMonitor()
@@ -250,7 +249,7 @@ function M.focusNextMonitor()
 end
 
 function M.moveWindowToNextMonitor(win)
-    win = win or hs.window.focusedWindow()
+    win = win or core.focusedContextWindow()
     if not win then return end
 
     local screens = hs.screen.allScreens()
@@ -471,7 +470,7 @@ end
 -- =============================================================================
 
 function M.moveWindowToTag(destTag, win)
-    win = win or hs.window.focusedWindow()
+    win = win or core.focusedContextWindow()
     if not win then
         return
     end
@@ -646,6 +645,7 @@ function M.moveWindowToTag(destTag, win)
             end
         end
     end)
+    return true
 end
 
 function M.undoLastMove()
@@ -691,7 +691,7 @@ end
 -- =============================================================================
 
 function M.saveCurrentWindowTag()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win then
         hs.alert.show("No focused window")
         return

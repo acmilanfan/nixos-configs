@@ -182,6 +182,21 @@ function M.isParked(win, id)
     return (st and st.isHidden) == true
 end
 
+function M.currentTag()
+    return state.special.active and state.special.tag or state.currentTag
+end
+
+-- macOS can leave an unrelated window (or the Finder desktop) focused on an empty tag.
+-- Use this for implicit edits only; selectors and undo can supply an explicit window.
+function M.focusedContextWindow()
+    local win = hs.window.focusedWindow()
+    local id = win and win:id()
+    if id and id > 0 and state.tags[id] == M.currentTag()
+        and not M.isParked(win, id) and win:isVisible() and not win:isMinimized() then
+        return win
+    end
+end
+
 -- How much of win's frame overlaps the union of the visible screen bounds, as a
 -- fraction of the frame's own area. Used to tell a genuinely-parked window apart
 -- from one that some other party moved back on-screen.
@@ -234,7 +249,7 @@ end
 local REGISTER_MAX_RETRIES = 10
 local registerRetrying = {}
 
-function M.registerWindow(win, attempt)
+function M.registerWindow(win, attempt, launchTag)
     if not win then return end
     local id = win:id()
     if not id then return end
@@ -252,7 +267,7 @@ function M.registerWindow(win, attempt)
             registerRetrying[id] = nil
             -- Destroyed (or never tracked) in the meantime: drop it.
             if not require("nanowm.watchers").getTrackedWindow(id) then return end
-            M.registerWindow(win, attempt + 1)
+            M.registerWindow(win, attempt + 1, launchTag)
             if state.tags[id] then
                 require("nanowm.layout").tile()
             end
@@ -295,6 +310,8 @@ function M.registerWindow(win, attempt)
         if ruleMatch and ruleMatch.tag then
             targetTag = ruleMatch.tag
             print("[NanoWM] Window opened via rule to tag: " .. tostring(targetTag))
+        elseif launchTag then
+            targetTag = launchTag
         elseif rememberedTag then
             targetTag = rememberedTag
             print("[NanoWM] Window opened with remembered tag: " .. tostring(rememberedTag))
@@ -585,27 +602,51 @@ local function findGhosttyWindow(titleLower)
     return nil
 end
 
--- Float `w`, centre it on the main screen at `sizeFactor` of the screen's size, and focus it.
-local function floatCentered(w, sizeFactor)
+-- Placement is chosen from the tag, not from whatever app the launch just focused.
+function M.floatCentered(w, sizeFactor, screen, focus)
     local wid = w:id()
+    screen = screen or state.getScreenForTag(M.currentTag())
+    if not wid or wid == 0 or not screen then return end
     state.floatingOverrides[wid] = true
-    state.lastIntendedFocusId = wid
-    local screen = hs.screen.mainScreen():frame()
-    local newW = math.floor(screen.w * sizeFactor)
-    local newH = math.floor(screen.h * sizeFactor)
-    local newX = math.floor(screen.x + (screen.w - newW) / 2)
-    local newY = math.floor(screen.y + (screen.h - newH) / 2)
-    w:setFrame({ x = newX, y = newY, w = newW, h = newH })
-    w:raise()
-    w:focus()
+    local area = screen:frame()
+    local newW = math.floor(area.w * sizeFactor)
+    local newH = math.floor(area.h * sizeFactor)
+    local frame = {
+        x = area.x + math.floor((area.w - newW) / 2),
+        y = area.y + math.floor((area.h - newH) / 2),
+        w = newW, h = newH,
+    }
+    w:setFrame(frame)
+    if M.isParked(w, wid) then state.floatingCache[tostring(wid)] = frame end
+    if focus ~= false then
+        state.lastIntendedFocusId = wid
+        w:raise()
+        w:focus()
+    end
 end
-M.floatCentered = floatCentered
+
+-- Capture the tag at invocation. At placement time its screen mapping is refreshed
+-- so a disconnect doesn't leave a stale work area. Never raise a delayed popup over
+-- a new context, nor relocate a window that the user has since moved to another tag.
+function M.placePopup(win, sizeFactor, tag)
+    local id = win:id()
+    if not id or id == 0 then return end
+    local assigned = state.tags[id]
+    if assigned and assigned ~= tag then return end
+    state.floatingOverrides[id] = true
+    if not assigned then M.registerWindow(win, nil, tag) end
+    if state.tags[id] ~= tag then return end
+    local current = tag == M.currentTag()
+    if current or require("nanowm.layout").visibleTagFrames()[tag] then
+        M.floatCentered(win, sizeFactor, state.getScreenForTag(tag), current)
+    end
+end
 
 -- Float, centre and focus the first Ghostty window whose title contains `titleLower`. Polls
 -- because the window appears after launch, and its title is set only once its command starts:
 -- the window is first classified (tiled) under a generic title, so the title-based float rule
 -- alone leaves it floating at its tiled frame. `onDone(found)` runs when polling ends.
-local function floatTerminalWindow(titleLower, sizeFactor, onDone)
+local function floatTerminalWindow(titleLower, sizeFactor, tag, onDone)
     local attempts = 0
     local function poll()
         attempts = attempts + 1
@@ -618,7 +659,7 @@ local function floatTerminalWindow(titleLower, sizeFactor, onDone)
             hs.timer.doAfter(0.2, poll)
             return
         end
-        floatCentered(w, sizeFactor)
+        M.placePopup(w, sizeFactor, tag)
         if onDone then onDone(true) end
     end
     poll()
@@ -639,9 +680,10 @@ function M.launchSyncMon()
     if syncMonLaunching then return end
     syncMonLaunching = true
 
+    local tag = M.currentTag()
     hs.alert.show("🚀 Launching Sync Dashboard...")
     M.launchGhosttyWindow({ title = "SyncMon Dashboard", command = "syncmon", float = 0.8 })
-    floatTerminalWindow("syncmon dashboard", 0.8, function() syncMonLaunching = false end)
+    floatTerminalWindow("syncmon dashboard", 0.8, tag, function() syncMonLaunching = false end)
 end
 
 function M.launchTask(cmd, args, onExit)
@@ -682,14 +724,22 @@ end
 -- soon as it is created; see M.claimPendingTerminalFloat.
 function M.launchGhosttyWindow(opts)
     opts = opts or {}
+    local onExit, pending = opts.onExit
     if opts.float then
-        state.pendingTerminalFloat = { size = opts.float, t = hs.timer.secondsSinceEpoch() }
+        pending = { size = opts.float, tag = opts.tag or M.currentTag(), t = hs.timer.secondsSinceEpoch() }
+        state.pendingTerminalFloat = pending
+        onExit = function(code, stdout, stderr)
+            if code ~= 0 and state.pendingTerminalFloat == pending then state.pendingTerminalFloat = nil end
+            if opts.onExit then opts.onExit(code, stdout, stderr) end
+        end
     end
     local args = {}
     if opts.title then table.insert(args, "--title"); table.insert(args, opts.title) end
     if opts.cwd then table.insert(args, "--cwd"); table.insert(args, opts.cwd) end
     if opts.command then table.insert(args, "--"); table.insert(args, opts.command) end
-    return M.launchTask(config.ghosttyWindowBin, args, opts.onExit)
+    local started = M.launchTask(config.ghosttyWindowBin, args, onExit)
+    if not started and pending and state.pendingTerminalFloat == pending then state.pendingTerminalFloat = nil end
+    return started
 end
 
 -- Called by windowCreated before a window is first tiled. The title-based float rule only
@@ -706,14 +756,15 @@ function M.claimPendingTerminalFloat(win)
     local app = win:application()
     if not app or app:bundleID() ~= "com.mitchellh.ghostty" then return end
     state.pendingTerminalFloat = nil
-    floatCentered(win, pending.size)
+    M.placePopup(win, pending.size, pending.tag)
 end
 
-function M.openInTerminal(command, sizeFactor)
+function M.openInTerminal(command, sizeFactor, tag)
     -- Shell kept open after the TUI exits; common paths where wifitui or blueutil-tui live.
     local shellCmd = string.format("export PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin; %s; exec zsh", command)
-    M.launchGhosttyWindow({ title = command, command = shellCmd, float = sizeFactor })
-    if sizeFactor then floatTerminalWindow(command:lower(), sizeFactor) end
+    tag = tag or M.currentTag()
+    M.launchGhosttyWindow({ title = command, command = shellCmd, float = sizeFactor, tag = tag })
+    if sizeFactor then floatTerminalWindow(command:lower(), sizeFactor, tag) end
 end
 
 function M.toggleFineTune()

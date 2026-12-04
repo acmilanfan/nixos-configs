@@ -82,8 +82,7 @@ local COLORS = {
 -- =============================================================================
 
 local function getGridIndexAt(x, y)
-    local screen = hs.screen.mainScreen()
-    local frame = screen:frame()
+    local frame = overviewCanvas:frame()
     
     local cols = COLS
     local rows = ROWS
@@ -111,8 +110,7 @@ end
 local function render()
     if not overviewCanvas then return end
 
-    local screen = hs.screen.mainScreen()
-    local frame = screen:frame()
+    local frame = overviewCanvas:frame()
     
     local cols = COLS
     local rows = ROWS
@@ -291,7 +289,8 @@ function M.show()
         if selectedIndex < 1 or selectedIndex > 10 then selectedIndex = 1 end
     end
 
-    local screen = hs.screen.mainScreen()
+    local screen = tags.currentScreen()
+    if not screen then return end
     local frame = screen:frame()
     
     -- Initialize Canvas

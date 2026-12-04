@@ -7,6 +7,7 @@ local config = require("nanowm.config")
 local state = require("nanowm.state")
 local core = require("nanowm.core")
 local profiler = require("nanowm.profiler")
+local overlay = require("nanowm.overlay")
 
 local M = {}
 
@@ -142,6 +143,7 @@ function M.updateSketchybarNow()
 end
 
 function M.toggleSketchybar()
+    local screen = overlay.screen()
     hs.task.new("/bin/zsh", function(exitCode)
         if exitCode ~= 0 then
             -- MUST redirect all output: sketchybar spawns system_info_daemon.sh
@@ -150,7 +152,7 @@ function M.toggleSketchybar()
             hs.task.new("/bin/zsh", nil, { "-l", "-c", "sketchybar >/dev/null 2>&1 & disown" }):start()
             state.sketchybarEnabled = true
             state.triggerSave()
-            hs.alert.show("Sketchybar: ON (started)")
+            overlay.alert("Sketchybar: ON (started)", nil, screen)
             hs.timer.doAfter(1, function()
                 M.updateSketchybar()
             end)
@@ -161,7 +163,7 @@ function M.toggleSketchybar()
             local hiddenVal = state.sketchybarEnabled and "false" or "true"
 
             hs.task.new("/bin/zsh", function()
-                hs.alert.show("Sketchybar: " .. (state.sketchybarEnabled and "ON" or "OFF"))
+                overlay.alert("Sketchybar: " .. (state.sketchybarEnabled and "ON" or "OFF"), nil, screen)
                 if state.sketchybarEnabled then
                     M.updateSketchybar()
                 end
@@ -184,7 +186,7 @@ function M.toggleBatterySaver()
         hs.task.new("/usr/bin/pkill", nil, { "-x", "sketchybar" }):start()
         state.sketchybarEnabled = false
 
-        hs.alert.show("🔋 Battery Saver: ON\nSketchybar disabled", 2)
+        overlay.alert("🔋 Battery Saver: ON\nSketchybar disabled", 2)
     else
         if state.batterySaverPreviousState.sketchybar then
             hs.task.new("/bin/zsh", nil, { "-l", "-c", "sketchybar >/dev/null 2>&1 & disown" }):start()
@@ -194,7 +196,7 @@ function M.toggleBatterySaver()
             end)
         end
 
-        hs.alert.show("⚡ Battery Saver: OFF\nFeatures restored", 2)
+        overlay.alert("⚡ Battery Saver: OFF\nFeatures restored", 2)
     end
 
     -- The bar strip is reserved only while sketchybar is enabled; retile so windows take
@@ -221,7 +223,7 @@ function M.startTimer(minutes)
     state.timerDuration = minutes
     state.timerEndTime = os.time() + (minutes * 60)
 
-    hs.alert.show("Timer started: " .. minutes .. " min")
+    overlay.alert("Timer started: " .. minutes .. " min")
 
     state.activeTimer = hs.timer.doAfter(minutes * 60, function()
         hs.alert.show("⏰ Timer finished! (" .. minutes .. " min)", 5)
@@ -239,19 +241,19 @@ end
 
 function M.showTimerRemaining()
     if not state.timerEndTime then
-        hs.alert.show("No active timer")
+        overlay.alert("No active timer")
         return
     end
 
     local remaining = state.timerEndTime - os.time()
     if remaining <= 0 then
-        hs.alert.show("Timer finished!")
+        overlay.alert("Timer finished!")
         return
     end
 
     local mins = math.floor(remaining / 60)
     local secs = remaining % 60
-    hs.alert.show(string.format("⏱ Timer: %d:%02d remaining", mins, secs), 2)
+    overlay.alert(string.format("⏱ Timer: %d:%02d remaining", mins, secs), 2)
 end
 
 function M.cancelTimer()
@@ -260,11 +262,11 @@ function M.cancelTimer()
         state.activeTimer = nil
         state.timerEndTime = nil
         state.timerDuration = nil
-        hs.alert.show("Timer cancelled")
+        overlay.alert("Timer cancelled")
         M.updateSketchybar()
         sketchybarTimer:stop()
     else
-        hs.alert.show("No active timer")
+        overlay.alert("No active timer")
     end
 end
 
@@ -273,13 +275,14 @@ end
 -- =============================================================================
 
 function M.switchKanata(mode)
+    local screen = overlay.screen()
     if mode ~= "default" and mode ~= "homerow" and mode ~= "split" and mode ~= "angle" and mode ~= "disabled" and mode ~= "training" then
-        hs.alert.show("Invalid Kanata mode: " .. tostring(mode))
+        overlay.alert("Invalid Kanata mode: " .. tostring(mode), nil, screen)
         return
     end
 
     local script = config.home() .. "/.config/kanata/switch-kanata.sh"
-    hs.alert.show("Switching Kanata to: " .. mode .. "...")
+    overlay.alert("Switching Kanata to: " .. mode .. "...", nil, screen)
 
     hs.task.new("/bin/zsh", function(exitCode, _, stdErr)
         if exitCode == 0 then
@@ -291,9 +294,9 @@ function M.switchKanata(mode)
             elseif mode == "angle" then modeName = "Angle Mod"
             elseif mode == "disabled" then modeName = "Disabled"
             elseif mode == "training" then modeName = "Training (Forced HRM)" end
-            hs.alert.show("Kanata: " .. modeName .. " active", 2)
+            overlay.alert("Kanata: " .. modeName .. " active", 2, screen)
         else
-            hs.alert.show("Failed to switch Kanata: " .. stdErr, 5)
+            overlay.alert("Failed to switch Kanata: " .. stdErr, 5, screen)
             print("Kanata switch error: " .. stdErr)
         end
     end, { "-c", script .. " " .. mode }):start()
@@ -326,7 +329,7 @@ function M.startCustomTimer()
         if min and min > 0 then
             M.startTimer(min)
         else
-            hs.alert.show("Invalid number")
+            overlay.alert("Invalid number")
         end
     end
 end

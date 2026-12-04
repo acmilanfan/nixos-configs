@@ -13,6 +13,8 @@ local menus = require("nanowm.menus")
 local integrations = require("nanowm.integrations")
 local agents = require("nanowm.agents")
 local pass   = require("nanowm.pass")
+local overlay = require("nanowm.overlay")
+local vicinae = require("nanowm.vicinae")
 
 local M = {}
 
@@ -61,11 +63,9 @@ function M.setup()
     hs.hotkey.bind(alt, "/", menus.showKeybindMenu)
     hs.hotkey.bind(altShift, "p", pass.showChooser)
 
-    -- AI Agents: chooser (Alt+A) and SketchyBar popup toggle (Ctrl+Alt+A)
+    -- Keyboard entry can target a specific screen; SketchyBar's popup follows its bar.
     hs.hotkey.bind(alt,     "a", agents.showMenu)
-    hs.hotkey.bind(ctrlAlt, "a", function()
-        hs.task.new("/bin/zsh", nil, { "-c", "sketchybar --set ai_agents popup.drawing=toggle 2>/dev/null" }):start()
-    end)
+    hs.hotkey.bind(ctrlAlt, "a", agents.showMenu)
 
     -- Ollama models (Ctrl+Alt+Shift+O)
     -- No vicinae equivalent yet; still routed via Raycast (kept as fallback).
@@ -110,8 +110,7 @@ function M.setup()
     hs.hotkey.bind(alt, "escape", tags.togglePrevTag)
     hs.hotkey.bind(alt, "s", tags.toggleSpecial)
     hs.hotkey.bind(altShift, "s", function()
-        tags.moveWindowToTag(state.special.tag)
-        hs.alert.show("Moved to Special")
+        if tags.moveWindowToTag(state.special.tag) then overlay.alert("Moved to Special") end
     end)
     hs.hotkey.bind(alt, "u", tags.gotoUrgent)
     hs.hotkey.bind(altShift, "u", tags.undoLastMove)
@@ -142,7 +141,7 @@ function M.setup()
 
     -- Combined swap/resize keybinds (context-aware)
     hs.hotkey.bind(altShift, "h", function()
-        local win = hs.window.focusedWindow()
+        local win = core.focusedContextWindow()
         if win and core.isFloating(win) then
             actions.resizeFloatingWindow("narrower")
         else
@@ -151,7 +150,7 @@ function M.setup()
     end)
 
     hs.hotkey.bind(altShift, "l", function()
-        local win = hs.window.focusedWindow()
+        local win = core.focusedContextWindow()
         if win and core.isFloating(win) then
             actions.resizeFloatingWindow("wider")
         else
@@ -160,7 +159,7 @@ function M.setup()
     end)
 
     hs.hotkey.bind(altShift, "k", function()
-        local win = hs.window.focusedWindow()
+        local win = core.focusedContextWindow()
         if win and core.isFloating(win) then
             actions.resizeFloatingWindow("shorter")
         else
@@ -169,7 +168,7 @@ function M.setup()
     end)
 
     hs.hotkey.bind(altShift, "j", function()
-        local win = hs.window.focusedWindow()
+        local win = core.focusedContextWindow()
         if win and core.isFloating(win) then
             actions.resizeFloatingWindow("taller")
         else
@@ -198,36 +197,17 @@ function M.setup()
     -- Alt+D: toggle Vicinae, resetting to the root search when it opens.
     -- State is preserved across closes by default (pop_to_root_on_close =
     -- false), so the reset has to happen on open.
-    hs.hotkey.bind(alt, "d", function()
-        hs.task.new("/bin/zsh", nil, {
-            "-c",
-            [[if /opt/homebrew/bin/vicinae state open >/dev/null 2>&1; then
-                /opt/homebrew/bin/vicinae 'vicinae://close'
-              else
-                /opt/homebrew/bin/vicinae 'vicinae://open?popToRoot=true'
-              fi]],
-        }):start()
-    end)
+    hs.hotkey.bind(alt, "d", function() vicinae.toggle(true) end)
     -- Ctrl+Alt+D: toggle Vicinae keeping the current view.
-    hs.hotkey.bind(ctrlAlt, "d", function()
-        hs.task.new("/bin/zsh", nil, {
-            "-c",
-            [[if /opt/homebrew/bin/vicinae state open >/dev/null 2>&1; then
-                /opt/homebrew/bin/vicinae 'vicinae://close?popToRootType=suspended&clearRootSearch=false'
-              else
-                /opt/homebrew/bin/vicinae 'vicinae://open'
-              fi]],
-        }):start()
-    end)
-    hs.hotkey.bind(altShift, "v", function()
-        hs.task.new("/opt/homebrew/bin/vicinae", nil, { "vicinae://launch/clipboard/history?toggle=true" }):start()
-    end)
+    hs.hotkey.bind(ctrlAlt, "d", function() vicinae.toggle(false) end)
+    hs.hotkey.bind(altShift, "v", vicinae.toggleClipboard)
 
     -- =========================================================================
     -- APP WINDOWS (Focus or Create)
     -- =========================================================================
     -- `launch` is core.launchGhosttyWindow's { cwd, command }; titlePattern doubles as the title.
     local function focusOrCreateApp(titlePattern, launch, sizeFactor, appName, excludeWindow)
+        local tag = core.currentTag()
         local allWins = require("nanowm.watchers").getManagedWindows()
         local targetWin = nil
         local lowerPattern = titlePattern:lower()
@@ -264,7 +244,7 @@ function M.setup()
                                 local title = w:title() or ""
                                 if title:lower():find(lowerPattern, 1, true)
                                     and not (excludeWindow and excludeWindow(w)) then
-                                    core.floatCentered(w, sizeFactor)
+                                     core.placePopup(w, sizeFactor, tag)
                                     return
                                 end
                             end
@@ -277,7 +257,7 @@ function M.setup()
         end
 
         core.launchGhosttyWindow({
-            title = titlePattern, cwd = launch.cwd, command = launch.command, float = sizeFactor,
+            title = titlePattern, cwd = launch.cwd, command = launch.command, float = sizeFactor, tag = tag,
         })
     end
 
@@ -401,6 +381,7 @@ function M.setup()
         end
 
         state.weekenduoLaunching = true
+        local tag = core.currentTag()
         local sizeFactor = 0.8
         local appName = "Firefox"
         local titlePattern = "^[Ww]eekenduo$"
@@ -419,14 +400,7 @@ function M.setup()
             hs.timer.doAfter(1.0, function()
                 local win = require("nanowm.watchers").getTrackedWindow(winId) or newWin
                 if win and win:application() then
-                    local screen = win:screen():frame()
-                    local newW = screen.w * sizeFactor
-                    local newH = screen.h * sizeFactor
-                    local newX = screen.x + (screen.w - newW) / 2
-                    local newY = screen.y + (screen.h - newH) / 2
-                    win:setFrame({ x = newX, y = newY, w = newW, h = newH })
-                    win:raise()
-                    win:focus()
+                    core.placePopup(win, sizeFactor, tag)
                     layout.tile()
                 end
             end)
@@ -458,7 +432,7 @@ function M.setup()
     -- right before exiting.
     local timerAlert, timerAutoExit = nil, nil
     function timerModal:entered()
-        timerAlert = hs.alert.show("Timer: [1] 5m [2] 10m [3] 1h [4] 2h [n] custom [r] remaining [c] cancel", 999999)
+        timerAlert = overlay.alert("Timer: [1] 5m [2] 10m [3] 1h [4] 2h [n] custom [r] remaining [c] cancel", 999999)
         timerAutoExit = hs.timer.doAfter(5, function() timerModal:exit() end)
     end
     function timerModal:exited()
@@ -491,7 +465,7 @@ function M.setup()
     end
 
     function leader:entered()
-        hs.alert.show("Leader: [a]pps [s]ystem [c]ontrol [r]eload [v]im [k] console [y] yazi", 999999)
+        overlay.alert("Leader: [a]pps [s]ystem [c]ontrol [r]eload [v]im [k] console [y] yazi", 999999)
         leaderActive = true
         tags.updateBorder()
     end
@@ -507,7 +481,7 @@ function M.setup()
     leader:bind("", "q", exitAll)
     leader:bind("", "y", function() openYazi(); exitAll() end)
     leader:bind("", "r", function() hs.reload(); exitAll() end)
-    leader:bind("", "k", function() hs.toggleConsole(); exitAll() end)
+    leader:bind("", "k", function() exitAll(); overlay.toggleConsole() end)
     leader:bind("", "v", function()
         if _G.vim then _G.vim:enter() end
         exitAll()
@@ -519,7 +493,7 @@ function M.setup()
     -- Apps reloaded Hammerspoon). leader:exited() also closes the leader's alert.
     leader:bind("", "c", function()
         leader:exit()
-        hs.alert.show("Control: [m] Mixer [a] FineTune [w] WiFi [b] Bluetooth", 999999)
+        overlay.alert("Control: [m] Mixer [a] FineTune [w] WiFi [b] Bluetooth", 999999)
         controlModal:enter()
     end)
 
@@ -539,7 +513,7 @@ function M.setup()
     -- [a]pps Sub-modal
     leader:bind("", "a", function()
         leader:exit()
-        hs.alert.show("Apps: [t/g] Ghostty [f/b] Firefox [s] Slack [y] Yazi", 999999)
+        overlay.alert("Apps: [t/g] Ghostty [f/b] Firefox [s] Slack [y] Yazi", 999999)
         appsModal:enter()
     end)
 
@@ -557,7 +531,7 @@ function M.setup()
     -- [s]ystem Sub-modal
     leader:bind("", "s", function()
         leader:exit()
-        hs.alert.show("System: [p] Battery [g] Bar [d] Sync [k/K] Kanata [n] Closed-lid [l] Lock", 999999)
+        overlay.alert("System: [p] Battery [g] Bar [d] Sync [k/K] Kanata [n] Closed-lid [l] Lock", 999999)
         systemModal:enter()
     end)
 
@@ -588,7 +562,7 @@ function M.setup()
         hs.reload()
         hs.alert.show("NanoWM " .. config.VERSION .. " Reloaded")
     end)
-    hs.hotkey.bind(ctrlAltShift, "c", hs.toggleConsole)
+    hs.hotkey.bind(ctrlAltShift, "c", overlay.toggleConsole)
     hs.hotkey.bind(cmdAltShift, "c", actions.toggleCaffeinate)
     hs.hotkey.bind(cmdAltShift, "n", actions.toggleNoSleep)
     hs.hotkey.bind(cmdAltShiftCtrl, "l", function() hs.caffeinate.lockScreen() end)

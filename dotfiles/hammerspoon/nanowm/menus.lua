@@ -9,6 +9,8 @@ local core = require("nanowm.core")
 local layout = require("nanowm.layout")
 local tags = require("nanowm.tags")
 local integrations = require("nanowm.integrations")
+local overlay = require("nanowm.overlay")
+local vicinae = require("nanowm.vicinae")
 
 local M = {}
 
@@ -63,7 +65,7 @@ function M.openMenu(mode)
                         end
                     end
                     msg = msg .. "\nTotal: " .. count .. " entries"
-                    hs.alert.show(msg, 5)
+                    overlay.alert(msg, 5)
                 end,
             },
             {
@@ -71,7 +73,7 @@ function M.openMenu(mode)
                 fn = function()
                     state.appTagMemory = {}
                     state.triggerSave()
-                    hs.alert.show("Tag memory cleared")
+                    overlay.alert("Tag memory cleared")
                 end,
             },
             {
@@ -172,7 +174,7 @@ function M.openMenu(mode)
     end
 
     menu:choices(choices)
-    menu:show()
+    overlay.showChooser(menu)
 end
 
 function M.openKanataMenu()
@@ -229,7 +231,7 @@ function M.openKanataMenu()
     kanataChooser:choices(choices)
     kanataChooser:placeholderText("Select Kanata Mode")
     M._shownChooser = kanataChooser
-    kanataChooser:show()
+    overlay.showChooser(kanataChooser)
 end
 
 -- =============================================================================
@@ -294,21 +296,23 @@ function walker.show(menuTable, path)
     end
 
     walker.chooser:choices(choices)
-    walker.chooser:show()
+    overlay.showChooser(walker.chooser, walker.screen)
 end
 
 function M.triggerMenuPalette()
     local app = hs.application.frontmostApplication()
     if not app then return end
+    local screen = overlay.screen()
     -- The callback form builds the menu tree off the main thread; the plain call blocks
     -- Hammerspoon for every AX round trip into the target app.
     app:getMenuItems(function(menuStruct)
         if not menuStruct then
-            hs.alert.show("No menus found")
+            overlay.alert("No menus found", nil, screen)
             return
         end
         walker.app = app
         walker.stack = {}
+        walker.screen = screen
         walker.show(menuStruct, {})
     end)
 end
@@ -390,9 +394,9 @@ function M.showKeybindMenu()
             binds = {
                 { key = "Alt+Return", desc = "New Ghostty", fn = function() core.launchTask("/usr/bin/open", { "-n", "-a", "Ghostty" }) end },
                 { key = "Alt+B", desc = "New Firefox", fn = function() core.launchTask("/usr/bin/open", { "-n", "-a", "Firefox" }) end },
-                { key = "Alt+D", desc = "Toggle Vicinae (reset view)", fn = function() hs.task.new("/bin/zsh", nil, { "-c", [[if /opt/homebrew/bin/vicinae state open >/dev/null 2>&1; then /opt/homebrew/bin/vicinae 'vicinae://close'; else /opt/homebrew/bin/vicinae 'vicinae://open?popToRoot=true'; fi]] }):start() end },
-                { key = "Ctrl+Alt+D", desc = "Toggle Vicinae (keep view)", fn = function() hs.task.new("/bin/zsh", nil, { "-c", [[if /opt/homebrew/bin/vicinae state open >/dev/null 2>&1; then /opt/homebrew/bin/vicinae 'vicinae://close?popToRootType=suspended&clearRootSearch=false'; else /opt/homebrew/bin/vicinae 'vicinae://open'; fi]] }):start() end },
-                { key = "Alt+Shift+V", desc = "Clipboard History", fn = function() hs.task.new("/opt/homebrew/bin/vicinae", nil, { "vicinae://launch/clipboard/history?toggle=true" }):start() end },
+                { key = "Alt+D", desc = "Toggle Vicinae (reset view)", fn = function() vicinae.toggle(true) end },
+                { key = "Ctrl+Alt+D", desc = "Toggle Vicinae (keep view)", fn = function() vicinae.toggle(false) end },
+                { key = "Alt+Shift+V", desc = "Clipboard History", fn = vicinae.toggleClipboard },
                 { key = "Ctrl+Alt+Y", desc = "Yazi picker for an Open/Upload dialog", fn = nil },
                 { key = "Alt+Shift+W", desc = "Open Work Org", fn = nil },
                 { key = "Alt+Shift+D", desc = "Open Dump Org", fn = nil },
@@ -406,7 +410,7 @@ function M.showKeybindMenu()
             category = "AI Agents",
             binds = {
                 { key = "Alt+A",      desc = "Agent chooser (focus running agent)", fn = function() require("nanowm.agents").showMenu() end },
-                { key = "Ctrl+Alt+A", desc = "Toggle SketchyBar agent popup",       fn = function() hs.task.new("/bin/zsh", nil, { "-c", "sketchybar --set ai_agents popup.drawing=toggle 2>/dev/null" }):start() end },
+                { key = "Ctrl+Alt+A", desc = "Agent chooser (current monitor)",    fn = function() require("nanowm.agents").showMenu() end },
                 { key = "Ctrl+Alt+Shift+O", desc = "Ollama models (Raycast)",     fn = function() hs.urlevent.openURL("raycast://extensions/massimiliano_pasquini/raycast-ollama/ollama-models") end },
             },
         },
@@ -435,7 +439,7 @@ function M.showKeybindMenu()
             binds = {
                 { key = "Ctrl+Alt+U", desc = "Sync Dashboard (SyncMon)", fn = core.launchSyncMon },
                 { key = "Ctrl+Alt+Shift+R", desc = "Reload config", fn = hs.reload },
-                { key = "Ctrl+Alt+Shift+C", desc = "Toggle HS console", fn = hs.toggleConsole },
+                { key = "Ctrl+Alt+Shift+C", desc = "Toggle HS console", fn = overlay.toggleConsole },
                 { key = "Cmd+Alt+Shift+C", desc = "Toggle Caffeinate", fn = actions.toggleCaffeinate },
                 { key = "Cmd+Alt+Shift+N", desc = "Toggle closed-lid no-sleep mode (battery + AC)", fn = actions.toggleNoSleep },
                 { key = "Cmd+Alt+Shift+Ctrl+L", desc = "Lock Screen", fn = function() hs.caffeinate.lockScreen() end },
@@ -480,7 +484,7 @@ function M.showKeybindMenu()
     chooser:placeholderText("Search keybinds (press Enter to execute)...")
     chooser:searchSubText(true)
     M._shownChooser = chooser
-    chooser:show()
+    overlay.showChooser(chooser)
 end
 
 -- =============================================================================
@@ -488,6 +492,8 @@ end
 -- =============================================================================
 
 function M.openControlMenu()
+    local screen = overlay.screen()
+    local tag = core.currentTag()
     state.actionsCache = {}
     local choices = {
         {
@@ -516,13 +522,13 @@ function M.openControlMenu()
         if not choice then return end
 
         if choice.uuid == "audio_center" then
-            M.openAudioMenu()
+            M.openAudioMenu(screen)
         elseif choice.uuid == "audio_gui" then
             core.toggleFineTune()
         elseif choice.uuid == "wifi" then
-            core.openInTerminal("wifitui", 0.5)
+            core.openInTerminal("wifitui", 0.5, tag)
         elseif choice.uuid == "bluetooth" then
-            core.openInTerminal("btui", 0.5)
+            core.openInTerminal("btui", 0.5, tag)
         end
     end)
 
@@ -531,10 +537,11 @@ function M.openControlMenu()
     controlChooser:choices(choices)
     controlChooser:placeholderText("Control Center")
     M._shownChooser = controlChooser
-    controlChooser:show()
+    overlay.showChooser(controlChooser, screen)
 end
 
-function M.openAudioMenu()
+function M.openAudioMenu(screen)
+    screen = screen or overlay.screen()
     state.actionsCache = {}
     local choices = {}
 
@@ -608,23 +615,23 @@ function M.openAudioMenu()
         if choice.uuid:match("^vol_") and outDev then
             local v = tonumber(choice.uuid:match("vol_(%d+)"))
             outDev:setVolume(v)
-            hs.alert.show("Volume set to " .. v .. "%")
+            overlay.alert("Volume set to " .. v .. "%", nil, screen)
         elseif choice.uuid == "toggle_mute" and outDev then
             outDev:setMuted(not outDev:muted())
-            hs.alert.show(outDev:muted() and "Muted" or "Unmuted")
+            overlay.alert(outDev:muted() and "Muted" or "Unmuted", nil, screen)
         elseif choice.uuid:match("^out_") then
             local uid = choice.uuid:sub(5)
             local dev = hs.audiodevice.findDeviceByUID(uid)
             if dev then
                 dev:setDefaultOutputDevice()
-                hs.alert.show("Output: " .. dev:name())
+            overlay.alert("Output: " .. dev:name(), nil, screen)
             end
         elseif choice.uuid:match("^in_") then
             local uid = choice.uuid:sub(4)
             local dev = hs.audiodevice.findDeviceByUID(uid)
             if dev then
                 dev:setDefaultInputDevice()
-                hs.alert.show("Input: " .. dev:name())
+            overlay.alert("Input: " .. dev:name(), nil, screen)
             end
         end
     end)
@@ -634,7 +641,7 @@ function M.openAudioMenu()
     audioChooser:choices(choices)
     audioChooser:placeholderText("Audio Center")
     M._shownChooser = audioChooser
-    audioChooser:show()
+    overlay.showChooser(audioChooser, screen)
 end
 
 return M

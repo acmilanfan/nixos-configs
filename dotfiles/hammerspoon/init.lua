@@ -158,6 +158,8 @@ end
 -- =============================================================================
 
 hs.hotkey.bind({ "cmd", "alt" }, "t", function()
+    local overlay = NanoWM and require("nanowm.overlay")
+    local screen = overlay and overlay.screen()
     if clock then
         if clock.toggleShow then
             clock:toggleShow()
@@ -169,6 +171,9 @@ hs.hotkey.bind({ "cmd", "alt" }, "t", function()
             end
         else
             hs.alert.show("AClock method not found")
+        end
+        if screen and clock.canvas and clock.canvas:isShowing() then
+            clock.canvas:frame(overlay.centerFrame(clock.canvas:frame(), screen))
         end
     else
         hs.alert.show("AClock not loaded")

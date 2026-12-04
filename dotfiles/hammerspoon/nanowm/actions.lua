@@ -7,6 +7,7 @@ local config = require("nanowm.config")
 local state = require("nanowm.state")
 local core = require("nanowm.core")
 local layout = require("nanowm.layout")
+local overlay = require("nanowm.overlay")
 
 local M = {}
 
@@ -15,7 +16,7 @@ local M = {}
 -- =============================================================================
 
 function M.toggleFloat()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win then
         return
     end
@@ -89,7 +90,7 @@ end
 -- =============================================================================
 
 function M.toggleSticky()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win then
         return
     end
@@ -111,14 +112,9 @@ end
 -- =============================================================================
 
 function M.toggleFullscreen()
-    local win = hs.window.focusedWindow()
-    if not win then
-        return
-    end
-
-    local idStr = tostring(win:id())
-
-    if core.isFloating(win) then
+    local win = core.focusedContextWindow()
+    if win and core.isFloating(win) then
+        local idStr = tostring(win:id())
         if state.fullscreenCache[idStr] then
             local cached = state.fullscreenCache[idStr]
             if cached.x ~= nil and cached.y ~= nil and cached.w ~= nil and cached.h ~= nil then
@@ -126,15 +122,17 @@ function M.toggleFullscreen()
             end
             state.fullscreenCache[idStr] = nil
         else
+            local screen = win:screen()
+            if not screen then return end
             local f = win:frame()
             local x, y = tonumber(f.x), tonumber(f.y)
             local w, h = tonumber(f.w), tonumber(f.h)
             if x ~= nil and y ~= nil and w ~= nil and h ~= nil then
                 state.fullscreenCache[idStr] = { x = x, y = y, w = w, h = h }
             end
-            local frame = hs.screen.mainScreen():frame()
+            local frame = screen:frame()
             if state.sketchybarEnabled then
-                local name = hs.screen.mainScreen():name()
+                local name = screen:name()
                 if name ~= "Built-in Retina Display" and name ~= "Color LCD" then
                     frame.y = frame.y + config.sketchybarHeight
                     frame.h = frame.h - config.sketchybarHeight
@@ -145,11 +143,11 @@ function M.toggleFullscreen()
         win:raise()
     else
         -- Per-tag mode; state.isFullscreen only mirrors the context tag's for sketchybar.
-        local currentContextTag = state.special.active and state.special.tag or state.currentTag
+        local currentContextTag = core.currentTag()
         state.tagFullscreenState[currentContextTag] = not state.tagFullscreenState[currentContextTag]
         state.isFullscreen = state.tagFullscreenState[currentContextTag]
 
-        if state.isFullscreen then
+        if win and state.isFullscreen then
             win:raise()
         end
         layout.tile()
@@ -161,7 +159,9 @@ end
 function M.bringWindowToCurrentContext(win, sizeFactor)
     if not win then return end
     local id = win:id()
-    local targetTag = state.special.active and state.special.tag or state.currentTag
+    local targetTag = core.currentTag()
+    local targetScreen = state.getScreenForTag(targetTag)
+    local crossesScreen = targetScreen and win:screen() ~= targetScreen
 
     -- Initialize state to prevent layout engine interference or "restoring" to old hidden position
     state.windowState[id] = state.windowState[id] or {}
@@ -174,20 +174,18 @@ function M.bringWindowToCurrentContext(win, sizeFactor)
     -- Double-press on an already-focused floating window: reset to default size/position
     local focused = hs.window.focusedWindow()
     if sizeFactor and core.isFloating(win) and focused and focused:id() == id then
-        local targetScreen = state.getScreenForTag(targetTag) or hs.screen.mainScreen()
-        local sf = targetScreen:frame()
-        local newW = sf.w * sizeFactor
-        local newH = sf.h * sizeFactor
-        local newX = sf.x + (sf.w - newW) / 2
-        local newY = sf.y + (sf.h - newH) / 2
-        win:setFrame({ x = newX, y = newY, w = newW, h = newH })
-        win:raise()
-        return
+        if state.tags[id] == targetTag then
+            core.floatCentered(win, sizeFactor, targetScreen)
+            return
+        end
     end
 
     -- Use the centralized move method (handles proportional remapping internally)
     local tags = require("nanowm.tags")
     tags.moveWindowToTag(targetTag, win)
+    if sizeFactor and crossesScreen then
+        core.floatCentered(win, sizeFactor, targetScreen, false)
+    end
     win:raise()
 end
 
@@ -267,7 +265,7 @@ function M.focusPip()
     local function grab(win)
         win:focus()
         win:raise()
-        hs.alert.show("Focused PiP", 0.5)
+        overlay.alert("Focused PiP", 0.5)
     end
 
     -- 1. Tracked windows first: getManagedWindows() iterates _trackedWins and performs no
@@ -289,7 +287,7 @@ function M.focusPip()
     -- lookup. A five-name loop with four absent browsers measured 211 ms — slower than the
     -- global call it was meant to replace. One runningApplications() pass is ~11 ms.
     if watchers.axBlocked() then
-        hs.alert.show("PiP: AX busy, try again", 1)
+        overlay.alert("PiP: AX busy, try again", 1)
         return
     end
     local hosts = {}
@@ -305,7 +303,7 @@ function M.focusPip()
         end
     end
 
-    hs.alert.show("No PiP window found", 0.5)
+    overlay.alert("No PiP window found", 0.5)
 end
 
 -- =============================================================================
@@ -320,7 +318,7 @@ function M.swapWindow(dir)
         return
     end
 
-    local focused = hs.window.focusedWindow()
+    local focused = core.focusedContextWindow()
     if not focused then
         return
     end
@@ -382,20 +380,9 @@ end
 -- =============================================================================
 
 function M.centerWindow()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if win then
-        local f = win:frame()
-        if core.isParked(win) then
-            -- Window is parked off-screen: pull it back to a sane frame instead of nudging the
-            -- clamped one. This branch was previously unreachable (`f.x >= 90000` never held).
-            local screen = win:screen():frame()
-            local w, h = screen.w * 0.7, screen.h * 0.7
-            local x = screen.x + (screen.w - w) / 2
-            local y = screen.y + (screen.h - h) / 2
-            win:setFrame({ x = x, y = y, w = w, h = h })
-        else
-            win:centerOnScreen()
-        end
+        win:centerOnScreen()
         win:raise()
     end
 end
@@ -405,9 +392,9 @@ end
 -- =============================================================================
 
 function M.resizeFloatingTo60()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win or not core.isFloating(win) then
-        hs.alert.show("Not a floating window")
+        overlay.alert("Not a floating window")
         return
     end
 
@@ -420,7 +407,7 @@ function M.resizeFloatingTo60()
 end
 
 function M.resizeFloatingWindow(direction)
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win or not core.isFloating(win) then return end
 
     local frame = win:frame()
@@ -472,7 +459,7 @@ function M.resizeFloatingWindow(direction)
 end
 
 function M.adjustTiledSize(direction)
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win or core.isFloating(win) then return end
 
     local tag = state.special.active and state.special.tag or state.currentTag
@@ -501,7 +488,7 @@ function M.adjustTiledSize(direction)
 end
 
 function M.cycleWindowSize()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win or core.isFloating(win) then return end
 
     local tag = state.special.active and state.special.tag or state.currentTag
@@ -523,14 +510,14 @@ function M.cycleWindowSize()
         state.windowWidths[id] = nextRatio
         state.triggerSave()
         layout.tile()
-        hs.alert.show("Window Width: " .. math.floor(nextRatio * 100) .. "%")
+        overlay.alert("Window Width: " .. math.floor(nextRatio * 100) .. "%")
     end
 end
 
 function M.moveFloatingWindow(direction)
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if not win or not core.isFloating(win) then
-        hs.alert.show("Not a floating window")
+        overlay.alert("Not a floating window")
         return
     end
 
@@ -555,15 +542,19 @@ end
 -- =============================================================================
 
 function M.closeWindow()
-    local win = hs.window.focusedWindow()
+    local win = core.focusedContextWindow()
     if win then
         if not win:close() then
             -- Fallback for windows without standard AXCloseButton (e.g. Ghostty or custom titlebars)
+            if core.focusedContextWindow() ~= win then return end
             local app = win:application()
             if app then
                 if not app:selectMenuItem({ "File", "Close Window" }) then
+                    if core.focusedContextWindow() ~= win then return end
                     if not app:selectMenuItem({ "File", "Close" }) then
-                        hs.eventtap.keyStroke({ "cmd" }, "w", 0, app)
+                        if core.focusedContextWindow() == win then
+                            hs.eventtap.keyStroke({ "cmd" }, "w", 0, app)
+                        end
                     end
                 end
             end
@@ -578,7 +569,7 @@ end
 function M.toggleGaps()
     state.gap = (state.gap == 0) and 4 or 0
     layout.tile()
-    hs.alert.show("Gaps: " .. (state.gap == 0 and "OFF" or "ON"))
+    overlay.alert("Gaps: " .. (state.gap == 0 and "OFF" or "ON"))
 end
 
 -- =============================================================================
@@ -599,7 +590,7 @@ function M.toggleLayout()
 
     state.setLayout(tag, nextLayout)
     layout.tile()
-    hs.alert.show("Layout: " .. nextLayout:upper())
+    overlay.alert("Layout: " .. nextLayout:upper())
 end
 
 -- =============================================================================
@@ -611,7 +602,7 @@ function M.toggleCaffeinate()
     hs.caffeinate.set("displayIdle", state.caffeinateActive, true)
 
     local status = state.caffeinateActive and "on" or "off"
-    hs.alert.show("Caffeinate: " .. status:upper())
+    overlay.alert("Caffeinate: " .. status:upper())
 
     hs.task.new("/bin/zsh", nil, { "-c", "sketchybar --trigger nanowm_caffeinate STATE=" .. status }):start()
 end
@@ -621,21 +612,22 @@ end
 local noSleepTask
 function M.toggleNoSleep()
     if noSleepTask then return end
+    local screen = overlay.screen()
     noSleepTask = hs.task.new("/run/current-system/sw/bin/no-sleep", function(code, stdout, stderr)
         noSleepTask = nil
         if code == 0 and (stdout or ""):find("^no%-sleep: on") then
-            hs.alert.show("Closed-lid mode: ON (battery + AC)")
+            overlay.alert("Closed-lid mode: ON (battery + AC)", nil, screen)
         elseif code == 0 and (stdout or ""):find("^no%-sleep: off") then
-            hs.alert.show("Closed-lid mode: OFF")
+            overlay.alert("Closed-lid mode: OFF", nil, screen)
         else
             print("[NanoWM] no-sleep failed: " .. (stderr or "") .. (stdout or ""))
-            hs.alert.show("Closed-lid toggle failed; apply the Darwin configuration and check no-sleep status")
+            overlay.alert("Closed-lid toggle failed; apply the Darwin configuration and check no-sleep status", nil, screen)
         end
         hs.task.new(config.sketchybarBin, nil, { "--trigger", "no_sleep_changed" }):start()
     end, { "toggle" })
     if not noSleepTask or not noSleepTask:start() then
         noSleepTask = nil
-        hs.alert.show("Closed-lid toggle failed to start; apply the Darwin configuration")
+        overlay.alert("Closed-lid toggle failed to start; apply the Darwin configuration", nil, screen)
     end
 end
 

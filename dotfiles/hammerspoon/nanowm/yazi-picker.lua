@@ -108,7 +108,7 @@ local function poll(s)
             if win:title() == s.title and win:id() then
                 pickerWindow = win
                 s.pickerAX = hs.axuielement.windowElement(win)
-                core.floatCentered(win, 0.8)
+                core.placePopup(win, 0.8, s.tag)
                 local ready = io.open(s.dir .. "/ready", "w")
                 if not ready then finish(s, "could not start the chooser"); return end
                 ready:close()
@@ -199,7 +199,7 @@ function M.start()
         hs.alert.show("Yazi picker: open a native Open/Upload dialog first", 3)
         return
     end
-    local s = { win = win, root = root, panel = panel, app = app,
+    local s = { win = win, root = root, panel = panel, app = app, tag = core.currentTag(),
         phase = "creating", deadline = hs.timer.secondsSinceEpoch() + 10 }
     active = s
     -- An error in poll would stop a plain doEvery timer for good and leave `active` set, so
@@ -231,7 +231,7 @@ function M.start()
             .. "[[ -e " .. ready .. " ]] || exit 1; yazi --chooser-file="
             .. shq(dir .. "/selection") .. " " .. shq(os.getenv("HOME"))
         local task = core.launchGhosttyWindow({
-            title = s.title, command = command, float = 0.8,
+            title = s.title, command = command, float = 0.8, tag = s.tag,
             onExit = function(exitCode)
                 if exitCode ~= 0 then finish(s, "could not launch Ghostty") end
             end,

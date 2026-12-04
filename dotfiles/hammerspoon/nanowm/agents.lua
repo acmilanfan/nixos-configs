@@ -430,6 +430,7 @@ local STATUS_MAP = {
 }
 
 function M.showMenu()
+    local overlay = require("nanowm.overlay")
     -- The chooser is frontmost once shown, so capture the invoking window now.
     -- focusAgent uses its title to find (and if needed move) the visible client.
     local sourceTitle = terminalTitles()
@@ -447,7 +448,7 @@ function M.showMenu()
     chooser:placeholderText("Focus AI agent…")
     chooser:searchSubText(true)
     chooser:choices({{text = "Loading agents...", uuid = "loading"}})
-    chooser:show()
+    overlay.showChooser(chooser)
 
     -- ai-agent-list is the shared detection script (Nix-installed via
     -- home.packages), also used by the sketchybar popup and the tmux fzf

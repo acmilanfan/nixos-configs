@@ -4,6 +4,7 @@
 -- =============================================================================
 
 local config = require("nanowm.config")
+local overlay = require("nanowm.overlay")
 
 local M = {}
 
@@ -258,10 +259,11 @@ function M.addPassword()
 end
 
 function M.showChooser()
+    local screen = overlay.screen()
     local dir = storeDir()
     local attr = hs.fs.attributes(dir)
     if not attr or attr.mode ~= "directory" then
-        hs.alert.show("pass: store not found:\n" .. dir)
+        overlay.alert("pass: store not found:\n" .. dir, nil, screen)
         return
     end
 
@@ -303,7 +305,7 @@ function M.showChooser()
                 { text = "Remove from store", subText = choice.entry, action = "remove", entry = choice.entry },
             })
             actionChooser:placeholderText("Action for: " .. choice.entry)
-            actionChooser:show()
+            overlay.showChooser(actionChooser, screen)
         end
     end)
     entryChooser:width(40)
@@ -315,7 +317,7 @@ function M.showChooser()
     entryChooser:searchSubText(true)
     -- Anchored on M: held only in locals, a GC cycle while they were up could collect them.
     M._shownChoosers = { entryChooser, actionChooser }
-    entryChooser:show()
+    overlay.showChooser(entryChooser, screen)
 
     -- Fill in the store entries once find returns.
     listEntriesAsync(dir, function(entries)
