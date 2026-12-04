@@ -49,6 +49,8 @@ final: prev: {
 
   tg2kobo = final.callPackage ./pkgs/tg2kobo.nix { };
 
+  xreal-cli = final.callPackage ./pkgs/xreal-cli.nix { };
+
   yb-touchpad = final.callPackage ./pkgs/yb-touchpad.nix { };
 
   # nwg-dock 0.4.11 focuses through Hyprland's Lua dispatcher, which warps

@@ -391,7 +391,7 @@
 
       packages = nixpkgs.lib.genAttrs [ linuxSystem macSystem vmSystem ] (system:
         {
-          inherit (pkgsFor system) opencode opencode-telegram-bot;
+          inherit (pkgsFor system) opencode opencode-telegram-bot xreal-cli;
         } // nixpkgs.lib.optionalAttrs (system == linuxSystem) {
           hypr-smooth-scroll = hyprSmoothScrollFor system;
         } // nixpkgs.lib.optionalAttrs (system == macSystem) {
@@ -421,6 +421,7 @@
             nixos/home-manager/common/scripts/tests/pr-watch.test.sh \
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \
             nixos/home-manager/common/scripts/tests/ai-agent-list.test.sh \
+            nixos/common/scripts/tests/glasses-profile.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-agent-switcher.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-sessionizer.test.sh \
             nixos/home-manager/common/scripts/tests/resurrect-inline.test.sh \

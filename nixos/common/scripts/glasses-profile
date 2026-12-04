@@ -1,0 +1,516 @@
+#!/usr/bin/env bash
+# Manage XREAL host display profiles with Crisp.
+#
+#   glasses-profile list
+#   glasses-profile apply <profile>
+#   glasses-profile compare
+#   glasses-profile auto
+#   glasses-profile status
+#   glasses-profile verify
+#   glasses-profile revert
+#
+# Profiles use each model's native aspect ratio at 120 Hz. Crisp applies the
+# hidden CGS HiDPI modes; this script creates/updates the Crisp presets from
+# the connected display's runtime UUID, so no per-machine UUID is committed.
+#
+# Night Shift/True Tone and the RGB/YCbCr color mode are not exposed by
+# crispctl. Toggle them in Crisp's display/menu settings; Crisp persists the
+# color mode. The sRGB ICC profile is included in each generated preset.
+set -uo pipefail
+
+find_crispctl() {
+  if [[ -n ${CRISPCTL:-} ]]; then
+    printf '%s\n' "$CRISPCTL"
+    return
+  fi
+  command -v crispctl 2>/dev/null || printf '%s\n' /opt/homebrew/bin/crispctl
+}
+
+CRISPCTL=$(find_crispctl)
+SP="${SYSTEM_PROFILER:-/usr/sbin/system_profiler}"
+ARRANGE="${DISPLAY_ARRANGE:-display-arrange}"
+OPEN="${OPEN:-/usr/bin/open}"
+OSASCRIPT="${OSASCRIPT:-/usr/bin/osascript}"
+PGREP="${PGREP:-/usr/bin/pgrep}"
+CRISP_PROCESS="${CRISP_PROCESS:-Crisp}"
+STATE_DIR="${GLASSES_PROFILE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/glasses-profile}"
+PRESETS_FILE="${CRISP_PRESETS_FILE:-$HOME/Library/Application Support/Crisp/presets.json}"
+SRGB_PATH="/System/Library/ColorSync/Profiles/sRGB Profile.icc"
+WAIT_ITERS="${GLASSES_PROFILE_WAIT_ITERS:-40}"
+WAIT_SLEEP="${GLASSES_PROFILE_WAIT_SLEEP:-0.25}"
+
+PROFILES=(
+  1s-native-hidpi 1s-native 1s-comfort 1s-balanced-close 1s-workspace
+  op-native-hidpi op-native op-comfort op-balanced-close op-workspace
+)
+
+warn() { printf 'glasses-profile: %s\n' "$*" >&2; }
+die() { warn "$*"; exit 1; }
+
+usage() {
+  sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+xreal_name() {
+  "$SP" SPDisplaysDataType 2>/dev/null |
+    sed -n 's/^[[:space:]]*\(XREAL .*\):$/\1/p' |
+    head -n 1
+}
+
+model_key() {
+  case "$1" in
+    "XREAL 1S") printf '%s\n' 1s ;;
+    "XREAL One Pro") printf '%s\n' onepro ;;
+    *) return 1 ;;
+  esac
+}
+
+# models|resolution|HiDPI|refresh
+profile_spec() {
+  case "$1" in
+    1s-native-hidpi)   printf '%s\n' '1s|1920x1200|on|120' ;;
+    1s-native)         printf '%s\n' '1s|1920x1200|off|120' ;;
+    1s-comfort)        printf '%s\n' '1s|1280x800|on|120' ;;
+    1s-balanced-close) printf '%s\n' '1s|1344x840|on|120' ;;
+    1s-workspace)      printf '%s\n' '1s|1600x1000|on|120' ;;
+    op-native-hidpi)   printf '%s\n' 'onepro|1920x1080|on|120' ;;
+    op-native)         printf '%s\n' 'onepro|1920x1080|off|120' ;;
+    op-comfort)        printf '%s\n' 'onepro|1280x720|on|120' ;;
+    op-balanced-close) printf '%s\n' 'onepro|1344x756|on|120' ;;
+    op-workspace)      printf '%s\n' 'onepro|1600x900|on|120' ;;
+    *) return 1 ;;
+  esac
+}
+
+crisp_ok() {
+  "$CRISPCTL" display list >/dev/null 2>&1
+}
+
+wait_crisp() {
+  local i
+  for ((i = 0; i < WAIT_ITERS; i++)); do
+    crisp_ok && return 0
+    sleep "$WAIT_SLEEP"
+  done
+  return 1
+}
+
+ensure_crisp() {
+  crisp_ok && return 0
+  "$OPEN" -a Crisp >/dev/null 2>&1 || true
+  wait_crisp || die "Crisp is not responding (is /Applications/Crisp.app installed?)"
+}
+
+restart_crisp() {
+  "$OSASCRIPT" -e 'tell application "Crisp" to quit' >/dev/null 2>&1 || true
+  local i
+  for ((i = 0; i < WAIT_ITERS; i++)); do
+    "$PGREP" -x "$CRISP_PROCESS" >/dev/null 2>&1 || break
+    sleep "$WAIT_SLEEP"
+  done
+  "$OPEN" -a Crisp >/dev/null 2>&1 || true
+  wait_crisp || die "Crisp did not restart after updating its presets"
+}
+
+display_json() {
+  "$CRISPCTL" display list 2>/dev/null
+}
+
+display_entry() {
+  local name=$1
+  display_json |
+    jq -c --arg n "$name" '.displays[]? | select(.name == $n)' 2>/dev/null |
+    head -n1
+}
+
+display_uuid() {
+  local name=$1 entry
+  entry=$(display_entry "$name")
+  [[ -n $entry ]] || return 1
+  jq -r '.uuid // empty' <<<"$entry"
+}
+
+DISPLAY_ENTRY=""
+DISPLAY_UUID=""
+
+require_display() {
+  local name=$1 entry
+  entry=$(display_entry "$name")
+  [[ -n $entry ]] || die "no $name in Crisp's display list"
+  [[ $(jq -r '.connected // false' <<<"$entry") == true ]] ||
+    die "$name is disconnected in Crisp; reconnect it first"
+  DISPLAY_ENTRY=$entry
+  DISPLAY_UUID=$(jq -r '.uuid' <<<"$entry")
+}
+
+current_resolution() {
+  jq -c '.resolution' <<<"$DISPLAY_ENTRY"
+}
+
+# ensure_preset NAME UUID RES HIDPI HZ
+#
+# Merges one managed preset into Crisp's presets.json, preserving unrelated
+# user presets. The file only changes when the canonical JSON changes; Crisp
+# is restarted only then so it reloads the preset.
+ensure_preset() {
+  local name=$1 uuid=$2 res=$3 hidpi=$4 hz=$5
+  local w=${res%x*} h=${res#*x} bool=true old new old_c new_c id entry_id
+
+  [[ $hidpi == on ]] || bool=false
+
+  mkdir -p "$(dirname "$PRESETS_FILE")"
+  [[ -f $PRESETS_FILE ]] || printf '[]\n' >"$PRESETS_FILE"
+  old=$(cat "$PRESETS_FILE" 2>/dev/null || printf '[]\n')
+  if ! jq -e 'type == "array"' <<<"$old" >/dev/null 2>&1; then
+    warn "Crisp preset file is not a JSON array; backing it up and starting over"
+    mv "$PRESETS_FILE" "$PRESETS_FILE.bak.$(date +%s)"
+    old='[]'
+  fi
+
+  id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$old" | head -n1)
+  [[ -n $id ]] || id=$(uuidgen)
+  entry_id=$(jq -r --arg n "$name" --arg u "$uuid" \
+    '.[] | select(.name == $n) | .displays[]? | select(.displayUUID == $u) | .id' <<<"$old" | head -n1)
+  [[ -n $entry_id ]] || entry_id=$(uuidgen)
+
+  new=$(jq --arg name "$name" --arg id "$id" --arg entry_id "$entry_id" \
+    --arg uuid "$uuid" --arg color "$SRGB_PATH" \
+    --argjson w "$w" --argjson h "$h" --argjson hidpi "$bool" --argjson hz "$hz" \
+    'map(select(.name != $name)) + [{
+      id: $id,
+      name: $name,
+      icon: "display",
+      displays: [{
+        id: $entry_id,
+        displayUUID: $uuid,
+        width: $w,
+        height: $h,
+        isHiDPI: $hidpi,
+        refreshRate: $hz,
+        color: {profile: {path: $color}}
+      }]
+    }]' <<<"$old")
+
+  old_c=$(jq -S . <<<"$old")
+  new_c=$(jq -S . <<<"$new")
+  if [[ $old_c != "$new_c" ]]; then
+    printf '%s\n' "$new" >"$PRESETS_FILE"
+    restart_crisp
+  fi
+}
+
+save_previous() {
+  local model=$1 file="$STATE_DIR/previous-$model.json"
+  [[ -e $file ]] && return 0
+  mkdir -p "$STATE_DIR"
+  current_resolution >"$file"
+}
+
+wait_mode() {
+  local name=$1 res=$2 hidpi=$3 hz=$4 bool=true i entry
+  local w=${res%x*} h=${res#*x}
+  [[ $hidpi == on ]] || bool=false
+
+  for ((i = 0; i < WAIT_ITERS; i++)); do
+    entry=$(display_entry "$name")
+    if [[ -n $entry ]] && jq -e --argjson w "$w" --argjson h "$h" \
+      --argjson hidpi "$bool" --argjson hz "$hz" \
+      '.resolution | select(.logicalWidth == $w and .logicalHeight == $h and .isHiDPI == $hidpi and .refreshRate == $hz)' \
+      <<<"$entry" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep "$WAIT_SLEEP"
+  done
+  return 1
+}
+
+verify_profile() {
+  local name=$1 res=$2 hidpi=$3 hz=$4 model=$5
+  local w=${res%x*} h=${res#*x}
+  local expected entry pixels logical mirror logical_res logical_hz
+  local logical_w logical_h logical_hidpi logical_hz2 pixel_w pixel_h
+  local json failed=0
+
+  entry=$(display_entry "$name")
+  [[ -n $entry ]] || {
+    warn "$name is missing from Crisp's display list"
+    return 1
+  }
+  logical_w=$(jq -r '.resolution.logicalWidth' <<<"$entry")
+  logical_h=$(jq -r '.resolution.logicalHeight' <<<"$entry")
+  logical_hidpi=$(jq -r '.resolution.isHiDPI' <<<"$entry")
+  logical_hz2=$(jq -r '.resolution.refreshRate' <<<"$entry")
+  pixel_w=$(jq -r '.resolution.pixelWidth' <<<"$entry")
+  pixel_h=$(jq -r '.resolution.pixelHeight' <<<"$entry")
+
+  [[ $logical_w == "$w" && $logical_h == "$h" ]] || {
+    warn "logical resolution is ${logical_w}x${logical_h}, expected $res"
+    failed=1
+  }
+  [[ $logical_hidpi == "$([[ $hidpi == on ]] && echo true || echo false)" ]] || {
+    warn "HiDPI is $logical_hidpi, expected $hidpi"
+    failed=1
+  }
+  [[ ${logical_hz2%.*} == "$hz" ]] || {
+    warn "refresh is ${logical_hz2}Hz, expected ${hz}Hz"
+    failed=1
+  }
+
+  if [[ $hidpi == on ]]; then
+    expected="$((w * 2))x$((h * 2))"
+  else
+    expected="$res"
+  fi
+  [[ "${pixel_w}x${pixel_h}" == "$expected" ]] || {
+    warn "backing is ${pixel_w}x${pixel_h}, expected $expected"
+    failed=1
+  }
+
+  json=$("$SP" SPDisplaysDataType -json 2>/dev/null) || {
+    warn "could not read system_profiler display data"
+    failed=1
+  }
+  if [[ -n ${json:-} ]]; then
+    entry=$(printf '%s' "$json" | jq -r --arg n "$name" '
+      .SPDisplaysDataType[].spdisplays_ndrvs[]
+      | select(._name == $n)
+      | [._spdisplays_pixels, ._spdisplays_resolution, .spdisplays_mirror]
+      | @tsv' 2>/dev/null | head -n1)
+    if [[ -z $entry ]]; then
+      warn "could not find $name in system_profiler output"
+      failed=1
+    else
+      IFS=$'\t' read -r pixels logical mirror <<<"$entry"
+      logical_res=$(sed -E 's/^([0-9]+ x [0-9]+).*/\1/' <<<"$logical" | tr -d ' ')
+      logical_hz=$(sed -E 's/.*@ ([0-9.]+)Hz/\1/' <<<"$logical")
+      [[ $logical_res == "$res" ]] || {
+        warn "system logical resolution is $logical_res, expected $res"
+        failed=1
+      }
+      [[ ${pixels// /} == "$expected" ]] || {
+        warn "system backing is ${pixels// /}, expected $expected"
+        failed=1
+      }
+      [[ $mirror == spdisplays_off ]] || {
+        warn "display is mirrored"
+        failed=1
+      }
+      [[ ${logical_hz%.*} == "$hz" ]] || {
+        warn "system refresh is ${logical_hz}Hz, expected ${hz}Hz"
+        failed=1
+      }
+    fi
+  fi
+
+  ((failed)) && return 1
+
+  printf 'glasses-profile: verified %s\n' "$name"
+  printf '  logical: %s\n' "$res"
+  printf '  backing: %s\n' "$expected"
+  printf '  refresh: %sHz\n' "$hz"
+  printf '  color:   sRGB (set by the Crisp preset; not independently verified)\n'
+  printf '  mirror:  off\n'
+  printf '  manual:  Night Shift/True Tone and RGB/YCbCr mode are Crisp menu settings\n'
+  return 0
+}
+
+resolve_profile() {
+  local requested=$1 model=$2 spec models res hidpi hz
+  spec=$(profile_spec "$requested") || {
+    warn "unknown profile: $requested"
+    return 1
+  }
+  IFS='|' read -r models res hidpi hz <<<"$spec"
+  case "$models" in
+    both | "$model") ;;
+    *)
+      warn "profile $requested is for $models, connected display is $model"
+      return 1
+      ;;
+  esac
+  printf '%s|%s|%s|%s\n' "$requested" "$res" "$hidpi" "$hz"
+}
+
+apply_profile() {
+  local requested=$1 name model resolved res hidpi hz
+  name=$(xreal_name)
+  [[ -n $name ]] || die "no XREAL connected"
+  model=$(model_key "$name") || die "unsupported XREAL model: $name"
+
+  resolved=$(resolve_profile "$requested" "$model" "$name") || return 1
+  IFS='|' read -r requested res hidpi hz <<<"$resolved"
+
+  ensure_crisp
+  require_display "$name"
+  save_previous "$model"
+
+  ensure_preset "$requested" "$DISPLAY_UUID" "$res" "$hidpi" "$hz"
+  "$CRISPCTL" preset apply "$requested" >/dev/null 2>&1 ||
+    die "Crisp could not apply preset $requested"
+  "$ARRANGE" above >/dev/null 2>&1 ||
+    warn "could not arrange the display above the built-in screen"
+
+  wait_mode "$name" "$res" "$hidpi" "$hz" ||
+    die "$name did not reach $res HiDPI=$hidpi at ${hz}Hz"
+
+  verify_profile "$name" "$res" "$hidpi" "$hz" "$model" ||
+    die "$name did not verify after applying $requested"
+
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "$requested" >"$STATE_DIR/last-$model"
+  printf 'glasses-profile: applied %s on %s (%s, HiDPI=%s, %s Hz)\n' \
+    "$requested" "$name" "$res" "$hidpi" "$hz"
+}
+
+auto_apply() {
+  local name model last
+  name=$(xreal_name)
+  [[ -n $name ]] || {
+    printf 'glasses-profile: no XREAL connected\n'
+    return 0
+  }
+  model=$(model_key "$name") || die "unsupported XREAL model: $name"
+  last=$(cat "$STATE_DIR/last-$model" 2>/dev/null || true)
+  if [[ -z $last ]]; then
+    case "$model" in
+      1s) last=1s-native-hidpi ;;
+      onepro) last=op-native-hidpi ;;
+    esac
+  fi
+  apply_profile "$last"
+}
+
+compare_profile() {
+  local name model
+  name=$(xreal_name)
+  [[ -n $name ]] || die "no XREAL connected"
+  model=$(model_key "$name") || die "unsupported XREAL model: $name"
+  case "$model" in
+    1s) apply_profile 1s-balanced-close ;;
+    onepro) apply_profile op-balanced-close ;;
+  esac
+}
+
+status_display() {
+  local name model entry profile pixels logical mirror json
+  name=$(xreal_name)
+  [[ -n $name ]] || {
+    printf 'glasses-profile: no XREAL connected\n'
+    return 0
+  }
+  model=$(model_key "$name") || model=unknown
+  ensure_crisp || true
+  entry=$(display_entry "$name")
+  profile=$(cat "$STATE_DIR/last-$model" 2>/dev/null || echo none)
+  printf 'display:   %s (%s)\n' "$name" "$model"
+  if [[ -n $entry ]]; then
+    jq -r '"logical:   \(.resolution.logicalWidth)x\(.resolution.logicalHeight)\nbacking:   \(.resolution.pixelWidth)x\(.resolution.pixelHeight)\nrefresh:   \(.resolution.refreshRate)Hz\nhidpi:     \(.resolution.isHiDPI)\nconnected: \(.connected)"' <<<"$entry"
+  else
+    printf 'crisp:     not listed\n'
+  fi
+  json=$("$SP" SPDisplaysDataType -json 2>/dev/null || true)
+  if [[ -n ${json:-} ]]; then
+    entry=$(printf '%s' "$json" | jq -r --arg n "$name" '
+      .SPDisplaysDataType[].spdisplays_ndrvs[] | select(._name == $n)
+      | [._spdisplays_pixels, ._spdisplays_resolution, .spdisplays_mirror] | @tsv' 2>/dev/null | head -n1)
+    if [[ -n $entry ]]; then
+      IFS=$'\t' read -r pixels logical mirror <<<"$entry"
+      printf 'system:    %s / %s / mirror=%s\n' "$pixels" "$logical" "$mirror"
+    fi
+  fi
+  printf 'profile:   %s\n' "$profile"
+  printf 'manual:    Night Shift/True Tone and RGB/YCbCr mode are Crisp menu settings\n'
+}
+
+list_profiles() {
+  local name model profile spec models res hidpi hz status
+  name=$(xreal_name)
+  model=""
+  [[ -n $name ]] && model=$(model_key "$name" 2>/dev/null || true)
+
+  if [[ -n $name ]]; then
+    printf 'connected: %s (%s)\n' "$name" "$model"
+  else
+    printf 'connected: none\n'
+  fi
+
+  printf '%-22s %-6s %-14s %-5s %-4s %s\n' profile model resolution hidpi hz status
+  for profile in "${PROFILES[@]}"; do
+    spec=$(profile_spec "$profile") || continue
+    IFS='|' read -r models res hidpi hz <<<"$spec"
+    status=""
+    if [[ -n $name ]]; then
+      case "$models" in
+        both | "$model") status="ok" ;;
+        *) status="wrong model" ;;
+      esac
+    fi
+    printf '%-22s %-6s %-14s %-5s %-4s %s\n' "$profile" "$models" "$res" "$hidpi" "$hz" "$status"
+  done
+}
+
+revert_profile() {
+  local name model prev w h hidpi_bool hidpi hz uuid
+  name=$(xreal_name)
+  [[ -n $name ]] || die "no XREAL connected"
+  model=$(model_key "$name") || die "unsupported XREAL model: $name"
+  prev="$STATE_DIR/previous-$model.json"
+
+  ensure_crisp
+  require_display "$name"
+  uuid=$DISPLAY_UUID
+
+  if [[ ! -f $prev ]]; then
+    warn "no saved state for $model; applying ${model}-native"
+    case "$model" in
+      1s) apply_profile 1s-native ;;
+      onepro) apply_profile op-native ;;
+    esac
+    return
+  fi
+
+  w=$(jq -r '.logicalWidth' "$prev")
+  h=$(jq -r '.logicalHeight' "$prev")
+  hidpi_bool=$(jq -r '.isHiDPI' "$prev")
+  hz=$(jq -r '.refreshRate' "$prev" | awk '{printf "%d", $1}')
+  [[ $hidpi_bool == true ]] && hidpi=on || hidpi=off
+
+  ensure_preset "previous-$model" "$uuid" "${w}x${h}" "$hidpi" "$hz"
+  "$CRISPCTL" preset apply "previous-$model" >/dev/null 2>&1 ||
+    die "Crisp could not apply previous-$model"
+  "$ARRANGE" above >/dev/null 2>&1 || true
+  wait_mode "$name" "${w}x${h}" "$hidpi" "$hz" ||
+    die "$name did not return to ${w}x${h}"
+  verify_profile "$name" "${w}x${h}" "$hidpi" "$hz" "$model" || return 1
+
+  rm -f "$prev" "$STATE_DIR/last-$model"
+  printf 'glasses-profile: reverted %s to its previous mode\n' "$name"
+}
+
+verify_current() {
+  local name model profile resolved res hidpi hz
+  name=$(xreal_name)
+  [[ -n $name ]] || die "no XREAL connected"
+  model=$(model_key "$name") || die "unsupported XREAL model: $name"
+  profile=$(cat "$STATE_DIR/last-$model" 2>/dev/null || true)
+  [[ -n $profile ]] || die "no profile applied for $model yet"
+  resolved=$(resolve_profile "$profile" "$model" "$name") || exit 1
+  IFS='|' read -r profile res hidpi hz <<<"$resolved"
+  ensure_crisp
+  verify_profile "$name" "$res" "$hidpi" "$hz" "$model"
+}
+
+case "${1:-}" in
+  list) list_profiles ;;
+  apply)
+    [[ $# -eq 2 ]] || die "usage: glasses-profile apply <profile>"
+    apply_profile "$2"
+    ;;
+  auto) auto_apply ;;
+  compare) compare_profile ;;
+  status) status_display ;;
+  revert) revert_profile ;;
+  verify) verify_current ;;
+  help | -h | --help) usage ;;
+  *) usage; exit 2 ;;
+esac

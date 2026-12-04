@@ -1,0 +1,105 @@
+# XREAL hardware profiles, managed by nixos-configs.
+#
+# `xreal profile apply <name>` sets the onboard canvas (distance, size/FOV,
+# spatial mode, stabilizer, wear detection, brightness and lens dimmer).
+# The matching host display mode is in the `host` table and is also applied by
+# the Hammerspoon connect hook via `glasses-profile auto`.
+#
+# IPD is OSD-only: set it with OSD > Spatial Screen > IPD Adjustment. The value
+# below is metadata for the 1S at 66 mm and the One Pro M at its 66 mm maximum.
+
+[profiles.native-1s]
+model = "xreal-1s"
+ipd_mm = 66.0
+distance_m = 4.0
+fov_factor = 1.08
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 3
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 120
+
+[profiles.native-1s.host]
+macos = "glasses-profile apply 1s-native-hidpi"
+
+[profiles.native-onepro]
+model = "xreal-one-pro"
+ipd_mm = 66.0
+distance_m = 4.0
+fov_factor = 1.08
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 3
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 120
+
+[profiles.native-onepro.host]
+macos = "glasses-profile apply op-native-hidpi"
+
+[profiles.comfort-1s]
+model = "xreal-1s"
+ipd_mm = 66.0
+distance_m = 3.5
+size_inches = 130.0
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 3
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 120
+
+[profiles.comfort-1s.host]
+macos = "glasses-profile apply 1s-comfort"
+
+[profiles.comfort-onepro]
+model = "xreal-one-pro"
+ipd_mm = 66.0
+distance_m = 3.5
+size_inches = 130.0
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 3
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 120
+
+[profiles.comfort-onepro.host]
+macos = "glasses-profile apply op-comfort"
+
+[profiles.productivity-1s]
+model = "xreal-1s"
+ipd_mm = 66.0
+distance_m = 4.0
+size_inches = 126.0
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 3
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 120
+
+[profiles.productivity-1s.host]
+macos = "glasses-profile apply 1s-native-hidpi"
+
+[profiles.productivity-onepro]
+model = "xreal-one-pro"
+ipd_mm = 66.0
+distance_m = 4.0
+size_inches = 126.0
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 3
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 120
+
+[profiles.productivity-onepro.host]
+macos = "glasses-profile apply op-native-hidpi"

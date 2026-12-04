@@ -147,6 +147,12 @@ end
 
 startNanoWM(true)
 
+-- Reapply the standard XREAL mode and arrangement when the glasses connect.
+local xdok, xderr = pcall(function() require("xreal-display").setup() end)
+if not xdok then
+    hs.notify.new({ title = "Hammerspoon", informativeText = "xreal-display: " .. tostring(xderr) }):send()
+end
+
 -- =============================================================================
 -- AClock Toggle
 -- =============================================================================

@@ -608,6 +608,7 @@ in
       "scroll-reverser"
       "mos"
       "hammerspoon"
+      "crisp" # free HiDPI modes, presets and color profiles for the XREAL displays
       "balenaetcher"
       "middleclick"
       "cursorcerer"
