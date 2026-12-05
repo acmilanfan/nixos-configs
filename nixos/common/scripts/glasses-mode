@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Switch the connected XREAL's hardware profile and macOS host mode together.
+#
+#   glasses-mode work
+#   glasses-mode focus
+#   glasses-mode tired
+#   glasses-mode big
+#   glasses-mode media
+#   glasses-mode reading       (One Pro only; OSD image mode is manual)
+#   glasses-mode standard|vivid|movie  (One Pro only; OSD image mode is manual)
+#   glasses-mode --dry-run <mode>
+#
+# The 2.1.0 image modes (Standard/Vivid/Movie/Reading) are OSD-only. There is
+# no verified host command for the image processing; this command sets the
+# matching macOS timing and prints the OSD selection. Reading uses 1920x1080
+# 1x @ 90 Hz; Standard/Vivid/Movie keep the 120 Hz work host.
+set -uo pipefail
+
+SP="${SYSTEM_PROFILER:-/usr/sbin/system_profiler}"
+XREAL="${XREAL:-xreal}"
+GP="${GLASSES_PROFILE:-glasses-profile}"
+
+warn() { printf 'glasses-mode: %s\n' "$*" >&2; }
+die() { warn "$*"; exit 1; }
+
+usage() {
+  sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+xreal_name() {
+  "$SP" SPDisplaysDataType 2>/dev/null |
+    sed -n 's/^[[:space:]]*\(XREAL .*\):$/\1/p' |
+    head -n 1
+}
+
+model_key() {
+  case "$1" in
+    "XREAL 1S") printf '%s\n' 1s ;;
+    "XREAL One Pro") printf '%s\n' onepro ;;
+    *) return 1 ;;
+  esac
+}
+
+dry_run=0
+if [[ ${1:-} == --dry-run ]]; then
+  dry_run=1
+  shift
+fi
+
+mode=${1:-}
+[[ -n $mode ]] || { usage; exit 2; }
+case "$mode" in
+  help | -h | --help)
+    usage
+    exit 0
+    ;;
+esac
+
+name=$(xreal_name)
+[[ -n $name ]] || die "no XREAL connected"
+model=$(model_key "$name") || die "unsupported XREAL model: $name"
+
+case "$mode" in
+  work)
+    hw="work-$model"
+    if [[ $model == 1s ]]; then host=1s-balanced-close; else host=op-workspace; fi
+    ;;
+  focus)
+    hw="work-$model"
+    if [[ $model == 1s ]]; then host=1s-comfort; else host=op-balanced-close; fi
+    ;;
+  tired)
+    hw="productivity-$model"
+    if [[ $model == 1s ]]; then host=1s-comfort; else host=op-comfort; fi
+    ;;
+  big)
+    hw="native-$model"
+    if [[ $model == 1s ]]; then host=1s-native-hidpi; else host=op-native-hidpi; fi
+    ;;
+  media)
+    hw="native-$model"
+    if [[ $model == 1s ]]; then host=1s-native; else host=op-native; fi
+    ;;
+  reading)
+    [[ $model == onepro ]] || die "reading mode helper is One Pro only"
+    hw=reading-onepro
+    host=op-reading
+    ;;
+  standard | vivid | movie)
+    [[ $model == onepro ]] || die "$mode mode helper is One Pro only"
+    hw=work-onepro
+    host=op-workspace
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
+
+if ((dry_run)); then
+  printf 'xreal profile apply %s\n' "$hw"
+  printf 'glasses-profile apply %s\n' "$host"
+  case "$mode" in
+    reading) printf 'OSD: Display Mode -> Reading\n' ;;
+    standard | vivid | movie) printf 'OSD: Display Mode -> %s (host timing unchanged)\n' "$mode" ;;
+  esac
+  exit 0
+fi
+
+"$XREAL" profile apply "$hw" || exit 1
+"$GP" apply "$host" || exit 1
+
+case "$mode" in
+  reading)
+    printf 'Set OSD > Display > Display Mode: Reading (host is 1920x1080 1x @ 90 Hz)\n'
+    ;;
+  standard | vivid | movie)
+    printf 'Set OSD > Display > Display Mode: %s (host timing stays 120 Hz)\n' "$mode"
+    ;;
+esac

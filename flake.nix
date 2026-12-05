@@ -422,6 +422,7 @@
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \
             nixos/home-manager/common/scripts/tests/ai-agent-list.test.sh \
             nixos/common/scripts/tests/glasses-profile.test.sh \
+            nixos/common/scripts/tests/glasses-mode.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-agent-switcher.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-sessionizer.test.sh \
             nixos/home-manager/common/scripts/tests/resurrect-inline.test.sh \

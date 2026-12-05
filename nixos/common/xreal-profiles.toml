@@ -78,6 +78,24 @@ refresh_hz = 120
 [profiles.work-onepro.host]
 macos = "glasses-profile apply op-workspace"
 
+# Optional One Pro Reading-mode test: the OSD image mode is manual; this
+# profile sets the matching 1920x1080 1x @ 90 Hz host timing at the work canvas.
+[profiles.reading-onepro]
+model = "xreal-one-pro"
+ipd_mm = 66.0
+distance_m = 3.0
+size_inches = 130.0
+spatial_mode = "anchor"
+stabilizer = false
+wear_detection = true
+brightness = 4
+dimmer = "theatre"
+color_temperature_k = 6500
+refresh_hz = 90
+
+[profiles.reading-onepro.host]
+macos = "glasses-profile apply op-reading"
+
 [profiles.comfort-1s]
 model = "xreal-1s"
 ipd_mm = 66.0

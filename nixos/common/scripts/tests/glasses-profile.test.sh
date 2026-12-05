@@ -196,6 +196,11 @@ reset_onepro
 run_ok apply op-native-hidpi
 assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1080 and .isHiDPI == true and .pixelWidth == 3840 and .pixelHeight == 2160' "$STATE/display.json"
 
+# 3b. One Pro Reading host timing (the OSD image mode is manual).
+reset_onepro
+run_ok apply op-reading
+assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1080 and .isHiDPI == false and .refreshRate == 90' "$STATE/display.json"
+
 # 4. Wrong model is refused.
 reset_1s
 run_fail apply op-native-hidpi

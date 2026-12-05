@@ -68,6 +68,7 @@
       yt-dlp # also the Vicinae video-downloader extension on macOS
       clinfo
       jq
+      xreal-cli # XREAL glasses control (hardware profiles; host side is per-OS)
       scrcpy
       pandoc
       btop
@@ -155,6 +156,10 @@
   };
 
   home.file = {
+    # XREAL hardware profiles; the macOS host side lives in home-darwin.nix,
+    # while Linux hosts use the same hardware profiles and compositor manually.
+    ".config/xreal/profiles.toml".source = ../../common/xreal-profiles.toml;
+
     # ships with the nightfox plugin, so it moves with nixpkgs
     ".config/bat/themes/nightfox.tmTheme".source =
       "${pkgs.vimPlugins.nightfox-nvim}/extra/nightfox/nightfox.tmTheme";

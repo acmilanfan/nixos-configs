@@ -41,7 +41,7 @@ WAIT_SLEEP="${GLASSES_PROFILE_WAIT_SLEEP:-0.25}"
 
 PROFILES=(
   1s-native-hidpi 1s-native 1s-comfort 1s-balanced-close 1s-workspace
-  op-native-hidpi op-native op-comfort op-balanced-close op-workspace
+  op-native-hidpi op-native op-comfort op-balanced-close op-workspace op-reading
 )
 
 warn() { printf 'glasses-profile: %s\n' "$*" >&2; }
@@ -78,6 +78,7 @@ profile_spec() {
     op-comfort)        printf '%s\n' 'onepro|1280x720|on|120' ;;
     op-balanced-close) printf '%s\n' 'onepro|1344x756|on|120' ;;
     op-workspace)      printf '%s\n' 'onepro|1600x900|on|120' ;;
+    op-reading)        printf '%s\n' 'onepro|1920x1080|off|90' ;;
     *) return 1 ;;
   esac
 }

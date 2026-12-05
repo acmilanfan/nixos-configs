@@ -42,8 +42,6 @@ in
       # Additional macOS tools
       duti # Default application handler
 
-      xreal-cli # XREAL glasses control (heartbeat/RPC, profiles)
-
       gh
 
       # Required by the Vicinae fuzzy-files extension, which spawns `gf`
@@ -171,6 +169,8 @@ in
       # Apply the standard XREAL display mode and arrangement. Called by the
       # Hammerspoon screen watcher when the glasses are connected.
       (pkgs.writeShellScriptBin "glasses-profile" (lib.readFile ./scripts/glasses-profile))
+      # Switch hardware + host profile in one command (macOS host side).
+      (pkgs.writeShellScriptBin "glasses-mode" (lib.readFile ./scripts/glasses-mode))
       # New window in the running Ghostty instead of another Ghostty process (one Dock tile).
       (pkgs.writeShellScriptBin "ghostty-window" (lib.readFile ./scripts/ghostty-window))
     ]
@@ -224,9 +224,6 @@ in
   home.file = {
     # macOS-specific dotfiles can go here
     ".hushlogin".text = ""; # Suppress login message
-
-    # XREAL hardware profiles, used by the xreal CLI and the connect hook.
-    ".config/xreal/profiles.toml".source = ./xreal-profiles.toml;
 
     # Paths need adjustment to point to dotfiles relative to this new location
     # nixos/common/home-darwin.nix -> ../../dotfiles is correct if nixos/common is at same level as nixos/mac-work
