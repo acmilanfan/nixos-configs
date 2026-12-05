@@ -373,8 +373,8 @@ auto_apply() {
   last=$(cat "$STATE_DIR/last-$model" 2>/dev/null || true)
   if [[ -z $last ]]; then
     case "$model" in
-      1s) last=1s-native-hidpi ;;
-      onepro) last=op-native-hidpi ;;
+      1s) last=1s-balanced-close ;;
+      onepro) last=op-workspace ;;
     esac
   fi
   apply_profile "$last"

@@ -38,11 +38,13 @@ local function xrealConnected()
     return xrealName() ~= nil
 end
 
+-- Daily work profiles by default. Apply native-1s/native-onepro manually
+-- after connecting for the 4 m / maximum-canvas immersive setup.
 local function hardwareProfile(name)
     if name and name:find("1S", 1, true) then
-        return "native-1s"
+        return "work-1s"
     end
-    return "native-onepro"
+    return "work-onepro"
 end
 
 local function schedule()

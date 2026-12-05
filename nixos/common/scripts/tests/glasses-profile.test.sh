@@ -207,6 +207,14 @@ printf '1s-native\n' >"$PROFILE_STATE/last-1s"
 run_ok auto
 assert_jq '.displays[0].resolution | .isHiDPI == false and .logicalWidth == 1920' "$STATE/display.json"
 
+# 5b. A fresh machine defaults auto to the 3 m work host profiles.
+reset_1s
+run_ok auto
+assert_jq '.displays[0].resolution | .logicalWidth == 1344 and .logicalHeight == 840 and .isHiDPI == true' "$STATE/display.json"
+reset_onepro
+run_ok auto
+assert_jq '.displays[0].resolution | .logicalWidth == 1600 and .logicalHeight == 900 and .isHiDPI == true' "$STATE/display.json"
+
 # 6. revert returns to the mode before the first apply.
 reset_1s
 run_ok apply 1s-native-hidpi
