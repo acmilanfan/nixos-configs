@@ -234,9 +234,15 @@ set_bottom_special() {
 }
 add_xreal() {
   jq '. + [{"id":2,"name":"DP-4","description":"Nreal XREAL One Pro",
-    "x":-60,"y":-1080,"width":1920,"height":1080,"scale":1,"focused":false,
+    "x":-60,"y":-1080,"width":1920,"height":1080,"scale":1,
+    "refreshRate":90.0,"focused":false,
     "activeWorkspace":{"id":21,"name":"21"},
     "specialWorkspace":{"address":"","type":"","name":""}}]' \
+    "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+    mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+}
+set_xreal_y() {
+  jq --argjson y "$1" 'map(if .name == "DP-4" then .y = $y else . end)' \
     "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
     mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
 }
@@ -386,6 +392,20 @@ set_bottom_special ''
 check_not_contains "layout does not respawn the pad" 'yb-touchpad window'
 check_not_contains "layout does not black the screen again" 'swaybg -o eDP-2'
 
+# Manual layout escapes the black pad if focus starts there.
+cp "$STATE/monitors.json" "$STATE/monitors.focus-test.json"
+jq 'map(if .name == "eDP-1" then .focused = false
+     elif .name == "eDP-2" then .focused = true else . end)' \
+  "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+  mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+set_bottom_active 10 10
+set_signal 2
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "layout escapes the black pad" 'focus({ monitor = "eDP-1" })'
+mv "$STATE/monitors.focus-test.json" "$STATE/monitors.json"
+
 # --- daemon keeps laptop workspaces merged ---------------------------------
 cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
 cat > "$STATE/workspaces.json" <<'JSON'
@@ -470,7 +490,7 @@ cat > "$STATE/monitors.json" <<'JSON'
    "activeWorkspace":{"id":12,"name":"12"},
    "specialWorkspace":{"address":"","type":"","name":""}},
   {"id":2,"name":"DP-4","description":"Nreal XREAL One Pro","x":-60,"y":-1080,
-   "width":1920,"height":1080,"scale":1,"focused":false,
+   "width":1920,"height":1080,"scale":1,"refreshRate":90.0,"focused":false,
    "activeWorkspace":{"id":21,"name":"21"},
    "specialWorkspace":{"address":"","type":"","name":""}}
 ]
@@ -537,8 +557,66 @@ set_signal 0
 : > "$LOG"
 "$YB_MODE" layout >/dev/null
 check_contains "dual keeps 1-10 on eDP-2" 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "eDP-2" })'
-check_not_contains "dual does not give 1-10 to DP-4" 'monitor = "DP-4"'
+check_not_contains "dual does not give 1-10 rules to DP-4" 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "DP-4" })'
+check_not_contains "dual does not move 1-10 to DP-4" 'workspace.move({ workspace = 1, monitor = "DP-4" })'
 check_contains "dual moves workspace 1 to eDP-2" 'workspace.move({ workspace = 1, monitor = "eDP-2" })'
+
+# Laptop + glasses + eDP-2 pad: the pad is anchored, its numeric workspaces
+# follow the bank, and focus returns to the top screen.
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+add_xreal
+set_bottom_active 10 10
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-2","windows":1},
+  {"id":2,"name":"2","monitor":"eDP-1","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-2","windows":0}
+]
+JSON
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+set_signal 1
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "xreal pad keeps 1-10 on DP-4" 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "DP-4" })'
+check_contains "xreal pad moves a stranded workspace to DP-4" 'workspace.move({ workspace = 1, monitor = "DP-4" })'
+check_contains "xreal pad moves top workspace 2 to DP-4" 'workspace.move({ workspace = 2, monitor = "DP-4" })'
+check_contains "xreal pad anchors yb-pad" 'focus({ workspace = "name:yb-pad" })'
+check_not_contains "xreal pad leaves the pad workspace alone" 'workspace.move({ workspace = -1337'
+last_focus=$(grep -o 'focus({ monitor = "[^"]*" })' "$LOG" | tail -n1)
+check_eq "xreal pad returns focus to eDP-1" 'focus({ monitor = "eDP-1" })' "$last_focus"
+
+# Steady state: once the bank is applied, another layout emits no rule or
+# workspace move. This pins the no-churn behavior the daemon relies on.
+set_xreal_rules
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"DP-4","windows":1},
+  {"id":2,"name":"2","monitor":"DP-4","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-2","windows":0}
+]
+JSON
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_not_contains "xreal steady state does not reapply rules" 'workspace_rule'
+check_not_contains "xreal steady state does not move workspaces" 'workspace.move'
+
+# Position: a glasses output that defaults to the right is lifted above.
+# (monitors.json is monitors.both.json + DP-4 from the pad scenario.)
+set_signal 1
+"$YB_MODE" auto >/dev/null
+set_xreal_y 0
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "xreal position lifts the glasses above" 'position="auto-center-up"'
+check_contains "xreal position preserves the mode" 'mode="1920x1080@90"'
+check_contains "xreal position preserves the scale" 'scale=1})'
+set_xreal_y -1080
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_not_contains "xreal position leaves an above-screen alone" 'position="auto-center-up"'
 
 # Hotplug: the daemon hands the bank over and takes it back.
 cat > "$STATE/monitors.json" <<'JSON'
@@ -591,6 +669,43 @@ kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 DAEMON_PID=""
 cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+
+# External-only profile: eDP-1/eDP-2 are disabled and the dock owns the
+# workspaces. They are not ours to move to a disabled eDP-1.
+cat > "$STATE/monitors.json" <<'JSON'
+[
+  {"id":0,"name":"DP-1","description":"Dell U2720Q","x":0,"y":0,
+   "width":3840,"height":2160,"scale":2,"refreshRate":60.0,"focused":true,
+   "activeWorkspace":{"id":1,"name":"1"},
+   "specialWorkspace":{"address":"","type":"","name":""}}
+]
+JSON
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"DP-1","windows":1},
+  {"id":2,"name":"2","monitor":"DP-1","windows":0},
+  {"id":11,"name":"11","monitor":"DP-1","windows":1},
+  {"id":12,"name":"12","monitor":"DP-1","windows":0}
+]
+JSON
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+set_signal 1
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_not_contains "external-only does not move dock workspaces" 'workspace.move'
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-2","windows":1},
+  {"id":2,"name":"2","monitor":"eDP-2","windows":0},
+  {"id":3,"name":"3","monitor":"eDP-1","windows":1},
+  {"id":4,"name":"4","monitor":"eDP-1","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-2","windows":0}
+]
+JSON
+cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
 
 # --- SUPER+M cycle ---------------------------------------------------------
 set_signal 0

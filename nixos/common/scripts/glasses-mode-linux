@@ -22,23 +22,38 @@ warn() { printf 'glasses-mode: %s\n' "$*" >&2; }
 die() { warn "$*"; exit 1; }
 
 usage() {
-  sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Switch the connected XREAL's hardware profile and Linux host mode together.
+
+  glasses-mode work
+  glasses-mode focus
+  glasses-mode tired
+  glasses-mode big
+  glasses-mode media
+  glasses-mode reading          (One Pro only; OSD image mode is manual)
+  glasses-mode standard|vivid|movie (One Pro only; OSD image mode is manual)
+  glasses-mode [--dry-run] <mode>
+EOF
 }
 
 dry_run=0
-if [ "${1:-}" = --dry-run ]; then
-  dry_run=1
-  shift
-fi
-
-mode=${1:-}
-[ -n "$mode" ] || { usage; exit 2; }
-case "$mode" in
-  help | -h | --help)
-    usage
-    exit 0
-    ;;
-esac
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry_run=1 ;;
+    help | -h | --help)
+      usage
+      exit 0
+      ;;
+    -*)
+      usage
+      exit 2
+      ;;
+    *) args+=("$arg") ;;
+  esac
+done
+[ "${#args[@]}" -eq 1 ] || { usage; exit 2; }
+mode=${args[0]}
 
 model=$("$XREAL" info 2>/dev/null | sed -n 's/^model:[[:space:]]*//p' | head -n1)
 [ -n "$model" ] || die "no XREAL connected"

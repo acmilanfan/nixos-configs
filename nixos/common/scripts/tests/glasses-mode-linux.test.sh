@@ -155,11 +155,19 @@ rc=$(run_mode_model "XREAL 1S" work)
 check_eq "1S work exits 0" 0 "$rc"
 check_contains "1S work applies work-1s" "xreal profile apply work-1s"
 
-# dry run never calls hyprctl
+# dry run never calls hyprctl, wherever the flag appears
 rc=$(run_mode --dry-run work)
 check_eq "dry run exits 0" 0 "$rc"
 check_contains "dry run passes --dry-run" "xreal profile apply work-onepro --dry-run"
 check_not_contains "dry run does not call hyprctl" "hyprctl eval"
+
+rc=$(run_mode work --dry-run)
+check_eq "trailing dry run exits 0" 0 "$rc"
+check_contains "trailing dry run passes --dry-run" "xreal profile apply work-onepro --dry-run"
+check_not_contains "trailing dry run does not call hyprctl" "hyprctl eval"
+
+rc=$(run_mode work extra)
+check_eq "extra argument fails" 2 "$rc"
 
 if [ "$FAIL" -ne 0 ]; then
   exit 1

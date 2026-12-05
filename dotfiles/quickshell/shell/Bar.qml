@@ -20,12 +20,41 @@ PanelWindow {
 
     readonly property string screenName: screen ? screen.name : ""
     readonly property bool bottom: screenName === "eDP-2"
-    // Laptop/virtual-laptop modes merge both banks onto the top screen.
-    readonly property var bank: dual
-        ? (screenName === "eDP-1"
-            ? [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-            : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-        : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    readonly property bool top: screenName === "eDP-1"
+    readonly property bool internalBottom: screenName === "eDP-2"
+    readonly property bool external: !top && !internalBottom
+    readonly property bool externalPresent: {
+        const monitors = Hyprland.monitors.values
+        for (let i = 0; i < monitors.length; i++) {
+            const name = monitors[i].name
+            if (name !== "eDP-1" && name !== "eDP-2")
+                return true
+        }
+        return false
+    }
+
+    function numericRange(lo, hi) {
+        const out = []
+        for (let i = lo; i <= hi; i++)
+            out.push(i)
+        return out
+    }
+
+    // The 1-10 bank belongs to the active second screen: eDP-2 in Yoga dual
+    // mode, otherwise the external glasses. With no second screen, eDP-1
+    // shows both banks.
+    readonly property var bank: {
+        if (dual)
+            return top ? numericRange(11, 20)
+                : internalBottom ? numericRange(1, 10)
+                : []
+        if (external)
+            return numericRange(1, 10)
+        if (top)
+            return externalPresent ? numericRange(11, 20) : numericRange(1, 20)
+        return numericRange(1, 10)
+    }
+
     readonly property var monitor: Hyprland.monitorFor(screen)
     readonly property int activeWorkspaceId: monitor && monitor.activeWorkspace
         ? monitor.activeWorkspace.id : -1

@@ -22,6 +22,7 @@ BOTTOM_MONITOR=eDP-2
 # never part of the 1-20 key/bar banks and is garbage-collected when empty
 # and inactive after returning to dual-screen mode.
 PAD_WORKSPACE=yb-pad
+XREAL_STATE="$STATE_DIR/xreal-monitor"
 
 mkdir -p "$STATE_DIR"
 SIGNAL_FILE="$STATE_DIR/signal"
@@ -162,6 +163,29 @@ secondary_monitor() {
     [ -n "$xreal" ] && printf '%s\n' "$xreal"
 }
 
+# The host commands place the glasses above the top screen, but a compositor
+# reload (or a profile switch) can put them back to the right. Keep the
+# current mode and scale and only fix the position, so this does not fight
+# glasses-mode. With no top screen there is nothing to sit above; leave the
+# glasses alone instead of retrying the same placement every poll.
+ensure_xreal_position() {
+    local mon info y w h scale hz
+    monitor_exists "$TOP_MONITOR" || return 0
+    mon=$(xreal_monitor)
+    [ -n "$mon" ] || return 0
+    info=$(hyprctl monitors -j 2>/dev/null |
+        jq -r --arg mon "$mon" '.[] | select(.name == $mon) | [.y,.width,.height,.scale,.refreshRate] | @tsv' 2>/dev/null |
+        head -n1)
+    [ -n "$info" ] || return 0
+    IFS=$'\t' read -r y w h scale hz <<< "$info"
+    [ "$y" -lt 0 ] && return 0
+    [ -n "$scale" ] || return 0
+    [ -n "$hz" ] || return 0
+    hz=$(printf '%.6g' "$hz")
+    [ -n "$hz" ] || return 0
+    hypr_eval "hl.monitor({output=\"$mon\", mode=\"${w}x${h}@${hz}\", position=\"auto-center-up\", scale=$scale})"
+}
+
 # The pad is a layer surface, but a window can still be sent to eDP-2 by a
 # keybind or drag, landing on the internal pad workspace. Rescue it onto the
 # active workspace of the top screen.
@@ -225,21 +249,52 @@ set_workspace_rules() {
     fi
 }
 
+# eDP-2 is the pad in laptop/virtual-laptop mode. Numeric workspaces that
+# land there are still ours to rescue, but only when eDP-2 is not the
+# secondary screen. The last XREAL output is also ours after it disappears;
+# without that, its 1-10 workspaces would be stranded. Workspaces on any
+# other monitor (a dock, a third display) are none of our business.
+bank_extra() {
+    local second=$1 extras=()
+    if [ "$second" != "$BOTTOM_MONITOR" ] && monitor_exists "$BOTTOM_MONITOR"; then
+        extras+=("$BOTTOM_MONITOR")
+    fi
+    if [ -n "$second" ] && [ "$second" != "$BOTTOM_MONITOR" ]; then
+        if [ "$(cat "$XREAL_STATE" 2>/dev/null)" != "$second" ]; then
+            printf '%s\n' "$second" > "$XREAL_STATE"
+        fi
+    elif [ -z "$second" ] && [ -r "$XREAL_STATE" ]; then
+        extras+=("$(<"$XREAL_STATE")")
+    fi
+    printf '%s\n' "${extras[*]}"
+}
+
 workspaces_match() {
-    local second=$1 target out
+    local second=$1 extra=${2:-} target out
     target=${second:-$TOP_MONITOR}
     out=$(hyprctl workspaces -j 2>/dev/null) || return 0
-    jq -e --arg target "$target" --arg top "$TOP_MONITOR" '
-      ([.[] | select(.id >= 1 and .id <= 10 and .monitor != $target)] | length) == 0 and
-      ([.[] | select(.id >= 11 and .id <= 20 and .monitor != $top)] | length) == 0
+    jq -e --arg target "$target" --arg top "$TOP_MONITOR" \
+        --arg second "${second:-$TOP_MONITOR}" --arg extras "$extra" '
+      ([.[] | select(.id >= 1 and .id <= 10
+          and (.monitor as $m | (.monitor == $top or .monitor == $second
+              or ($extras | split(" ") | index($m) != null)))
+          and .monitor != $target)] | length) == 0 and
+      ([.[] | select(.id >= 11 and .id <= 20
+          and (.monitor as $m | (.monitor == $top or .monitor == $second
+              or ($extras | split(" ") | index($m) != null)))
+          and .monitor != $top)] | length) == 0
     ' <<< "$out" >/dev/null 2>&1
 }
 
-workspaces_in_range_not_on() {
-    local lo=$1 hi=$2 target=$3
+workspaces_in_bank_source() {
+    local lo=$1 hi=$2 target=$3 second=$4 extra=$5
     hyprctl workspaces -j 2>/dev/null |
         jq -r --argjson lo "$lo" --argjson hi "$hi" --arg target "$target" \
-        '.[] | select(.id >= $lo and .id <= $hi and .monitor != $target) | .id' 2>/dev/null
+        --arg top "$TOP_MONITOR" --arg second "$second" --arg extras "$extra" \
+        '.[] | select(.id >= $lo and .id <= $hi
+          and (.monitor as $m | (.monitor == $top or .monitor == $second
+              or ($extras | split(" ") | index($m) != null)))
+          and .monitor != $target) | .id' 2>/dev/null
 }
 
 # Give eDP-2 a non-numeric active workspace before moving its numeric ones.
@@ -264,8 +319,10 @@ ensure_pad_workspace() {
 }
 
 move_bank() {
-    local second=$1 target id prev_focus active
+    local second=$1 target pair extra id prev_focus active
     target=${second:-$TOP_MONITOR}
+    pair=${second:-$TOP_MONITOR}
+    extra=$(bank_extra "$second")
     prev_focus=$(focused_monitor)
 
     # Keep the laptop touchpad anchored before its numeric workspaces leave.
@@ -273,12 +330,15 @@ move_bank() {
         ensure_pad_workspace
     fi
 
-    for id in $(workspaces_in_range_not_on 1 10 "$target"); do
+    for id in $(workspaces_in_bank_source 1 10 "$target" "$pair" "$extra"); do
         move_workspace "$id" "$target"
     done
-    for id in $(workspaces_in_range_not_on 11 20 "$TOP_MONITOR"); do
+    for id in $(workspaces_in_bank_source 11 20 "$TOP_MONITOR" "$pair" "$extra"); do
         move_workspace "$id" "$TOP_MONITOR"
     done
+
+    # The XREAL output is gone; its rescued workspaces are back on the pair.
+    [ -z "$second" ] && rm -f "$XREAL_STATE"
 
     # Dual mode: if eDP-2 is still showing the placeholder, expose a real
     # workspace now that the 1-10 bank is back on it.
@@ -294,10 +354,11 @@ move_bank() {
 }
 
 enforce_bank() {
-    local mode=$1 second active
+    local mode=$1 second extra active
     second=$(secondary_monitor "$mode")
+    extra=$(bank_extra "$second")
     bank_rules_ok "$second" || set_workspace_rules "$second"
-    workspaces_match "$second" || move_bank "$second"
+    workspaces_match "$second" "$extra" || move_bank "$second"
 
     if [ "$second" = "$BOTTOM_MONITOR" ] && monitor_exists "$BOTTOM_MONITOR"; then
         active=$(monitor_active_workspace_name "$BOTTOM_MONITOR")
@@ -448,12 +509,19 @@ unlock_rotation() {
 }
 
 apply_layout() {
-    local mode=$1
+    local mode=$1 focused
     enforce_bank "$mode"
+    ensure_xreal_position
     case "$mode" in
         laptop | virtual-laptop)
             rescue_bottom_windows
             move_special_workspace_to_top
+            # A manual `yb-mode layout` can start with focus on eDP-2; its
+            # normal daemon path already has enforce_top_only for this.
+            focused=$(focused_monitor)
+            if [ "$focused" = "$BOTTOM_MONITOR" ]; then
+                focus_monitor "$TOP_MONITOR"
+            fi
             ;;
     esac
 }
@@ -548,7 +616,7 @@ set_mode() {
 
 run_daemon() {
     local signal name previous_signal previous_name previous_mode mode override
-    local applied=0
+    local applied=0 position_tick=0
 
     ensure_wayland_env
     previous_signal=$(cat "$SIGNAL_FILE" 2>/dev/null || true)
@@ -579,6 +647,14 @@ run_daemon() {
             laptop|virtual-laptop) enforce_top_only ;;
         esac
         enforce_bank "$mode"
+        # The host commands and apply_layout place the glasses; a reload can
+        # move them back to the right. Checking every 5 s avoids spawning
+        # three hyprctl processes on every poll.
+        position_tick=$((position_tick + 1))
+        if [ "$position_tick" -ge 10 ]; then
+            ensure_xreal_position
+            position_tick=0
+        fi
 
         previous_signal=$signal
         previous_name=$name

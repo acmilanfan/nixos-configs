@@ -49,6 +49,25 @@ check_contains "positions the glasses above" "position='auto-center-up'"
 check_contains "1S uses the full description" "desc:Nreal XREAL 1S"
 check_contains "One Pro uses the full description" "desc:Nreal XREAL One Pro"
 
+bad_lines=0
+while IFS= read -r line; do
+  case "$line" in
+    *"hyprctl eval"*"position='auto-center-up'"*) ;;
+    *)
+      printf 'FAIL Linux host line lacks eval/position: %s\n' "$line"
+      bad_lines=$((bad_lines + 1))
+      ;;
+  esac
+done < <(grep '^linux = ' "$FILE")
+check_eq "every Linux host line has eval and position" 0 "$bad_lines"
+
+check_eq "one 90 Hz host command" 1 "$(grep '^linux = ' "$FILE" | grep -c '@90' || true)"
+check_eq "eight 120 Hz host commands" 8 "$(grep '^linux = ' "$FILE" | grep -c '@120' || true)"
+check_eq "five scale-1 host commands" 5 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1})' || true)"
+check_eq "one 1.4286 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.4286})' || true)"
+check_eq "one 1.2 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.2})' || true)"
+check_eq "two 1.5 host commands" 2 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.5})' || true)"
+
 ones=$(grep '^linux = ' "$FILE" | grep -c 'desc:Nreal XREAL 1S' || true)
 onepros=$(grep '^linux = ' "$FILE" | grep -c 'desc:Nreal XREAL One Pro' || true)
 check_eq "four 1S host commands" 4 "$ones"
