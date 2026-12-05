@@ -84,6 +84,10 @@
       '')
       (writeShellScriptBin "screen-toggle"
         (lib.readFile ./scripts/screen-toggle))
+      # XREAL hardware profile + Hyprland host mode in one command. The
+      # macOS version lives in home-darwin.nix and uses Crisp.
+      (writeShellScriptBin "glasses-mode"
+        (lib.readFile ../../common/scripts/glasses-mode-linux))
       (writeShellScriptBin "touch-toggle" (lib.readFile ./scripts/touch-toggle))
       (writeShellScriptBin "try-lock" (lib.readFile ./scripts/try-lock))
       (python3.withPackages (ps: with ps; [ evdev ]))

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Switch the connected XREAL's hardware profile and Linux host mode together.
+#
+#   glasses-mode work
+#   glasses-mode focus
+#   glasses-mode tired
+#   glasses-mode big
+#   glasses-mode media
+#   glasses-mode reading          (One Pro only; OSD image mode is manual)
+#   glasses-mode standard|vivid|movie (One Pro only; OSD image mode is manual)
+#   glasses-mode --dry-run <mode>
+#
+# The hardware profile comes from ~/.config/xreal/profiles.toml. Its printed
+# Linux host command is executed through Hyprland's Lua API. The 2.1.0 image
+# modes (Standard/Vivid/Movie/Reading) are OSD-only; this command applies the
+# matching host timing and prints the OSD selection.
+set -uo pipefail
+
+XREAL=${XREAL:-xreal}
+
+warn() { printf 'glasses-mode: %s\n' "$*" >&2; }
+die() { warn "$*"; exit 1; }
+
+usage() {
+  sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+dry_run=0
+if [ "${1:-}" = --dry-run ]; then
+  dry_run=1
+  shift
+fi
+
+mode=${1:-}
+[ -n "$mode" ] || { usage; exit 2; }
+case "$mode" in
+  help | -h | --help)
+    usage
+    exit 0
+    ;;
+esac
+
+model=$("$XREAL" info 2>/dev/null | sed -n 's/^model:[[:space:]]*//p' | head -n1)
+[ -n "$model" ] || die "no XREAL connected"
+case "$model" in
+  "XREAL 1S") key=1s ;;
+  "XREAL One Pro") key=onepro ;;
+  *) die "unsupported XREAL model: $model" ;;
+esac
+
+case "$mode" in
+  work) profile="work-$key" ;;
+  focus) profile="comfort-$key" ;;
+  tired) profile="productivity-$key" ;;
+  big | media) profile="native-$key" ;;
+  reading)
+    [ "$key" = onepro ] || die "reading mode helper is One Pro only"
+    profile=reading-onepro
+    ;;
+  standard | vivid | movie)
+    [ "$key" = onepro ] || die "$mode mode helper is One Pro only"
+    profile=work-onepro
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
+
+args=(profile apply "$profile")
+[ "$dry_run" -eq 1 ] && args+=(--dry-run)
+
+out=$("$XREAL" "${args[@]}") || exit 1
+printf '%s\n' "$out"
+
+host=$(printf '%s\n' "$out" |
+  sed -n 's/^manual: Linux host profile: \(.*\) (run from your compositor config)$/\1/p' |
+  head -n1)
+[ -n "$host" ] || die "profile $profile has no Linux host command"
+
+if [ "$dry_run" -eq 1 ]; then
+  printf 'would run: %s\n' "$host"
+else
+  eval "$host" || exit 1
+fi
+
+case "$mode" in
+  reading)
+    printf 'Set OSD > Display > Display Mode: Reading (host is 1920x1080 1x @ 90 Hz)\n'
+    ;;
+  standard | vivid | movie)
+    printf 'Set OSD > Display > Display Mode: %s (host timing stays 120 Hz)\n' "$mode"
+    ;;
+esac
