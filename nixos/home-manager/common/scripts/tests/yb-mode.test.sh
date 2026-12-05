@@ -232,6 +232,22 @@ set_bottom_special() {
     "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
     mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
 }
+add_xreal() {
+  jq '. + [{"id":2,"name":"DP-4","description":"Nreal XREAL One Pro",
+    "x":-60,"y":-1080,"width":1920,"height":1080,"scale":1,"focused":false,
+    "activeWorkspace":{"id":21,"name":"21"},
+    "specialWorkspace":{"address":"","type":"","name":""}}]' \
+    "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+    mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+}
+remove_xreal() {
+  jq 'map(select(.name != "DP-4"))' "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+    mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+}
+set_xreal_rules() {
+  jq 'map(if (.workspaceString | test("^([1-9]|10)$")) then .monitor = "DP-4" else . end)' \
+    "$STATE/workspacerules.dual.json" > "$STATE/workspacerules.json"
+}
 
 # --- signal mapping ---------------------------------------------------------
 set_signal 2
@@ -335,6 +351,7 @@ check_contains "virtual-laptop hides bottom bar" 'pkill -f waybar -c .*config-hy
 check_contains "virtual-laptop puts pad below keyboard" 'yb-touchpad window 900 2018 --size 1760x433'
 
 set_bottom_active -1337 yb-pad
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
 : > "$LOG"
 mode_apply dual
 check_contains "dual restores bottom rules" 'for i=1,10 do hl.workspace_rule'
@@ -439,6 +456,137 @@ else
   printf 'PASS daemon closes the pad when eDP-2 disappears\n'
 fi
 kill "$PAD_PID" 2>/dev/null || true
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=""
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+
+# --- XREAL workspace bank (1-10 on the glasses) ---------------------------
+# Laptop + glasses, eDP-2 disabled: the 1-10 bank belongs to DP-4.
+cat > "$STATE/monitors.json" <<'JSON'
+[
+  {"id":0,"name":"eDP-1","description":"BOE NB140B9M-A62","x":0,"y":0,
+   "width":2880,"height":1800,"scale":1.6,"focused":true,
+   "activeWorkspace":{"id":12,"name":"12"},
+   "specialWorkspace":{"address":"","type":"","name":""}},
+  {"id":2,"name":"DP-4","description":"Nreal XREAL One Pro","x":-60,"y":-1080,
+   "width":1920,"height":1080,"scale":1,"focused":false,
+   "activeWorkspace":{"id":21,"name":"21"},
+   "specialWorkspace":{"address":"","type":"","name":""}}
+]
+JSON
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-1","windows":1},
+  {"id":2,"name":"2","monitor":"eDP-1","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":12,"name":"12","monitor":"eDP-1","windows":1},
+  {"id":21,"name":"21","monitor":"DP-4","windows":1}
+]
+JSON
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+set_signal 1
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "xreal laptop puts 1-10 on DP-4" 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "DP-4" })'
+check_contains "xreal laptop keeps 11-20 on eDP-1" 'for i=11,20 do hl.workspace_rule({ workspace = tostring(i), monitor = "eDP-1" })'
+check_contains "xreal laptop moves workspace 1" 'workspace.move({ workspace = 1, monitor = "DP-4" })'
+check_contains "xreal laptop moves workspace 2" 'workspace.move({ workspace = 2, monitor = "DP-4" })'
+check_not_contains "xreal laptop leaves workspace 11 on eDP-1" 'workspace.move({ workspace = 11, monitor = "DP-4" })'
+
+# Unplug: the 1-10 bank returns to eDP-1.
+cat > "$STATE/monitors.json" <<'JSON'
+[
+  {"id":0,"name":"eDP-1","description":"BOE NB140B9M-A62","x":0,"y":0,
+   "width":2880,"height":1800,"scale":1.6,"focused":true,
+   "activeWorkspace":{"id":12,"name":"12"},
+   "specialWorkspace":{"address":"","type":"","name":""}}
+]
+JSON
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"DP-4","windows":1},
+  {"id":2,"name":"2","monitor":"DP-4","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":12,"name":"12","monitor":"eDP-1","windows":1}
+]
+JSON
+set_xreal_rules
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "xreal disconnect restores all top rules" 'for i=1,20 do hl.workspace_rule({ workspace = tostring(i), monitor = "eDP-1" })'
+check_contains "xreal disconnect returns workspace 1" 'workspace.move({ workspace = 1, monitor = "eDP-1" })'
+check_contains "xreal disconnect returns workspace 2" 'workspace.move({ workspace = 2, monitor = "eDP-1" })'
+
+# Dual screens: eDP-2 keeps 1-10; the glasses do not steal the bank.
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+add_xreal
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-1","windows":1},
+  {"id":2,"name":"2","monitor":"eDP-1","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":21,"name":"21","monitor":"DP-4","windows":1},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-2","windows":0}
+]
+JSON
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+set_signal 0
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "dual keeps 1-10 on eDP-2" 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "eDP-2" })'
+check_not_contains "dual does not give 1-10 to DP-4" 'monitor = "DP-4"'
+check_contains "dual moves workspace 1 to eDP-2" 'workspace.move({ workspace = 1, monitor = "eDP-2" })'
+
+# Hotplug: the daemon hands the bank over and takes it back.
+cat > "$STATE/monitors.json" <<'JSON'
+[
+  {"id":0,"name":"eDP-1","description":"BOE NB140B9M-A62","x":0,"y":0,
+   "width":2880,"height":1800,"scale":1.6,"focused":true,
+   "activeWorkspace":{"id":12,"name":"12"},
+   "specialWorkspace":{"address":"","type":"","name":""}}
+]
+JSON
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-1","windows":1},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1}
+]
+JSON
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+set_signal 1
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+YB_MODE_POLL_SECONDS=0.05 "$YB_MODE" daemon >/dev/null &
+DAEMON_PID=$!
+wait_for_log 'for i=1,20 do hl.workspace_rule'
+: > "$LOG"
+add_xreal
+if wait_for_log 'workspace.move({ workspace = 1, monitor = "DP-4" })' &&
+  wait_for_log 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "DP-4" })'; then
+  printf 'PASS daemon hands the bank to the glasses on hotplug\n'
+else
+  printf 'FAIL daemon hands the bank to the glasses on hotplug\n'
+  FAIL=1
+fi
+# The real Hyprland rules and workspaces now match the glasses; the test
+# fixture does not update itself, so simulate the applied state before
+# unplugging.
+set_xreal_rules
+jq 'map(if .id == 1 then .monitor = "DP-4" else . end)' \
+  "$STATE/workspaces.json" > "$STATE/workspaces.tmp.json" &&
+  mv "$STATE/workspaces.tmp.json" "$STATE/workspaces.json"
+: > "$LOG"
+remove_xreal
+if wait_for_log 'for i=1,20 do hl.workspace_rule({ workspace = tostring(i), monitor = "eDP-1" })' &&
+  wait_for_log 'workspace.move({ workspace = 1, monitor = "eDP-1" })'; then
+  printf 'PASS daemon returns the bank when the glasses disappear\n'
+else
+  printf 'FAIL daemon returns the bank when the glasses disappear\n'
+  FAIL=1
+fi
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 DAEMON_PID=""

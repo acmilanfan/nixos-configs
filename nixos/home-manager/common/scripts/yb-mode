@@ -137,9 +137,29 @@ monitor_active_workspace_name() {
         head -n1
 }
 
-numeric_workspaces_on() {
-    hyprctl workspaces -j 2>/dev/null |
-        jq -r --arg mon "$1" '.[] | select(.monitor == $mon and .id > 0) | .id' 2>/dev/null
+xreal_monitor() {
+    hyprctl monitors -j 2>/dev/null |
+        jq -r '.[] | select((.description // "") | test("XREAL"; "i")) | .name' 2>/dev/null |
+        head -n1
+}
+
+focused_monitor() {
+    hyprctl monitors -j 2>/dev/null |
+        jq -r '.[] | select(.focused) | .name' 2>/dev/null |
+        head -n1
+}
+
+# The 1-10 bank belongs to the active second screen: eDP-2 in dual mode
+# (when it is not just the touchpad), otherwise the XREAL glasses. With no
+# second screen, eDP-1 owns 1-20.
+secondary_monitor() {
+    local mode=$1 xreal
+    if [ "$mode" = dual ] && monitor_exists "$BOTTOM_MONITOR"; then
+        printf '%s\n' "$BOTTOM_MONITOR"
+        return 0
+    fi
+    xreal=$(xreal_monitor)
+    [ -n "$xreal" ] && printf '%s\n' "$xreal"
 }
 
 # The pad is a layer surface, but a window can still be sent to eDP-2 by a
@@ -179,13 +199,47 @@ top_rules_ok() {
     [ "$top" -ge 20 ] && [ "$bad" -eq 0 ]
 }
 
-set_workspace_rules_top() {
-    hypr_eval "for i=1,20 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$TOP_MONITOR\" }) end"
+bank_rules_ok() {
+    local second=$1 low bad_low high bad_high
+    if [ -z "$second" ]; then
+        top_rules_ok
+        return
+    fi
+    read -r low bad_low high bad_high <<< "$(hyprctl workspacerules -j 2>/dev/null |
+        jq -r --arg second "$second" --arg top "$TOP_MONITOR" '
+          [([.[] | select((.workspaceString | test("^([1-9]|10)$")) and .monitor == $second)] | length),
+           ([.[] | select((.workspaceString | test("^([1-9]|10)$")) and .monitor != $second)] | length),
+           ([.[] | select((.workspaceString | test("^(1[1-9]|20)$")) and .monitor == $top)] | length),
+           ([.[] | select((.workspaceString | test("^(1[1-9]|20)$")) and .monitor != $top)] | length)] | @tsv' 2>/dev/null)" || return 0
+    [ -n "${low:-}" ] && [ -n "${bad_low:-}" ] && [ -n "${high:-}" ] && [ -n "${bad_high:-}" ] || return 0
+    [ "$low" -ge 10 ] && [ "$bad_low" -eq 0 ] && [ "$high" -ge 10 ] && [ "$bad_high" -eq 0 ]
 }
 
-set_workspace_rules_dual() {
-    hypr_eval "for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$BOTTOM_MONITOR\" }) end"
-    hypr_eval "for i=11,20 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$TOP_MONITOR\" }) end"
+set_workspace_rules() {
+    local second=$1
+    if [ -z "$second" ]; then
+        hypr_eval "for i=1,20 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$TOP_MONITOR\" }) end"
+    else
+        hypr_eval "for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$second\" }) end"
+        hypr_eval "for i=11,20 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$TOP_MONITOR\" }) end"
+    fi
+}
+
+workspaces_match() {
+    local second=$1 target out
+    target=${second:-$TOP_MONITOR}
+    out=$(hyprctl workspaces -j 2>/dev/null) || return 0
+    jq -e --arg target "$target" --arg top "$TOP_MONITOR" '
+      ([.[] | select(.id >= 1 and .id <= 10 and .monitor != $target)] | length) == 0 and
+      ([.[] | select(.id >= 11 and .id <= 20 and .monitor != $top)] | length) == 0
+    ' <<< "$out" >/dev/null 2>&1
+}
+
+workspaces_in_range_not_on() {
+    local lo=$1 hi=$2 target=$3
+    hyprctl workspaces -j 2>/dev/null |
+        jq -r --argjson lo "$lo" --argjson hi "$hi" --arg target "$target" \
+        '.[] | select(.id >= $lo and .id <= $hi and .monitor != $target) | .id' 2>/dev/null
 }
 
 # Give eDP-2 a non-numeric active workspace before moving its numeric ones.
@@ -209,36 +263,47 @@ ensure_pad_workspace() {
     hypr_eval "hl.dispatch(hl.dsp.focus({ workspace = \"name:$PAD_WORKSPACE\" }))"
 }
 
-move_workspaces_to_top() {
-    local id
-    ensure_pad_workspace
-    for id in $(numeric_workspaces_on "$BOTTOM_MONITOR"); do
+move_bank() {
+    local second=$1 target id prev_focus active
+    target=${second:-$TOP_MONITOR}
+    prev_focus=$(focused_monitor)
+
+    # Keep the laptop touchpad anchored before its numeric workspaces leave.
+    if [ "$second" != "$BOTTOM_MONITOR" ] && monitor_exists "$BOTTOM_MONITOR"; then
+        ensure_pad_workspace
+    fi
+
+    for id in $(workspaces_in_range_not_on 1 10 "$target"); do
+        move_workspace "$id" "$target"
+    done
+    for id in $(workspaces_in_range_not_on 11 20 "$TOP_MONITOR"); do
         move_workspace "$id" "$TOP_MONITOR"
     done
-    focus_monitor "$TOP_MONITOR"
+
+    # Dual mode: if eDP-2 is still showing the placeholder, expose a real
+    # workspace now that the 1-10 bank is back on it.
+    if [ "$second" = "$BOTTOM_MONITOR" ] && monitor_exists "$BOTTOM_MONITOR"; then
+        active=$(monitor_active_workspace_name "$BOTTOM_MONITOR")
+        if [ "$active" = "$PAD_WORKSPACE" ] || [ -z "$active" ]; then
+            focus_monitor "$BOTTOM_MONITOR"
+            hypr_eval 'hl.dispatch(hl.dsp.focus({ workspace = 1 }))'
+        fi
+    fi
+
+    [ -n "$prev_focus" ] && focus_monitor "$prev_focus"
 }
 
-restore_dual_workspaces() {
-    local id active
-    for id in $(hyprctl workspaces -j 2>/dev/null |
-        jq -r --arg mon "$TOP_MONITOR" \
-        '.[] | select(.monitor == $mon and .id >= 1 and .id <= 10) | .id' 2>/dev/null); do
-        move_workspace "$id" "$BOTTOM_MONITOR"
-    done
-    for id in $(hyprctl workspaces -j 2>/dev/null |
-        jq -r --arg mon "$BOTTOM_MONITOR" \
-        '.[] | select(.monitor == $mon and .id >= 11 and .id <= 20) | .id' 2>/dev/null); do
-        move_workspace "$id" "$TOP_MONITOR"
-    done
+enforce_bank() {
+    local mode=$1 second active
+    second=$(secondary_monitor "$mode")
+    bank_rules_ok "$second" || set_workspace_rules "$second"
+    workspaces_match "$second" || move_bank "$second"
 
-    # Laptop mode leaves only the pad placeholder on eDP-2. Activate a real
-    # workspace there so the bottom screen is usable as soon as it is exposed.
-    monitor_exists "$BOTTOM_MONITOR" || return 0
-    active=$(monitor_active_workspace_name "$BOTTOM_MONITOR")
-    if [ "$active" = "$PAD_WORKSPACE" ] || [ -z "$active" ]; then
-        focus_monitor "$BOTTOM_MONITOR"
-        hypr_eval 'hl.dispatch(hl.dsp.focus({ workspace = 1 }))'
-        focus_monitor "$TOP_MONITOR"
+    if [ "$second" = "$BOTTOM_MONITOR" ] && monitor_exists "$BOTTOM_MONITOR"; then
+        active=$(monitor_active_workspace_name "$BOTTOM_MONITOR")
+        if [ "$active" = "$PAD_WORKSPACE" ]; then
+            move_bank "$second"
+        fi
     fi
 }
 
@@ -249,14 +314,9 @@ enforce_top_only() {
     if ! monitor_exists "$BOTTOM_MONITOR"; then
         close_pad
     fi
-    top_rules_ok || set_workspace_rules_top
-    if [ -n "$(numeric_workspaces_on "$BOTTOM_MONITOR")" ]; then
-        move_workspaces_to_top
-    fi
     rescue_bottom_windows
     move_special_workspace_to_top
-    focused=$(hyprctl monitors -j 2>/dev/null |
-        jq -r '.[] | select(.focused) | .name' 2>/dev/null) || focused=""
+    focused=$(focused_monitor)
     if [ "$focused" = "$BOTTOM_MONITOR" ]; then
         focus_monitor "$TOP_MONITOR"
     fi
@@ -388,14 +448,10 @@ unlock_rotation() {
 }
 
 apply_layout() {
-    case "$1" in
-        dual)
-            set_workspace_rules_dual
-            restore_dual_workspaces
-            ;;
+    local mode=$1
+    enforce_bank "$mode"
+    case "$mode" in
         laptop | virtual-laptop)
-            set_workspace_rules_top
-            move_workspaces_to_top
             rescue_bottom_windows
             move_special_workspace_to_top
             ;;
@@ -522,6 +578,7 @@ run_daemon() {
         case "$mode" in
             laptop|virtual-laptop) enforce_top_only ;;
         esac
+        enforce_bank "$mode"
 
         previous_signal=$signal
         previous_name=$name
