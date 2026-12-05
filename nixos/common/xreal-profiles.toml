@@ -26,7 +26,7 @@ refresh_hz = 120
 
 [profiles.native-1s.host]
 macos = "glasses-profile apply 1s-native-hidpi"
-linux = "hyprctl keyword monitor 'desc:XREAL 1S,1920x1200@120,auto,1'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1})\""
 
 [profiles.native-onepro]
 model = "xreal-one-pro"
@@ -43,7 +43,7 @@ refresh_hz = 120
 
 [profiles.native-onepro.host]
 macos = "glasses-profile apply op-native-hidpi"
-linux = "hyprctl keyword monitor 'desc:XREAL One Pro,1920x1080@120,auto,1'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1})\""
 
 # Daily work profiles: 3 m and 130 in. The 1S uses the 1344-wide host mode so
 # its text stays readable inside the 52-degree view; the One Pro uses the
@@ -63,7 +63,7 @@ refresh_hz = 120
 
 [profiles.work-1s.host]
 macos = "glasses-profile apply 1s-balanced-close"
-linux = "hyprctl keyword monitor 'desc:XREAL 1S,1920x1200@120,auto,1.4286'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1.4286})\""
 
 [profiles.work-onepro]
 model = "xreal-one-pro"
@@ -80,7 +80,7 @@ refresh_hz = 120
 
 [profiles.work-onepro.host]
 macos = "glasses-profile apply op-workspace"
-linux = "hyprctl keyword monitor 'desc:XREAL One Pro,1920x1080@120,auto,1.2'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.2})\""
 
 # Optional One Pro Reading-mode test: the OSD image mode is manual; this
 # profile sets the matching 1920x1080 1x @ 90 Hz host timing at the work canvas.
@@ -99,7 +99,7 @@ refresh_hz = 90
 
 [profiles.reading-onepro.host]
 macos = "glasses-profile apply op-reading"
-linux = "hyprctl keyword monitor 'desc:XREAL One Pro,1920x1080@90,auto,1'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@90', position='auto-center-up', scale=1})\""
 
 [profiles.comfort-1s]
 model = "xreal-1s"
@@ -116,7 +116,7 @@ refresh_hz = 120
 
 [profiles.comfort-1s.host]
 macos = "glasses-profile apply 1s-comfort"
-linux = "hyprctl keyword monitor 'desc:XREAL 1S,1920x1200@120,auto,1.5'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1.5})\""
 
 [profiles.comfort-onepro]
 model = "xreal-one-pro"
@@ -133,7 +133,7 @@ refresh_hz = 120
 
 [profiles.comfort-onepro.host]
 macos = "glasses-profile apply op-comfort"
-linux = "hyprctl keyword monitor 'desc:XREAL One Pro,1920x1080@120,auto,1.5'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.5})\""
 
 [profiles.productivity-1s]
 model = "xreal-1s"
@@ -150,7 +150,7 @@ refresh_hz = 120
 
 [profiles.productivity-1s.host]
 macos = "glasses-profile apply 1s-native-hidpi"
-linux = "hyprctl keyword monitor 'desc:XREAL 1S,1920x1200@120,auto,1'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1})\""
 
 [profiles.productivity-onepro]
 model = "xreal-one-pro"
@@ -167,4 +167,4 @@ refresh_hz = 120
 
 [profiles.productivity-onepro.host]
 macos = "glasses-profile apply op-native-hidpi"
-linux = "hyprctl keyword monitor 'desc:XREAL One Pro,1920x1080@120,auto,1'"
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1})\""
