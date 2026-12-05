@@ -2,17 +2,23 @@
 
 set -e
 
-CUR_MON=$(hyprctl activeworkspace -j | jq -r '.monitorID')
-mapfile -t MONS < <(hyprctl monitors -j | jq -r '.[].id')
+# Hyprland's focus dispatcher takes a monitor name. Monitor IDs here are
+# unstable when outputs are disabled, and passing an ID silently fails with
+# "monitor not found".
+CUR_MON=$(hyprctl activeworkspace -j | jq -r '.monitor')
+mapfile -t MONS < <(hyprctl monitors -j | jq -r '.[].name')
 
-if [ "${#MONS[@]}" -ne 2 ]; then
+if [ "${#MONS[@]}" -lt 2 ]; then
   exit 0
 fi
 
-if [ "${MONS[0]}" = "$CUR_MON" ]; then
-  TARGET="${MONS[1]}"
-else
-  TARGET="${MONS[0]}"
-fi
+TARGET=""
+for i in "${!MONS[@]}"; do
+  if [ "${MONS[$i]}" = "$CUR_MON" ]; then
+    TARGET="${MONS[$(((i + 1) % ${#MONS[@]}))]}"
+    break
+  fi
+done
+[ -n "$TARGET" ] || TARGET="${MONS[0]}"
 
-hyprctl dispatch "hl.dsp.focus({monitor = $TARGET})"
+hyprctl eval "hl.dispatch(hl.dsp.focus({monitor = \"$TARGET\"}))"

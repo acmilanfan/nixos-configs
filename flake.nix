@@ -421,6 +421,7 @@
             nixos/home-manager/common/scripts/tests/pr-watch.test.sh \
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \
             nixos/home-manager/common/scripts/tests/ai-agent-list.test.sh \
+            nixos/home-manager/common/scripts/tests/hypr-focus-other-monitor.test.sh \
             nixos/common/scripts/tests/glasses-profile.test.sh \
             nixos/common/scripts/tests/glasses-mode.test.sh \
             nixos/common/scripts/tests/glasses-mode-linux.test.sh \
