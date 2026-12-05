@@ -232,11 +232,13 @@ pub fn apply(
         ));
     }
     if let Some(host) = &profile.host {
+        #[cfg(target_os = "macos")]
         if let Some(cmd) = &host.macos {
             report.manual.push(format!(
                 "macOS host profile: {cmd} (run from your display automation)"
             ));
         }
+        #[cfg(target_os = "linux")]
         if let Some(cmd) = &host.linux {
             report.manual.push(format!(
                 "Linux host profile: {cmd} (run from your compositor config)"
