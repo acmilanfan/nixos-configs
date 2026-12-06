@@ -40,6 +40,17 @@ nix build .#xreal-cli
 
 ## Usage
 
+With two glasses connected, each exposes its control channel on a
+link-local address. The default is `169.254.2.1`; select another with
+`XREAL_HOST`:
+
+```sh
+XREAL_HOST=169.254.1.1 xreal status
+```
+
+Both glasses can reuse the same link-local addresses on different USB
+interfaces, so a specific route/interface may also be needed.
+
 ```sh
 xreal devices
 xreal info

@@ -1,4 +1,4 @@
-//! XREAL One-series control channel (TCP 169.254.2.1:52999).
+//! XREAL One-series control channel (TCP `XREAL_HOST`, default 169.254.2.1:52999).
 //!
 //! Frame: u16 command, u32 body length (body + 4-byte transaction id), body.
 //! Requests have the transaction-id MSB set; responses clear it. The body is a
@@ -13,8 +13,14 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const HOST: &str = "169.254.2.1";
+pub const DEFAULT_HOST: &str = "169.254.2.1";
 pub const PORT: u16 = 52999;
+
+/// The glasses each expose the same control protocol on different link-local
+/// networks when two are connected. Allow selecting one by address.
+pub fn host() -> String {
+    std::env::var("XREAL_HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string())
+}
 pub const HEARTBEAT: u16 = 0x2710;
 pub const KEY_EVENT: u16 = 0x272E;
 
@@ -132,9 +138,10 @@ pub struct Client {
 impl Client {
     pub fn connect() -> Result<Self> {
         let mut last_error = None;
-        let addrs = (HOST, PORT)
+        let host = host();
+        let addrs = (host.as_str(), PORT)
             .to_socket_addrs()
-            .with_context(|| format!("resolving {HOST}:{PORT}"))?;
+            .with_context(|| format!("resolving {host}:{PORT}"))?;
         for addr in addrs {
             match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
                 Ok(stream) => {
@@ -154,7 +161,7 @@ impl Client {
             }
         }
         Err(anyhow!(
-            "cannot reach XREAL control channel {HOST}:{PORT}: {}",
+            "cannot reach XREAL control channel {host}:{PORT}: {}",
             last_error
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| "no address".into())
@@ -387,6 +394,22 @@ pub fn encode_numeric_body(value: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn host_override_reads_environment() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let old = std::env::var_os("XREAL_HOST");
+        std::env::set_var("XREAL_HOST", "169.254.1.1");
+        assert_eq!(host(), "169.254.1.1");
+        std::env::remove_var("XREAL_HOST");
+        assert_eq!(host(), DEFAULT_HOST);
+        if let Some(value) = old {
+            std::env::set_var("XREAL_HOST", value);
+        }
+    }
 
     #[test]
     fn parses_device_id_response() {
