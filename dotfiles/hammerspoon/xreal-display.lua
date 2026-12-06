@@ -38,12 +38,9 @@ local function xrealConnected()
     return xrealName() ~= nil
 end
 
--- Daily work profiles by default. Apply native-1s/native-onepro manually
--- after connecting for the 4 m / maximum-canvas immersive setup.
-local function hardwareProfile(name)
-    if name and name:find("1S", 1, true) then
-        return "work-1s"
-    end
+-- Daily work profile by default. Apply native-onepro manually after
+-- connecting for the 4 m / maximum-canvas immersive setup.
+local function hardwareProfile()
     return "work-onepro"
 end
 
@@ -58,7 +55,7 @@ local function schedule()
         if not name then return end
 
         applying = true
-        local profile = hardwareProfile(name)
+        local profile = hardwareProfile()
         -- The XREAL USB network interface can take a few seconds to get a
         -- route after a physical reconnect. Retry the hardware profile before
         -- the host preset; the host side still applies if the control channel

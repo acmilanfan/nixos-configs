@@ -57,25 +57,15 @@ mode=${args[0]}
 
 model=$("$XREAL" info 2>/dev/null | sed -n 's/^model:[[:space:]]*//p' | head -n1)
 [ -n "$model" ] || die "no XREAL connected"
-case "$model" in
-  "XREAL 1S") key=1s ;;
-  "XREAL One Pro") key=onepro ;;
-  *) die "unsupported XREAL model: $model" ;;
-esac
+[ "$model" = "XREAL One Pro" ] || die "unsupported XREAL model: $model (One Pro only)"
 
 case "$mode" in
-  work) profile="work-$key" ;;
-  focus) profile="comfort-$key" ;;
-  tired) profile="productivity-$key" ;;
-  big | media) profile="native-$key" ;;
-  reading)
-    [ "$key" = onepro ] || die "reading mode helper is One Pro only"
-    profile=reading-onepro
-    ;;
-  standard | vivid | movie)
-    [ "$key" = onepro ] || die "$mode mode helper is One Pro only"
-    profile=work-onepro
-    ;;
+  work) profile=work-onepro ;;
+  focus) profile=comfort-onepro ;;
+  tired) profile=productivity-onepro ;;
+  big | media) profile=native-onepro ;;
+  reading) profile=reading-onepro ;;
+  standard | vivid | movie) profile=work-onepro ;;
   *)
     usage
     exit 2

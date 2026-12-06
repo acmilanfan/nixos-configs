@@ -35,7 +35,6 @@ xreal_name() {
 
 model_key() {
   case "$1" in
-    "XREAL 1S") printf '%s\n' 1s ;;
     "XREAL One Pro") printf '%s\n' onepro ;;
     *) return 1 ;;
   esac
@@ -62,32 +61,30 @@ model=$(model_key "$name") || die "unsupported XREAL model: $name"
 
 case "$mode" in
   work)
-    hw="work-$model"
-    if [[ $model == 1s ]]; then host=1s-balanced-close; else host=op-workspace; fi
+    hw=work-onepro
+    host=op-workspace
     ;;
   focus)
-    hw="work-$model"
-    if [[ $model == 1s ]]; then host=1s-comfort; else host=op-balanced-close; fi
+    hw=work-onepro
+    host=op-balanced-close
     ;;
   tired)
-    hw="productivity-$model"
-    if [[ $model == 1s ]]; then host=1s-comfort; else host=op-comfort; fi
+    hw=productivity-onepro
+    host=op-comfort
     ;;
   big)
-    hw="native-$model"
-    if [[ $model == 1s ]]; then host=1s-native-hidpi; else host=op-native-hidpi; fi
+    hw=native-onepro
+    host=op-native-hidpi
     ;;
   media)
-    hw="native-$model"
-    if [[ $model == 1s ]]; then host=1s-native; else host=op-native; fi
+    hw=native-onepro
+    host=op-native
     ;;
   reading)
-    [[ $model == onepro ]] || die "reading mode helper is One Pro only"
     hw=reading-onepro
     host=op-reading
     ;;
   standard | vivid | movie)
-    [[ $model == onepro ]] || die "$mode mode helper is One Pro only"
     hw=work-onepro
     host=op-workspace
     ;;

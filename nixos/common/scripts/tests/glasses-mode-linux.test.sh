@@ -132,28 +132,21 @@ check_eq "reading exits 0" 0 "$rc"
 check_contains "reading applies reading-onepro" "xreal profile apply reading-onepro"
 check_out_contains "reading prints the OSD hint" "Display Mode: Reading"
 
-rc=$(run_mode_model "XREAL 1S" reading)
-check_eq "reading is rejected on 1S" 1 "$rc"
-if grep -Fq "One Pro only" "$ERR"; then
-  printf 'PASS reading rejection mentions One Pro only\n'
-else
-  printf 'FAIL reading rejection mentions One Pro only\n'
-  FAIL=1
-fi
-
-# image modes are One Pro only
+# image modes
 rc=$(run_mode standard)
 check_eq "standard exits 0" 0 "$rc"
 check_contains "standard applies work-onepro" "xreal profile apply work-onepro"
 check_out_contains "standard prints the OSD hint" "Display Mode: standard"
 
-rc=$(run_mode_model "XREAL 1S" movie)
-check_eq "movie is rejected on 1S" 1 "$rc"
-
-# 1S model mapping
-rc=$(run_mode_model "XREAL 1S" work)
-check_eq "1S work exits 0" 0 "$rc"
-check_contains "1S work applies work-1s" "xreal profile apply work-1s"
+# any non-One-Pro model is refused
+rc=$(run_mode_model "XREAL Other" work)
+check_eq "unsupported model fails" 1 "$rc"
+if grep -Fq "One Pro only" "$ERR"; then
+  printf 'PASS unsupported model mentions One Pro only\n'
+else
+  printf 'FAIL unsupported model mentions One Pro only\n'
+  FAIL=1
+fi
 
 # dry run never calls hyprctl, wherever the flag appears
 rc=$(run_mode --dry-run work)

@@ -8,25 +8,9 @@
 # Groups: work-* = 3 m / 130" daily work; native-* = 4 m / optical maximum;
 # comfort-* = 3.5 m / 130"; productivity-* = 4 m / 126".
 #
-# IPD is OSD-only: set it with OSD > Spatial Screen > IPD Adjustment. The value
-# below is metadata for the 1S at 66 mm and the One Pro M at its 66 mm maximum.
-
-[profiles.native-1s]
-model = "xreal-1s"
-ipd_mm = 66.0
-distance_m = 4.0
-fov_factor = 1.08
-spatial_mode = "anchor"
-stabilizer = false
-wear_detection = true
-brightness = 4
-dimmer = "theatre"
-color_temperature_k = 6500
-refresh_hz = 120
-
-[profiles.native-1s.host]
-macos = "glasses-profile apply 1s-native-hidpi"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1})\""
+# IPD is OSD-only: set it with OSD > Spatial Screen > IPD Adjustment. The
+# One Pro M range is 57-66 mm, centered on 63 mm; the 13 levels are -6..+6
+# around that center, 1 mm per step. 66 mm is the M maximum and +3.
 
 [profiles.native-onepro]
 model = "xreal-one-pro"
@@ -45,26 +29,8 @@ refresh_hz = 120
 macos = "glasses-profile apply op-native-hidpi"
 linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1})\""
 
-# Daily work profiles: 3 m and 130 in. The 1S uses the 1344-wide host mode so
-# its text stays readable inside the 52-degree view; the One Pro uses the
-# 1600-wide workspace because its 57-degree view fits the 130-inch canvas.
-[profiles.work-1s]
-model = "xreal-1s"
-ipd_mm = 66.0
-distance_m = 3.0
-size_inches = 130.0
-spatial_mode = "anchor"
-stabilizer = false
-wear_detection = true
-brightness = 4
-dimmer = "theatre"
-color_temperature_k = 6500
-refresh_hz = 120
-
-[profiles.work-1s.host]
-macos = "glasses-profile apply 1s-balanced-close"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1.4286})\""
-
+# Daily work profile: 3 m and 130 in. The One Pro uses the 1600-wide
+# workspace because its 57-degree view fits the 130-inch canvas.
 [profiles.work-onepro]
 model = "xreal-one-pro"
 ipd_mm = 66.0
@@ -101,23 +67,6 @@ refresh_hz = 90
 macos = "glasses-profile apply op-reading"
 linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@90', position='auto-center-up', scale=1})\""
 
-[profiles.comfort-1s]
-model = "xreal-1s"
-ipd_mm = 66.0
-distance_m = 3.5
-size_inches = 130.0
-spatial_mode = "anchor"
-stabilizer = false
-wear_detection = true
-brightness = 4
-dimmer = "theatre"
-color_temperature_k = 6500
-refresh_hz = 120
-
-[profiles.comfort-1s.host]
-macos = "glasses-profile apply 1s-comfort"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1.5})\""
-
 [profiles.comfort-onepro]
 model = "xreal-one-pro"
 ipd_mm = 66.0
@@ -134,23 +83,6 @@ refresh_hz = 120
 [profiles.comfort-onepro.host]
 macos = "glasses-profile apply op-comfort"
 linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.5})\""
-
-[profiles.productivity-1s]
-model = "xreal-1s"
-ipd_mm = 66.0
-distance_m = 4.0
-size_inches = 126.0
-spatial_mode = "anchor"
-stabilizer = false
-wear_detection = true
-brightness = 4
-dimmer = "theatre"
-color_temperature_k = 6500
-refresh_hz = 120
-
-[profiles.productivity-1s.host]
-macos = "glasses-profile apply 1s-native-hidpi"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL 1S', mode='1920x1200@120', position='auto-center-up', scale=1})\""
 
 [profiles.productivity-onepro]
 model = "xreal-one-pro"

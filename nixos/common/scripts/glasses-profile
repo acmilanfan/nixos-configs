@@ -40,7 +40,6 @@ WAIT_ITERS="${GLASSES_PROFILE_WAIT_ITERS:-40}"
 WAIT_SLEEP="${GLASSES_PROFILE_WAIT_SLEEP:-0.25}"
 
 PROFILES=(
-  1s-native-hidpi 1s-native 1s-comfort 1s-balanced-close 1s-workspace
   op-native-hidpi op-native op-comfort op-balanced-close op-workspace op-reading
 )
 
@@ -59,7 +58,6 @@ xreal_name() {
 
 model_key() {
   case "$1" in
-    "XREAL 1S") printf '%s\n' 1s ;;
     "XREAL One Pro") printf '%s\n' onepro ;;
     *) return 1 ;;
   esac
@@ -68,11 +66,6 @@ model_key() {
 # models|resolution|HiDPI|refresh
 profile_spec() {
   case "$1" in
-    1s-native-hidpi)   printf '%s\n' '1s|1920x1200|on|120' ;;
-    1s-native)         printf '%s\n' '1s|1920x1200|off|120' ;;
-    1s-comfort)        printf '%s\n' '1s|1280x800|on|120' ;;
-    1s-balanced-close) printf '%s\n' '1s|1344x840|on|120' ;;
-    1s-workspace)      printf '%s\n' '1s|1600x1000|on|120' ;;
     op-native-hidpi)   printf '%s\n' 'onepro|1920x1080|on|120' ;;
     op-native)         printf '%s\n' 'onepro|1920x1080|off|120' ;;
     op-comfort)        printf '%s\n' 'onepro|1280x720|on|120' ;;
@@ -373,10 +366,7 @@ auto_apply() {
   model=$(model_key "$name") || die "unsupported XREAL model: $name"
   last=$(cat "$STATE_DIR/last-$model" 2>/dev/null || true)
   if [[ -z $last ]]; then
-    case "$model" in
-      1s) last=1s-balanced-close ;;
-      onepro) last=op-workspace ;;
-    esac
+    last=op-workspace
   fi
   apply_profile "$last"
 }
@@ -386,10 +376,7 @@ compare_profile() {
   name=$(xreal_name)
   [[ -n $name ]] || die "no XREAL connected"
   model=$(model_key "$name") || die "unsupported XREAL model: $name"
-  case "$model" in
-    1s) apply_profile 1s-balanced-close ;;
-    onepro) apply_profile op-balanced-close ;;
-  esac
+  apply_profile op-balanced-close
 }
 
 status_display() {
@@ -462,11 +449,8 @@ revert_profile() {
   uuid=$DISPLAY_UUID
 
   if [[ ! -f $prev ]]; then
-    warn "no saved state for $model; applying ${model}-native"
-    case "$model" in
-      1s) apply_profile 1s-native ;;
-      onepro) apply_profile op-native ;;
-    esac
+    warn "no saved state for $model; applying op-native"
+    apply_profile op-native
     return
   fi
 

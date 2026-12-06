@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dry-run tests for ../glasses-mode: model-aware hardware/host mappings and the
+# Dry-run tests for ../glasses-mode: One Pro hardware/host mappings and the
 # One Pro-only OSD mode helpers.
 set -uo pipefail
 
@@ -18,8 +18,8 @@ cat >"$SHIM/system_profiler" <<'SH'
 #!/usr/bin/env bash
 model=$(cat "$STATE/model")
 case "$model" in
-  1s) printf 'Graphics/Displays:\n    XREAL 1S:\n      Resolution: test\n' ;;
   onepro) printf 'Graphics/Displays:\n    XREAL One Pro:\n      Resolution: test\n' ;;
+  other) printf 'Graphics/Displays:\n    XREAL Other:\n      Resolution: test\n' ;;
 esac
 SH
 chmod +x "$SHIM/system_profiler"
@@ -46,38 +46,10 @@ expect() {
   grep -qF -- "$1" "$WORK/out" || fail "missing: $1"
 }
 
-reset_1s() {
-  printf '1s\n' >"$STATE/model"
-  rm -f "$WORK/out"
-}
-
 reset_onepro() {
   printf 'onepro\n' >"$STATE/model"
   rm -f "$WORK/out"
 }
-
-reset_1s
-run_ok --dry-run work
-expect 'xreal profile apply work-1s'
-expect 'glasses-profile apply 1s-balanced-close'
-run_ok --dry-run focus
-expect 'xreal profile apply work-1s'
-expect 'glasses-profile apply 1s-comfort'
-run_ok --dry-run tired
-expect 'xreal profile apply productivity-1s'
-expect 'glasses-profile apply 1s-comfort'
-run_ok --dry-run big
-expect 'xreal profile apply native-1s'
-expect 'glasses-profile apply 1s-native-hidpi'
-run_ok --dry-run media
-expect 'xreal profile apply native-1s'
-expect 'glasses-profile apply 1s-native'
-run_fail --dry-run reading
-expect 'One Pro only'
-run_fail --dry-run standard
-expect 'One Pro only'
-run_ok --dry-run help
-expect 'glasses-mode work'
 
 reset_onepro
 run_ok --dry-run work
@@ -105,5 +77,11 @@ for mode in standard vivid movie; do
   expect 'glasses-profile apply op-workspace'
   expect "OSD: Display Mode -> $mode"
 done
+run_ok --dry-run help
+expect 'glasses-mode work'
+
+printf 'other\n' >"$STATE/model"
+run_fail --dry-run work
+expect 'unsupported XREAL model: XREAL Other'
 
 echo 'glasses-mode tests passed'

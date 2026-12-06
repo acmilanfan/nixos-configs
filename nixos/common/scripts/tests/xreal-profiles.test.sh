@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Regression checks for the XREAL Linux host commands.
+# Regression checks for the XREAL One Pro Linux host commands.
 #
 # Hyprland 0.57 uses the Lua config parser, which rejects `hyprctl keyword`.
-# The monitor descriptions include the EDID vendor prefix, and the glasses
+# The monitor description includes the EDID vendor prefix, and the glasses
 # belong above the laptop screen.
 set -uo pipefail
 
@@ -41,41 +41,33 @@ check_not_contains() {
 }
 
 linux_count=$(grep -c '^linux = ' "$FILE")
-check_eq "all nine profiles have Linux host commands" 9 "$linux_count"
+check_eq "all five profiles have Linux host commands" 5 "$linux_count"
 
 check_not_contains "no hyprctl keyword" "hyprctl keyword"
+check_not_contains "no 1S host commands" "desc:Nreal XREAL 1S"
 check_contains "uses hyprctl eval" "hyprctl eval"
 check_contains "positions the glasses above" "position='auto-center-up'"
-check_contains "1S uses the full description" "desc:Nreal XREAL 1S"
 check_contains "One Pro uses the full description" "desc:Nreal XREAL One Pro"
 
 bad_lines=0
 while IFS= read -r line; do
   case "$line" in
-    *"hyprctl eval"*"position='auto-center-up'"*) ;;
+    *"hyprctl eval"*"desc:Nreal XREAL One Pro"*"position='auto-center-up'"*) ;;
     *)
-      printf 'FAIL Linux host line lacks eval/position: %s\n' "$line"
+      printf 'FAIL Linux host line lacks eval/position/One Pro: %s\n' "$line"
       bad_lines=$((bad_lines + 1))
       ;;
   esac
 done < <(grep '^linux = ' "$FILE")
-check_eq "every Linux host line has eval and position" 0 "$bad_lines"
+check_eq "every Linux host line has eval, position and One Pro" 0 "$bad_lines"
 
 check_eq "one 90 Hz host command" 1 "$(grep '^linux = ' "$FILE" | grep -c '@90' || true)"
-check_eq "eight 120 Hz host commands" 8 "$(grep '^linux = ' "$FILE" | grep -c '@120' || true)"
-check_eq "five scale-1 host commands" 5 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1})' || true)"
-check_eq "one 1.4286 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.4286})' || true)"
+check_eq "four 120 Hz host commands" 4 "$(grep '^linux = ' "$FILE" | grep -c '@120' || true)"
+check_eq "three scale-1 host commands" 3 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1})' || true)"
 check_eq "one 1.2 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.2})' || true)"
-check_eq "two 1.5 host commands" 2 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.5})' || true)"
+check_eq "one 1.5 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.5})' || true)"
 
-ones=$(grep '^linux = ' "$FILE" | grep -c 'desc:Nreal XREAL 1S' || true)
-onepros=$(grep '^linux = ' "$FILE" | grep -c 'desc:Nreal XREAL One Pro' || true)
-check_eq "four 1S host commands" 4 "$ones"
-check_eq "five One Pro host commands" 5 "$onepros"
-
-bad_1s=$(grep '^linux = ' "$FILE" | grep 'desc:Nreal XREAL 1S' | grep -vc "1920x1200" || true)
 bad_onepro=$(grep '^linux = ' "$FILE" | grep 'desc:Nreal XREAL One Pro' | grep -vc "1920x1080" || true)
-check_eq "all 1S commands use 1920x1200" 0 "$bad_1s"
 check_eq "all One Pro commands use 1920x1080" 0 "$bad_onepro"
 
 hardcoded=$(grep '^linux = ' "$FILE" | grep -vc "hyprctl eval" || true)

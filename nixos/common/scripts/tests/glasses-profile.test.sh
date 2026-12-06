@@ -21,7 +21,7 @@ JQ=$(command -v jq) || {
   echo 'jq is required' >&2
   exit 1
 }
-PATH="$SHIM:$(dirname "$JQ"):/usr/bin:/bin"
+PATH="$SHIM:$(dirname "$JQ"):$PATH:/usr/bin:/bin"
 export PATH
 export CRISPCTL="$SHIM/crispctl"
 export SYSTEM_PROFILER="$SHIM/system_profiler"
@@ -161,14 +161,6 @@ assert_jq() {
   jq -e "$filter" "$file" >/dev/null || fail "jq assertion failed: $filter ($file)"
 }
 
-reset_1s() {
-  rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
-  mkdir -p "$STATE" "$PROFILE_STATE"
-  cat >"$STATE/display.json" <<'JSON'
-{"ok":true,"displays":[{"id":2,"name":"XREAL 1S","uuid":"1885BEE2-AC71-4A8E-9C05-AFB2DFB7FFD4","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":800,"pixelWidth":2560,"pixelHeight":1600,"isHiDPI":true,"refreshRate":120}}]}
-JSON
-}
-
 reset_onepro() {
   rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
   mkdir -p "$STATE" "$PROFILE_STATE"
@@ -177,89 +169,92 @@ reset_onepro() {
 JSON
 }
 
+reset_other() {
+  rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
+  mkdir -p "$STATE" "$PROFILE_STATE"
+  cat >"$STATE/display.json" <<'JSON'
+{"ok":true,"displays":[{"id":4,"name":"XREAL Other","uuid":"00000000-0000-0000-0000-000000000000","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":720,"pixelWidth":2560,"pixelHeight":1440,"isHiDPI":true,"refreshRate":120}}]}
+JSON
+}
+
 # 1. Native HiDPI apply generates the preset, applies it and verifies.
-reset_1s
-run_ok apply 1s-native-hidpi
-assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1200 and .isHiDPI == true and .pixelWidth == 3840 and .pixelHeight == 2400 and .refreshRate == 120' "$STATE/display.json"
-assert_jq '.[] | select(.name == "1s-native-hidpi") | .displays[0] | .width == 1920 and .height == 1200 and .isHiDPI == true and .refreshRate == 120 and .color.profile.path == "/System/Library/ColorSync/Profiles/sRGB Profile.icc"' "$PRESETS"
-grep -q '^arrange above$' "$LOG" || fail 'display-arrange above was not called'
-[[ $(cat "$PROFILE_STATE/last-1s") == 1s-native-hidpi ]] || fail 'last-1s not written'
-assert_jq '.logicalWidth == 1280 and .logicalHeight == 800' "$PROFILE_STATE/previous-1s.json"
-
-# 2. LoDPI apply.
-reset_1s
-run_ok apply 1s-native
-assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1200 and .isHiDPI == false and .pixelWidth == 1920 and .pixelHeight == 1200' "$STATE/display.json"
-
-# 3. One Pro apply.
 reset_onepro
 run_ok apply op-native-hidpi
-assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1080 and .isHiDPI == true and .pixelWidth == 3840 and .pixelHeight == 2160' "$STATE/display.json"
+assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1080 and .isHiDPI == true and .pixelWidth == 3840 and .pixelHeight == 2160 and .refreshRate == 120' "$STATE/display.json"
+assert_jq '.[] | select(.name == "op-native-hidpi") | .displays[0] | .width == 1920 and .height == 1080 and .isHiDPI == true and .refreshRate == 120 and .color.profile.path == "/System/Library/ColorSync/Profiles/sRGB Profile.icc"' "$PRESETS"
+grep -q '^arrange above$' "$LOG" || fail 'display-arrange above was not called'
+[[ $(cat "$PROFILE_STATE/last-onepro") == op-native-hidpi ]] || fail 'last-onepro not written'
+assert_jq '.logicalWidth == 1280 and .logicalHeight == 720' "$PROFILE_STATE/previous-onepro.json"
 
-# 3b. One Pro Reading host timing (the OSD image mode is manual).
+# 2. LoDPI apply.
+reset_onepro
+run_ok apply op-native
+assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1080 and .isHiDPI == false and .pixelWidth == 1920 and .pixelHeight == 1080' "$STATE/display.json"
+
+# 3. Reading host timing (the OSD image mode is manual).
 reset_onepro
 run_ok apply op-reading
 assert_jq '.displays[0].resolution | .logicalWidth == 1920 and .logicalHeight == 1080 and .isHiDPI == false and .refreshRate == 90' "$STATE/display.json"
 
-# 4. Wrong model is refused.
-reset_1s
+# 4. Unsupported model is refused.
+reset_other
 run_fail apply op-native-hidpi
-grep -q 'for onepro' "$OUT" || fail 'wrong-model error missing'
+grep -q 'unsupported XREAL model: XREAL Other' "$OUT" || fail 'unsupported-model error missing'
 
 # 5. auto restores the saved host profile.
-reset_1s
-printf '1s-native\n' >"$PROFILE_STATE/last-1s"
+reset_onepro
+printf 'op-native\n' >"$PROFILE_STATE/last-onepro"
 run_ok auto
 assert_jq '.displays[0].resolution | .isHiDPI == false and .logicalWidth == 1920' "$STATE/display.json"
 
-# 5b. A fresh machine defaults auto to the 3 m work host profiles.
-reset_1s
-run_ok auto
-assert_jq '.displays[0].resolution | .logicalWidth == 1344 and .logicalHeight == 840 and .isHiDPI == true' "$STATE/display.json"
+# 5b. A fresh machine defaults auto to the 3 m work profile.
 reset_onepro
 run_ok auto
 assert_jq '.displays[0].resolution | .logicalWidth == 1600 and .logicalHeight == 900 and .isHiDPI == true' "$STATE/display.json"
 
 # 6. revert returns to the mode before the first apply.
-reset_1s
-run_ok apply 1s-native-hidpi
+reset_onepro
+run_ok apply op-native-hidpi
 run_ok revert
-assert_jq '.displays[0].resolution | .logicalWidth == 1280 and .logicalHeight == 800 and .isHiDPI == true' "$STATE/display.json"
-[[ ! -e $PROFILE_STATE/previous-1s.json ]] || fail 'previous-1s.json was not removed'
+assert_jq '.displays[0].resolution | .logicalWidth == 1280 and .logicalHeight == 720 and .isHiDPI == true' "$STATE/display.json"
+[[ ! -e $PROFILE_STATE/previous-onepro.json ]] || fail 'previous-onepro.json was not removed'
 
 # 7. Verification failure when Crisp does not change the mode.
-reset_1s
+reset_onepro
 export IGNORE_APPLY=1
-run_fail apply 1s-native-hidpi
+run_fail apply op-native-hidpi
 unset IGNORE_APPLY
 grep -q 'did not reach' "$OUT" || fail 'verification failure message missing'
 
 # 8. 90 Hz (Reading mode) fails instead of claiming success.
-reset_1s
+reset_onepro
 export APPLY_HZ=90
-run_fail apply 1s-native-hidpi
+run_fail apply op-native-hidpi
 unset APPLY_HZ
 grep -q 'did not reach' "$OUT" || fail '90 Hz failure message missing'
 
 # 9. User presets survive the managed merge.
-reset_1s
+reset_onepro
 cat >"$PRESETS" <<'JSON'
 [{"id":"99999999-8888-7777-6666-555555555555","name":"MyPreset","icon":"display","displays":[]}]
 JSON
-run_ok apply 1s-native-hidpi
+run_ok apply op-native-hidpi
 assert_jq '.[] | select(.name == "MyPreset")' "$PRESETS"
-assert_jq '.[] | select(.name == "1s-native-hidpi")' "$PRESETS"
+assert_jq '.[] | select(.name == "op-native-hidpi")' "$PRESETS"
 
 # 10. Crisp down: apply starts it and succeeds.
-reset_1s
+reset_onepro
 touch "$STATE/down"
-run_ok apply 1s-native-hidpi
+run_ok apply op-native-hidpi
 grep -q '^open -a Crisp' "$LOG" || fail 'Crisp was not started'
 
-# 11. list reports the connected model and wrong-model rows.
-reset_1s
+# 11. list reports the connected model and rejects an unsupported one.
+reset_onepro
 run_ok list
-grep -q '1s-native-hidpi' "$OUT" || fail '1S profile missing from list'
+grep -q 'op-native-hidpi' "$OUT" || fail 'One Pro profile missing from list'
+grep -q 'connected: XREAL One Pro (onepro)' "$OUT" || fail 'connected One Pro missing from list'
+reset_other
+run_ok list
 grep -q 'wrong model' "$OUT" || fail 'wrong-model row missing from list'
 
 echo 'glasses-profile tests passed'
