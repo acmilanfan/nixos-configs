@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HostProfile {
@@ -39,6 +39,8 @@ pub struct ProfilesFile {
     pub profiles: BTreeMap<String, Profile>,
 }
 
+/// The base profiles. Home Manager links this file into the read-only Nix
+/// store, so the CLI never writes it.
 pub fn profiles_path() -> PathBuf {
     if let Some(path) = std::env::var_os("XREAL_CONFIG") {
         return PathBuf::from(path);
@@ -50,22 +52,73 @@ pub fn profiles_path() -> PathBuf {
     base.join("xreal").join("profiles.toml")
 }
 
-pub fn load() -> Result<ProfilesFile> {
-    let path = profiles_path();
+/// Writable overrides next to the base file: `profile save` and `set-ipd`
+/// write here, and its fields win over the base profile of the same name.
+pub fn local_profiles_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("XREAL_LOCAL_CONFIG") {
+        return PathBuf::from(path);
+    }
+    profiles_path().with_file_name("profiles.local.toml")
+}
+
+fn read_file(path: &Path) -> Result<ProfilesFile> {
     if !path.is_file() {
         return Ok(ProfilesFile::default());
     }
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-pub fn save(file: &ProfilesFile) -> Result<PathBuf> {
-    let path = profiles_path();
+impl Profile {
+    /// Fields set in `over` replace this profile's; unset ones are kept.
+    fn overlay(&mut self, over: &Profile) {
+        macro_rules! take {
+            ($($field:ident),*) => {
+                $(if over.$field.is_some() { self.$field = over.$field.clone(); })*
+            };
+        }
+        take!(
+            model, ipd_mm, distance_m, size_inches, fov_factor, spatial_mode, stabilizer,
+            wear_detection, brightness, dimmer, color_temperature_k, refresh_hz, host
+        );
+    }
+}
+
+fn merge(mut base: ProfilesFile, local: ProfilesFile) -> ProfilesFile {
+    for (name, over) in local.profiles {
+        base.profiles.entry(name).or_default().overlay(&over);
+    }
+    base
+}
+
+fn load_from(base: &Path, local: &Path) -> Result<ProfilesFile> {
+    Ok(merge(read_file(base)?, read_file(local)?))
+}
+
+/// Base profiles with the local overrides applied.
+pub fn load() -> Result<ProfilesFile> {
+    load_from(&profiles_path(), &local_profiles_path())
+}
+
+/// Only the local overrides, for editing and writing back.
+pub fn load_local() -> Result<ProfilesFile> {
+    read_file(&local_profiles_path())
+}
+
+fn save_to(path: &Path, file: &ProfilesFile) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     let text = toml::to_string_pretty(file).context("serializing profiles")?;
-    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+    fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Write the local overrides (never the base file).
+pub fn save_local(file: &ProfilesFile) -> Result<PathBuf> {
+    let path = local_profiles_path();
+    save_to(&path, file)?;
     Ok(path)
 }
 
@@ -340,4 +393,80 @@ pub fn apply(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xreal-profile-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const BASE: &str = r#"
+[profiles.work]
+model = "onepro"
+distance_m = 3.0
+ipd_mm = 64.0
+
+[profiles.work.host]
+linux = "base-linux"
+"#;
+
+    #[test]
+    fn local_fields_override_base_and_keep_the_rest() {
+        let dir = scratch("overlay");
+        let base = dir.join("profiles.toml");
+        let local = dir.join("profiles.local.toml");
+        fs::write(&base, BASE).unwrap();
+        fs::write(&local, "[profiles.work]\nipd_mm = 66.0\n\n[profiles.mine]\ndistance_m = 2.0\n").unwrap();
+
+        let merged = load_from(&base, &local).unwrap();
+        let work = &merged.profiles["work"];
+        assert_eq!(work.ipd_mm, Some(66.0));
+        assert_eq!(work.distance_m, Some(3.0));
+        assert_eq!(work.model.as_deref(), Some("onepro"));
+        assert_eq!(work.host.as_ref().and_then(|h| h.linux.as_deref()), Some("base-linux"));
+        assert_eq!(merged.profiles["mine"].distance_m, Some(2.0));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_files_load_as_empty() {
+        let dir = scratch("missing");
+        let merged = load_from(&dir.join("a.toml"), &dir.join("b.toml")).unwrap();
+        assert!(merged.profiles.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_writes_only_the_local_file() {
+        let dir = scratch("save");
+        let base = dir.join("profiles.toml");
+        let local = dir.join("sub").join("profiles.local.toml");
+        fs::write(&base, BASE).unwrap();
+
+        let mut overrides = ProfilesFile::default();
+        overrides.profiles.insert(
+            "work".into(),
+            Profile { ipd_mm: Some(67.5), ..Profile::default() },
+        );
+        save_to(&local, &overrides).unwrap();
+
+        assert_eq!(fs::read_to_string(&base).unwrap(), BASE);
+        let written = read_file(&local).unwrap();
+        assert_eq!(written.profiles.len(), 1);
+        assert_eq!(written.profiles["work"].distance_m, None);
+        assert_eq!(load_from(&base, &local).unwrap().profiles["work"].ipd_mm, Some(67.5));
+        let leftovers: Vec<_> = fs::read_dir(local.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

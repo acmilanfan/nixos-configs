@@ -103,7 +103,7 @@ Reads verified on One Pro 2.1.0:
 
 | Command | Magic | Meaning |
 |---|---:|---|
-| device id | `0x2729` | factory serial (e.g. `J612X60651`) |
+| device id | `0x2729` | factory serial (10 ASCII characters) |
 | firmware | `0x271D` | `2.1.0.…` |
 | DSP | `0x272D` | `15.A.01.103_…` |
 | config | `0x271F` | ~190 KB factory calibration JSON; no user settings/IPD |
@@ -162,7 +162,7 @@ Documented by other projects (not yet re-verified by this CLI on 2.1.0):
 | refresh rate | host display | host display | host-side |
 | follow sensitivity | not found | not found | unsupported |
 
-The 1S (PID `0x043E`, device id `H616Z01670`) was verified on the same firmware as the One Pro:
+The 1S (PID `0x043E`) was verified on the same firmware as the One Pro:
 readback for identity, wear, spatial mode, stabilizer, distance, FOV/size, aspect, size range and
 simulated diagonal; read/write verification for distance, FOV/size, spatial mode and stabilizer.
 
@@ -223,7 +223,7 @@ Host display configuration stays outside the CLI. Profiles can carry a `host.mac
 - One Pro firmware 2.1.0: readback of all listed fields, and reversible writes for distance,
   FOV/size, spatial mode and stabilizer, verified on hardware.
 - 1S firmware 2.1.0: same readback and reversible writes verified on hardware; PID `0x043E`,
-  device id `H616Z01670`, screen range 113.1–183.8 in at 4 m.
+  screen range 113.1–183.8 in at 4 m.
 - IPD/color/volume: not implemented; no speculative writes.
 - No firmware flashing, calibration writes or persistent low-level changes.
 

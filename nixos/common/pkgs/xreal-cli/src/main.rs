@@ -517,15 +517,14 @@ fn profile_command(command: ProfileCommands) -> Result<()> {
                 usb.as_ref().map(|d| d.product.clone()),
                 usb.as_ref().map(|d| d.product_id),
             )?;
-            let mut profiles = profile::load()?;
-            if profiles.profiles.contains_key(&name) && !force {
+            if profile::load()?.profiles.contains_key(&name) && !force {
                 bail!("profile {name:?} exists; pass --force to overwrite");
             }
-            let captured = profile::capture(&status);
-            profiles.profiles.insert(name.clone(), captured);
-            let path = profile::save(&profiles)?;
+            let mut local = profile::load_local()?;
+            local.profiles.insert(name.clone(), profile::capture(&status));
+            let path = profile::save_local(&local)?;
             println!("saved profile {name:?} to {}", path.display());
-            println!("note: IPD, brightness, dimmer, color temperature and refresh are not captured (write-only, OSD-only or host-side); edit the TOML to add metadata.");
+            println!("note: IPD, brightness, dimmer, color temperature and refresh are not captured (write-only, OSD-only or host-side); edit the local TOML to add metadata.");
         }
         ProfileCommands::Apply { name, dry_run } => {
             let profiles = profile::load()?;
@@ -576,13 +575,12 @@ fn profile_command(command: ProfileCommands) -> Result<()> {
             if !(50.0..=80.0).contains(&mm) {
                 bail!("IPD must be between 50 and 80 mm");
             }
-            let mut profiles = profile::load()?;
-            let stored = profiles
-                .profiles
-                .get_mut(&name)
-                .with_context(|| format!("profile {name:?} not found"))?;
-            stored.ipd_mm = Some(mm);
-            let path = profile::save(&profiles)?;
+            if !profile::load()?.profiles.contains_key(&name) {
+                bail!("profile {name:?} not found");
+            }
+            let mut local = profile::load_local()?;
+            local.profiles.entry(name.clone()).or_default().ipd_mm = Some(mm);
+            let path = profile::save_local(&local)?;
             println!(
                 "stored IPD {mm:.1} mm in profile {name:?} at {}",
                 path.display()
@@ -592,7 +590,11 @@ fn profile_command(command: ProfileCommands) -> Result<()> {
         ProfileCommands::List => {
             let profiles = profile::load()?;
             if profiles.profiles.is_empty() {
-                println!("no profiles at {}", profile::profiles_path().display());
+                println!(
+                    "no profiles at {} or {}",
+                    profile::profiles_path().display(),
+                    profile::local_profiles_path().display()
+                );
             } else {
                 for (name, stored) in &profiles.profiles {
                     println!(

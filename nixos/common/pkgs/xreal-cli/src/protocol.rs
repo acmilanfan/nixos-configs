@@ -414,10 +414,10 @@ mod tests {
     #[test]
     fn parses_device_id_response() {
         let payload = [
-            0x22, 0x0C, 0x12, 0x0A, b'J', b'6', b'1', b'2', b'X', b'6', b'0', b'6', b'5', b'1',
+            0x22, 0x0C, 0x12, 0x0A, b'A', b'0', b'0', b'0', b'X', b'0', b'0', b'0', b'0', b'1',
         ];
         let property = parse_property(&payload).unwrap();
-        assert_eq!(property.text(), Some("J612X60651"));
+        assert_eq!(property.text(), Some("A000X00001"));
     }
 
     #[test]

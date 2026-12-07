@@ -15,7 +15,7 @@ On **XREAL One Pro and 1S, firmware 2.1.0** (`2.1.0.20261111160643`, DSP `15.A.0
   size range, aspect ratio, UltraWide, Side View, translation, display-config, simulated diagonal;
 - reversible writes with readback: distance, FOV/size, spatial mode, stabilizer.
 
-The 1S reports PID `3318:043E` and device id `H616Z01670`; its simulated screen range at 4 m is
+The 1S reports PID `3318:043E`; its simulated screen range at 4 m is
 113.1–183.8 in (One Pro: 125.6–204.2 in). Brightness and lens dimmer are write-only. IPD is
 OSD-only. Color temperature and volume are not implemented because no verified host command is
 documented. Refresh rate is a host display setting.
@@ -92,7 +92,10 @@ xreal set volume 50
 
 ## Profiles
 
-Profiles live in `~/.config/xreal/profiles.toml` (override with `XREAL_CONFIG`). `profile save`
+Profiles live in `~/.config/xreal/profiles.toml` (override with `XREAL_CONFIG`). In nixos-configs
+that file is a read-only Nix store link, so `profile save` and `profile set-ipd` write
+`profiles.local.toml` next to it (override with `XREAL_LOCAL_CONFIG`). Fields set there replace the
+same fields of the base profile; the rest still come from the base file. `profile save`
 captures readable settings; add OSD-only metadata manually or with `profile set-ipd`.
 
 ```sh
