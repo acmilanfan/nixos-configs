@@ -38,6 +38,11 @@ while IFS= read -r line; do
   esac
 done <<<"$list"
 
+# Exit 3 (nothing to do) with the lid closed, so callers can tell it from an error.
+if [[ -z $b_id && -n $e_id ]]; then
+  echo "display-arrange: no MacBook screen (lid closed?); nothing to arrange" >&2
+  exit 3
+fi
 if [[ -z $b_id || -z $e_id ]]; then
   echo "display-arrange: need the MacBook screen and one external screen connected" >&2
   exit 1

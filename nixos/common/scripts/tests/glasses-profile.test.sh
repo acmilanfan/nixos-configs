@@ -56,7 +56,9 @@ SH
 cat > "$SHIM/display-arrange" <<'SH'
 #!/usr/bin/env bash
 printf 'arrange %s\n' "$*" >> "$LOG"
-exit 0
+rc=${ARRANGE_RC:-0}
+[[ $rc == 0 ]] || echo "display-arrange: stub exit $rc" >&2
+exit "$rc"
 SH
 
 cat > "$SHIM/crispctl" <<'SH'
@@ -280,5 +282,14 @@ grep -q 'connected: XREAL One Pro (onepro)' "$OUT" || fail 'connected One Pro mi
 reset_other
 run_ok list
 grep -q 'wrong model' "$OUT" || fail 'wrong-model row missing from list'
+
+# 12. With the lid closed there is no built-in screen to arrange against
+# (display-arrange exits 3): apply stays quiet. Other arrange errors warn.
+reset_onepro
+ARRANGE_RC=3 run_ok apply op-native-hidpi
+grep -q 'could not arrange' "$OUT" && fail 'apply warned with no built-in screen'
+reset_onepro
+ARRANGE_RC=1 run_ok apply op-native-hidpi
+grep -q 'could not arrange' "$OUT" || fail 'apply hid a real arrange failure'
 
 echo 'glasses-profile tests passed'

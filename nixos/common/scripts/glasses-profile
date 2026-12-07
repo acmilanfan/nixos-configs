@@ -47,7 +47,7 @@ warn() { printf 'glasses-profile: %s\n' "$*" >&2; }
 die() { warn "$*"; exit 1; }
 
 usage() {
-  sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 xreal_name() {
@@ -351,7 +351,11 @@ apply_profile() {
   ensure_preset "$requested" "$DISPLAY_UUID" "$res" "$hidpi" "$hz"
   "$CRISPCTL" preset apply "$requested" --json >/dev/null 2>&1 ||
     die "Crisp could not apply preset $requested"
-  "$ARRANGE" above >/dev/null 2>&1 ||
+  # display-arrange exits 3 when there is no built-in screen (lid closed):
+  # nothing to arrange against, so stay quiet.
+  local arrange_rc=0
+  "$ARRANGE" above >/dev/null 2>&1 || arrange_rc=$?
+  ((arrange_rc == 0 || arrange_rc == 3)) ||
     warn "could not arrange the display above the built-in screen"
 
   wait_mode "$name" "$res" "$hidpi" "$hz" ||
