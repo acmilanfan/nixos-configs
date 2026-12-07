@@ -77,7 +77,7 @@ profile_spec() {
 }
 
 crisp_ok() {
-  "$CRISPCTL" display list >/dev/null 2>&1
+  "$CRISPCTL" display list --json >/dev/null 2>&1
 }
 
 wait_crisp() {
@@ -107,7 +107,7 @@ restart_crisp() {
 }
 
 display_json() {
-  "$CRISPCTL" display list 2>/dev/null
+  "$CRISPCTL" display list --json 2>/dev/null
 }
 
 display_entry() {
@@ -349,7 +349,7 @@ apply_profile() {
   save_previous "$model"
 
   ensure_preset "$requested" "$DISPLAY_UUID" "$res" "$hidpi" "$hz"
-  "$CRISPCTL" preset apply "$requested" >/dev/null 2>&1 ||
+  "$CRISPCTL" preset apply "$requested" --json >/dev/null 2>&1 ||
     die "Crisp could not apply preset $requested"
   "$ARRANGE" above >/dev/null 2>&1 ||
     warn "could not arrange the display above the built-in screen"
@@ -471,7 +471,7 @@ revert_profile() {
   [[ $hidpi_bool == true ]] && hidpi=on || hidpi=off
 
   ensure_preset "previous-$model" "$uuid" "${w}x${h}" "$hidpi" "$hz"
-  "$CRISPCTL" preset apply "previous-$model" >/dev/null 2>&1 ||
+  "$CRISPCTL" preset apply "previous-$model" --json >/dev/null 2>&1 ||
     die "Crisp could not apply previous-$model"
   "$ARRANGE" above >/dev/null 2>&1 || true
   wait_mode "$name" "${w}x${h}" "$hidpi" "$hz" ||

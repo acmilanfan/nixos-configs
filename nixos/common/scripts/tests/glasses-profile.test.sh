@@ -63,6 +63,14 @@ cat > "$SHIM/crispctl" <<'SH'
 #!/usr/bin/env bash
 printf 'crispctl %s\n' "$*" >> "$LOG"
 
+# Like crispctl 1.8+, print JSON only with --json; otherwise a text table.
+json=0
+args=()
+for a in "$@"; do
+  if [[ $a == --json ]]; then json=1; else args+=("$a"); fi
+done
+set -- "${args[@]}"
+
 if [[ -f $STATE/down && ! -f $STATE/up ]]; then
   echo '{"ok":false,"error":"Crisp unreachable"}'
   exit 1
@@ -70,7 +78,12 @@ fi
 
 case "${1:-} ${2:-}" in
   'display list')
-    cat "$STATE/display.json"
+    if [[ $json == 1 ]]; then
+      cat "$STATE/display.json"
+    else
+      echo 'ID  NAME           BRIGHTNESS  RESOLUTION            BACKEND  UUID'
+      jq -r '.displays[] | "\(.id)  \(.name)  50%  text  unknown  \(.uuid)"' "$STATE/display.json"
+    fi
     ;;
   'preset apply')
     name=${3:-}
