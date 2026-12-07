@@ -151,6 +151,10 @@ ensure_preset() {
   local w=${res%x*} h=${res#*x} bool=true old new old_c new_c id entry_id
 
   [[ $hidpi == on ]] || bool=false
+  # The script runs without -e: a failed jq below would leave $new empty and
+  # truncate the user's presets. Refuse bad input up front instead.
+  [[ $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ && $hz =~ ^[0-9]+(\.[0-9]+)?$ ]] ||
+    die "invalid preset $name: ${res}@${hz}; $PRESETS_FILE left unchanged"
 
   mkdir -p "$(dirname "$PRESETS_FILE")"
   [[ -f $PRESETS_FILE ]] || printf '[]\n' >"$PRESETS_FILE"
@@ -187,14 +191,20 @@ ensure_preset() {
 
   old_c=$(jq -S . <<<"$old")
   new_c=$(jq -S . <<<"$new")
+  if [[ -z $new ]] || ! jq -e 'type == "array" and length > 0' <<<"$new" >/dev/null 2>&1; then
+    die "could not build preset $name; $PRESETS_FILE left unchanged"
+  fi
   if [[ $old_c != "$new_c" ]]; then
-    printf '%s\n' "$new" >"$PRESETS_FILE"
+    printf '%s\n' "$new" >"$PRESETS_FILE.tmp.$$" &&
+      mv -f "$PRESETS_FILE.tmp.$$" "$PRESETS_FILE" ||
+      die "could not write $PRESETS_FILE"
     restart_crisp
   fi
 }
 
 save_previous() {
-  local model=$1 file="$STATE_DIR/previous-$model.json"
+  local model=$1
+  local file="$STATE_DIR/previous-$model.json"
   [[ -e $file ]] && return 0
   mkdir -p "$STATE_DIR"
   current_resolution >"$file"

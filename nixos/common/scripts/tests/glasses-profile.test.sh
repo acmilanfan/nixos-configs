@@ -219,6 +219,17 @@ run_ok revert
 assert_jq '.displays[0].resolution | .logicalWidth == 1280 and .logicalHeight == 720 and .isHiDPI == true' "$STATE/display.json"
 [[ ! -e $PROFILE_STATE/previous-onepro.json ]] || fail 'previous-onepro.json was not removed'
 
+# 6b. A truncated saved mode fails revert without touching the user's presets.
+reset_onepro
+cat >"$PRESETS" <<'JSON'
+[{"id":"99999999-8888-7777-6666-555555555555","name":"MyPreset","icon":"display","displays":[]}]
+JSON
+: >"$PROFILE_STATE/previous-onepro.json"
+run_fail revert
+assert_jq 'length == 1 and .[0].name == "MyPreset"' "$PRESETS"
+grep -q 'left unchanged' "$OUT" || fail 'bad-preset error missing'
+rm -f "$PROFILE_STATE/previous-onepro.json"
+
 # 7. Verification failure when Crisp does not change the mode.
 reset_onepro
 export IGNORE_APPLY=1
