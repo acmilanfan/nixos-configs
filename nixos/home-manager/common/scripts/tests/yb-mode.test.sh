@@ -707,6 +707,138 @@ cat > "$STATE/workspaces.json" <<'JSON'
 JSON
 cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
 
+# --- XREAL: laptop -> dual pulls 1-10 back from the glasses ----------------
+# 1-10 still live on DP-4 and eDP-2 shows the pad placeholder. Dual mode must
+# move them to eDP-2 instead of looping on focus({ workspace = 1 }).
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+add_xreal
+set_bottom_active -1337 yb-pad
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"DP-4","windows":1},
+  {"id":2,"name":"2","monitor":"DP-4","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-2","windows":0}
+]
+JSON
+set_xreal_rules
+set_signal 0
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "laptop->dual gives 1-10 rules back to eDP-2" 'for i=1,10 do hl.workspace_rule({ workspace = tostring(i), monitor = "eDP-2" })'
+check_contains "laptop->dual moves workspace 1 off the glasses" 'workspace.move({ workspace = 1, monitor = "eDP-2" })'
+check_contains "laptop->dual moves workspace 2 off the glasses" 'workspace.move({ workspace = 2, monitor = "eDP-2" })'
+# Applied state: the next poll must be quiet (no focus ping-pong).
+cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
+jq 'map(if .id == 1 or .id == 2 then .monitor = "eDP-2" else . end)' \
+  "$STATE/workspaces.json" > "$STATE/workspaces.tmp.json" &&
+  mv "$STATE/workspaces.tmp.json" "$STATE/workspaces.json"
+set_bottom_active 1 1
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_not_contains "dual steady state with glasses does not move workspaces" 'workspace.move'
+check_not_contains "dual steady state with glasses does not refocus workspace 1" 'focus({ workspace = 1 })'
+
+# --- XREAL: realistic unplug forgets the connector -------------------------
+# Hyprland has already moved the glasses' workspaces to eDP-1 when the output
+# disappears, so nothing is rescued; the remembered name must still go, or a
+# later non-XREAL monitor on the same connector loses its workspaces.
+cat > "$STATE/monitors.json" <<'JSON'
+[
+  {"id":0,"name":"eDP-1","description":"BOE NB140B9M-A62","x":0,"y":0,
+   "width":2880,"height":1800,"scale":1.6,"focused":true,
+   "activeWorkspace":{"id":12,"name":"12"},
+   "specialWorkspace":{"address":"","type":"","name":""}}
+]
+JSON
+add_xreal
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"DP-4","windows":1},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1}
+]
+JSON
+set_xreal_rules
+set_signal 1
+"$YB_MODE" auto >/dev/null
+"$YB_MODE" layout >/dev/null
+check_eq "glasses connector is remembered" "DP-4" "$(cat "$RUN/xreal-monitor" 2>/dev/null)"
+remove_xreal
+jq 'map(if .id == 1 then .monitor = "eDP-1" else . end)' \
+  "$STATE/workspaces.json" > "$STATE/workspaces.tmp.json" &&
+  mv "$STATE/workspaces.tmp.json" "$STATE/workspaces.json"
+"$YB_MODE" layout >/dev/null
+if [ -e "$RUN/xreal-monitor" ]; then
+  printf 'FAIL realistic unplug forgets the glasses connector\n'
+  FAIL=1
+else
+  printf 'PASS realistic unplug forgets the glasses connector\n'
+fi
+# A plain monitor on the same connector keeps its workspaces.
+jq '. + [{"id":3,"name":"DP-4","description":"Dell U2720Q",
+  "x":2880,"y":0,"width":3840,"height":2160,"scale":2,"refreshRate":60.0,
+  "focused":false,"activeWorkspace":{"id":3,"name":"3"},
+  "specialWorkspace":{"address":"","type":"","name":""}}]' \
+  "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+  mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+jq '. + [{"id":3,"name":"3","monitor":"DP-4","windows":1}]' \
+  "$STATE/workspaces.json" > "$STATE/workspaces.tmp.json" &&
+  mv "$STATE/workspaces.tmp.json" "$STATE/workspaces.json"
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_not_contains "plain monitor on the old glasses connector keeps workspace 3" 'workspace = 3,'
+# Stale name pointing at a non-XREAL monitor is dropped too.
+printf 'DP-4\n' > "$RUN/xreal-monitor"
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_not_contains "stale glasses name does not grab a plain monitor" 'workspace = 3,'
+if [ -e "$RUN/xreal-monitor" ]; then
+  printf 'FAIL stale glasses name on a plain monitor is forgotten\n'
+  FAIL=1
+else
+  printf 'PASS stale glasses name on a plain monitor is forgotten\n'
+fi
+
+# --- Laptop: a 21+ workspace on the pad screen -----------------------------
+# 1-20 are bound to eDP-1, so a re-enabled eDP-2 gets workspace 21. The pad
+# is anchored again and 21 goes to the top screen.
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+set_bottom_active 21 21
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-1","windows":1},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":21,"name":"21","monitor":"eDP-2","windows":0},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-1","windows":0}
+]
+JSON
+cp "$STATE/workspacerules.top.json" "$STATE/workspacerules.json"
+set_signal 1
+"$YB_MODE" auto >/dev/null
+: > "$LOG"
+"$YB_MODE" layout >/dev/null
+check_contains "laptop moves the pad workspace back to eDP-2" 'workspace.move({ workspace = -1337, monitor = "eDP-2" })'
+check_contains "laptop anchors yb-pad over workspace 21" 'focus({ workspace = "name:yb-pad" })'
+check_contains "laptop moves workspace 21 to eDP-1" 'workspace.move({ workspace = 21, monitor = "eDP-1" })'
+last_focus=$(grep -o 'focus({ monitor = "[^"]*" })' "$LOG" | tail -n1)
+check_eq "laptop 21+ rescue returns focus to eDP-1" 'focus({ monitor = "eDP-1" })' "$last_focus"
+
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+cat > "$STATE/workspaces.json" <<'JSON'
+[
+  {"id":1,"name":"1","monitor":"eDP-2","windows":1},
+  {"id":2,"name":"2","monitor":"eDP-2","windows":0},
+  {"id":3,"name":"3","monitor":"eDP-1","windows":1},
+  {"id":4,"name":"4","monitor":"eDP-1","windows":0},
+  {"id":11,"name":"11","monitor":"eDP-1","windows":1},
+  {"id":-1337,"name":"yb-pad","monitor":"eDP-2","windows":0}
+]
+JSON
+cp "$STATE/workspacerules.dual.json" "$STATE/workspacerules.json"
+rm -f "$RUN/xreal-monitor"
+
 # --- SUPER+M cycle ---------------------------------------------------------
 set_signal 0
 "$YB_MODE" auto >/dev/null

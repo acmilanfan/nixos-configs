@@ -254,19 +254,59 @@ set_workspace_rules() {
 # secondary screen. The last XREAL output is also ours after it disappears;
 # without that, its 1-10 workspaces would be stranded. Workspaces on any
 # other monitor (a dock, a third display) are none of our business.
+#
+# The glasses are a source in every mode: leaving laptop mode for dual must
+# pull 1-10 back from them to eDP-2. The remembered output name only counts
+# while that output is gone and still owns workspaces. Once Hyprland has
+# rescued them, or another (non-XREAL) monitor takes the same connector, the
+# name is forgotten so that monitor's workspaces are left alone.
 bank_extra() {
-    local second=$1 extras=()
+    local second=$1 extras=() xreal saved=""
     if [ "$second" != "$BOTTOM_MONITOR" ] && monitor_exists "$BOTTOM_MONITOR"; then
         extras+=("$BOTTOM_MONITOR")
     fi
-    if [ -n "$second" ] && [ "$second" != "$BOTTOM_MONITOR" ]; then
-        if [ "$(cat "$XREAL_STATE" 2>/dev/null)" != "$second" ]; then
-            printf '%s\n' "$second" > "$XREAL_STATE"
+    xreal=$(xreal_monitor)
+    [ -r "$XREAL_STATE" ] && saved=$(<"$XREAL_STATE")
+    if [ -n "$xreal" ]; then
+        [ "$xreal" != "$second" ] && extras+=("$xreal")
+        [ "$saved" != "$xreal" ] && printf '%s\n' "$xreal" > "$XREAL_STATE"
+    elif [ -n "$saved" ]; then
+        if ! monitor_exists "$saved" && workspaces_on_monitor "$saved"; then
+            extras+=("$saved")
+        else
+            rm -f "$XREAL_STATE"
         fi
-    elif [ -z "$second" ] && [ -r "$XREAL_STATE" ]; then
-        extras+=("$(<"$XREAL_STATE")")
     fi
     printf '%s\n' "${extras[*]}"
+}
+
+workspaces_on_monitor() {
+    hyprctl workspaces -j 2>/dev/null |
+        jq -e --arg mon "$1" 'any(.[]; .monitor == $mon)' >/dev/null 2>&1
+}
+
+# Hyprland can give the laptop-mode pad screen a fresh numeric workspace
+# (21+, since 1-20 are bound elsewhere), e.g. when eDP-2 is re-enabled.
+# Anchor the pad again and move those workspaces to the top screen; 1-20
+# are left to enforce_bank.
+anchor_pad_screen() {
+    local ids id prev_focus
+    monitor_exists "$BOTTOM_MONITOR" || return 0
+    ids=$(hyprctl workspaces -j 2>/dev/null |
+        jq -r --arg mon "$BOTTOM_MONITOR" '.[] | select(.monitor == $mon and .id > 0) | .id' 2>/dev/null)
+    [ -n "$ids" ] || return 0
+    prev_focus=$(focused_monitor)
+    ensure_pad_workspace
+    for id in $ids; do
+        if [ "$id" -gt 20 ]; then
+            move_workspace "$id" "$TOP_MONITOR"
+        fi
+    done
+    if [ -n "$prev_focus" ] && [ "$prev_focus" != "$BOTTOM_MONITOR" ]; then
+        focus_monitor "$prev_focus"
+    else
+        focus_monitor "$TOP_MONITOR"
+    fi
 }
 
 workspaces_match() {
@@ -375,6 +415,7 @@ enforce_top_only() {
     if ! monitor_exists "$BOTTOM_MONITOR"; then
         close_pad
     fi
+    anchor_pad_screen
     rescue_bottom_windows
     move_special_workspace_to_top
     focused=$(focused_monitor)
@@ -514,6 +555,7 @@ apply_layout() {
     ensure_xreal_position
     case "$mode" in
         laptop | virtual-laptop)
+            anchor_pad_screen
             rescue_bottom_windows
             move_special_workspace_to_top
             # A manual `yb-mode layout` can start with focus on eDP-2; its
