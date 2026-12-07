@@ -17,16 +17,18 @@
 # intentionally restricted to aarch64-darwin: Linux keeps the pinned npm
 # binary until the fix reaches a release. The PR applies unmodified to 2.2.x;
 # 2.3.x added a `beforePublish` argument to createSessionRows(), so the port in
-# 59543.patch passes the new onError callback as the fourth argument.
+# 59543.patch passes the new onError callback as the fourth argument. 2.4.x
+# added a `data.job.sync()` call after `editor.reconnect()` in the session
+# sync effect; the port keeps it in the retried `.then()` branch.
 let
-  version = "2.3.2";
+  version = "2.4.5";
   bunVersion = "1.4.4";
 
   src = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
     tag = "v${version}";
-    hash = "sha256-yEdLD000KJPNkuowiy4g+sHV+7dm3xazKTEf15ZIYKs=";
+    hash = "sha256-PnQXm5mhKi014TBzIMDoiueihZO8Sk7FoP2S3Vlqk44=";
   };
 
   # The build script refuses to run on older Bun; nixpkgs has 1.4.2.
@@ -78,7 +80,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-HdCcHQsEqnMqni6Ym9GDP2TvGo7i8pNRpLddZeZj5WU=";
+    outputHash = "sha256-jdEPub0QK69IUKmHseROJlNF0TwxAaYtUygJ3TsEBCU=";
   };
 in
 stdenv.mkDerivation {

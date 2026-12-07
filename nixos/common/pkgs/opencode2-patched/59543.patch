@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index cd04436..e2ef59a 100644
+index a8fae707..d438b912 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -80,6 +80,8 @@ import { Composer } from "./composer"
+@@ -77,6 +77,8 @@ import { busyCounts, busyTab } from "./composer/tabs"
  import { filetype } from "../../util/filetype"
  import parsers from "../../parsers-config"
  import { errorMessage } from "../../util/error"
@@ -11,7 +11,7 @@ index cd04436..e2ef59a 100644
  import { useToast } from "../../ui/toast"
  import stripAnsi from "strip-ansi"
  import { usePromptRef } from "../../context/prompt"
-@@ -297,6 +299,7 @@ export function Session(props: {
+@@ -304,6 +306,7 @@ export function Session(props: {
      },
      // A scroll-triggered history load joins this boundary load instead of publishing its own page.
      () => pinAbove(),
@@ -19,7 +19,7 @@ index cd04436..e2ef59a 100644
    )
    const boundaries = createMemo(() => messageBoundaryIDs(rows, messages()))
    const anchors = createTimelineAnchors()
-@@ -341,38 +344,29 @@ export function Session(props: {
+@@ -348,39 +351,30 @@ export function Session(props: {
      }),
    )
  
@@ -53,12 +53,14 @@ index cd04436..e2ef59a 100644
 +          const info = data.session.get(sessionID)
 +          if (!info) throw new Error(`Session not found: ${sessionID}`)
 +          editor.reconnect(info.location.directory)
++          void data.job.sync(data.session.root(sessionID)).catch(() => undefined)
 +          setSynced(true)
          })
 -        sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
 -        return
 -      }
 -      editor.reconnect(info.location.directory)
+-      void data.job.sync(data.session.root(sessionID)).catch(() => undefined)
 -      setSynced(true)
 -    })().catch((error) => {
 -      if (route.sessionID !== sessionID) return
@@ -81,7 +83,7 @@ index cd04436..e2ef59a 100644
    let seeded = false
    let sent = false
 diff --git a/packages/tui/src/routes/session/rows.ts b/packages/tui/src/routes/session/rows.ts
-index ed96640..6396def 100644
+index ed966402..6396def1 100644
 --- a/packages/tui/src/routes/session/rows.ts
 +++ b/packages/tui/src/routes/session/rows.ts
 @@ -4,6 +4,9 @@ import { createStore, produce, reconcile } from "solid-js/store"
@@ -139,7 +141,7 @@ index ed96640..6396def 100644
  
 diff --git a/packages/tui/src/util/session-sync.ts b/packages/tui/src/util/session-sync.ts
 new file mode 100644
-index 0000000..8598fb3
+index 00000000..8598fb3e
 --- /dev/null
 +++ b/packages/tui/src/util/session-sync.ts
 @@ -0,0 +1,25 @@
@@ -169,7 +171,7 @@ index 0000000..8598fb3
 +  })
 +}
 diff --git a/packages/util/src/retry.ts b/packages/util/src/retry.ts
-index 4766e88..4f32e06 100644
+index 4766e88c..4f32e06a 100644
 --- a/packages/util/src/retry.ts
 +++ b/packages/util/src/retry.ts
 @@ -4,6 +4,7 @@ export interface RetryOptions {
