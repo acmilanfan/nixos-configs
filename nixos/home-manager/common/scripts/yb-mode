@@ -168,22 +168,31 @@ secondary_monitor() {
 # current mode and scale and only fix the position, so this does not fight
 # glasses-mode. With no top screen there is nothing to sit above; leave the
 # glasses alone instead of retrying the same placement every poll.
+#
+# The rule matches the glasses by make and model ("desc:Nreal XREAL One Pro",
+# the same selector as the glasses-mode host commands, so the two replace each
+# other; the description also carries the serial). A connector rule would
+# outlive the glasses and apply to the next monitor on that port.
 ensure_xreal_position() {
-    local mon info y w h scale hz
+    local mon info y w h scale hz output
     monitor_exists "$TOP_MONITOR" || return 0
     mon=$(xreal_monitor)
     [ -n "$mon" ] || return 0
     info=$(hyprctl monitors -j 2>/dev/null |
-        jq -r --arg mon "$mon" '.[] | select(.name == $mon) | [.y,.width,.height,.scale,.refreshRate] | @tsv' 2>/dev/null |
+        jq -r --arg mon "$mon" '.[] | select(.name == $mon)
+            | ([.make, .model] | map(select(. != null and . != "")) | join(" ")) as $mm
+            | [.y, .width, .height, .scale, .refreshRate,
+               ("desc:" + (if $mm == "" then .description else $mm end) | @json)] | @tsv' 2>/dev/null |
         head -n1)
     [ -n "$info" ] || return 0
-    IFS=$'\t' read -r y w h scale hz <<< "$info"
+    IFS=$'\t' read -r y w h scale hz output <<< "$info"
     [ "$y" -lt 0 ] && return 0
     [ -n "$scale" ] || return 0
     [ -n "$hz" ] || return 0
+    [ -n "$output" ] || return 0
     hz=$(printf '%.6g' "$hz")
     [ -n "$hz" ] || return 0
-    hypr_eval "hl.monitor({output=\"$mon\", mode=\"${w}x${h}@${hz}\", position=\"auto-center-up\", scale=$scale})"
+    hypr_eval "hl.monitor({output=$output, mode=\"${w}x${h}@${hz}\", position=\"auto-center-up\", scale=$scale})"
 }
 
 # The pad is a layer surface, but a window can still be sent to eDP-2 by a

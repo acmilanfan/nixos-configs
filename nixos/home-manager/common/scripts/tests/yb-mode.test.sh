@@ -233,7 +233,7 @@ set_bottom_special() {
     mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
 }
 add_xreal() {
-  jq '. + [{"id":2,"name":"DP-4","description":"Nreal XREAL One Pro",
+  jq '. + [{"id":2,"name":"DP-4","description":"Nreal XREAL One Pro TESTSERIAL","make":"Nreal","model":"XREAL One Pro","serial":"TESTSERIAL",
     "x":-60,"y":-1080,"width":1920,"height":1080,"scale":1,
     "refreshRate":90.0,"focused":false,
     "activeWorkspace":{"id":21,"name":"21"},
@@ -489,7 +489,7 @@ cat > "$STATE/monitors.json" <<'JSON'
    "width":2880,"height":1800,"scale":1.6,"focused":true,
    "activeWorkspace":{"id":12,"name":"12"},
    "specialWorkspace":{"address":"","type":"","name":""}},
-  {"id":2,"name":"DP-4","description":"Nreal XREAL One Pro","x":-60,"y":-1080,
+  {"id":2,"name":"DP-4","description":"Nreal XREAL One Pro TESTSERIAL","make":"Nreal","model":"XREAL One Pro","serial":"TESTSERIAL","x":-60,"y":-1080,
    "width":1920,"height":1080,"scale":1,"refreshRate":90.0,"focused":false,
    "activeWorkspace":{"id":21,"name":"21"},
    "specialWorkspace":{"address":"","type":"","name":""}}
@@ -613,6 +613,10 @@ set_xreal_y 0
 check_contains "xreal position lifts the glasses above" 'position="auto-center-up"'
 check_contains "xreal position preserves the mode" 'mode="1920x1080@90"'
 check_contains "xreal position preserves the scale" 'scale=1})'
+# A connector rule would stay behind for whatever is plugged into that port
+# next; match the glasses by description, like the glasses-mode host rules.
+check_contains "xreal position targets the glasses by description" 'output="desc:Nreal XREAL One Pro"'
+check_not_contains "xreal position does not pin the connector" 'output="DP-4"'
 set_xreal_y -1080
 : > "$LOG"
 "$YB_MODE" layout >/dev/null

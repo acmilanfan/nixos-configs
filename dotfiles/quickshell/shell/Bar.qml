@@ -23,13 +23,18 @@ PanelWindow {
     readonly property bool top: screenName === "eDP-1"
     readonly property bool internalBottom: screenName === "eDP-2"
     readonly property bool external: !top && !internalBottom
-    readonly property bool externalPresent: {
+
+    // Same test as yb-mode's xreal_monitor: only the glasses take the 1-10
+    // bank. Any other external monitor keeps whatever workspaces it has.
+    function isGlasses(m) {
+        return m !== null && /XREAL/i.test(m.description || "")
+    }
+    readonly property bool glasses: external && isGlasses(monitor)
+    readonly property bool glassesPresent: {
         const monitors = Hyprland.monitors.values
-        for (let i = 0; i < monitors.length; i++) {
-            const name = monitors[i].name
-            if (name !== "eDP-1" && name !== "eDP-2")
+        for (let i = 0; i < monitors.length; i++)
+            if (isGlasses(monitors[i]))
                 return true
-        }
         return false
     }
 
@@ -40,18 +45,31 @@ PanelWindow {
         return out
     }
 
+    // Numeric workspaces currently on this bar's monitor, for a screen that
+    // owns no bank.
+    readonly property var ownWorkspaces: {
+        const values = Hyprland.workspaces.values
+        const out = []
+        for (let i = 0; i < values.length; i++)
+            if (values[i].id > 0 && values[i].monitor && values[i].monitor.name === screenName)
+                out.push(values[i].id)
+        return out.sort((a, b) => a - b)
+    }
+
     // The 1-10 bank belongs to the active second screen: eDP-2 in Yoga dual
-    // mode, otherwise the external glasses. With no second screen, eDP-1
-    // shows both banks.
+    // mode, otherwise the XREAL glasses. With no second screen, eDP-1 shows
+    // both banks. Other external monitors show their own workspaces.
     readonly property var bank: {
         if (dual)
             return top ? numericRange(11, 20)
                 : internalBottom ? numericRange(1, 10)
-                : []
-        if (external)
+                : ownWorkspaces
+        if (glasses)
             return numericRange(1, 10)
+        if (external)
+            return ownWorkspaces
         if (top)
-            return externalPresent ? numericRange(11, 20) : numericRange(1, 20)
+            return glassesPresent ? numericRange(11, 20) : numericRange(1, 20)
         return numericRange(1, 10)
     }
 
