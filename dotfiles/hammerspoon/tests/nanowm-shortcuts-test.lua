@@ -416,6 +416,34 @@ for _, case in ipairs({
     end)
 end
 
+test("a sticky window from another tag can be unstuck and closed from the current tag", function(f)
+    local a, s = f.require("nanowm.actions"), f.state
+    f.focus = f.win(50, 2, f.external)
+    s.sticky[50] = true
+    a.toggleSticky()
+    eq(s.sticky[50], nil, "unstuck from tag 19")
+    s.sticky[50] = true
+    a.closeWindow()
+    eq(f.closed, 1, "sticky window closes")
+end)
+
+test("a PiP window from another tag can be closed from the current tag", function(f)
+    local a = f.require("nanowm.actions")
+    f.focus = f.win(51, 2, f.external)
+    f.focus.title = function() return "Picture in Picture" end
+    a.closeWindow()
+    eq(f.closed, 1, "PiP window closes")
+end)
+
+test("a sticky floating window maximizes instead of toggling tag fullscreen", function(f)
+    f.focus = f.win(52, 2, f.external)
+    f.state.sticky[52] = true
+    f.state.floatingOverrides[52] = true
+    f.require("nanowm.actions").toggleFullscreen()
+    eq(f.focus:frame().w, 1920, "sticky window maximized")
+    eq(f.state.tagFullscreenState[19], nil, "tag mode untouched")
+end)
+
 test("current-tag close, swap, and move still work; explicit off-tag move still works", function(f)
     local a, tags, s = f.require("nanowm.actions"), f.require("nanowm.tags"), f.state
     f.focus = f.win(1, 19, f.external)

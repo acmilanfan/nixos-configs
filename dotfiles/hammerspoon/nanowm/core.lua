@@ -188,10 +188,15 @@ end
 
 -- macOS can leave an unrelated window (or the Finder desktop) focused on an empty tag.
 -- Use this for implicit edits only; selectors and undo can supply an explicit window.
+-- Sticky and PiP windows are shown on every tag, so they belong to whichever tag is current.
 function M.focusedContextWindow()
     local win = hs.window.focusedWindow()
     local id = win and win:id()
-    if id and id > 0 and state.tags[id] == M.currentTag()
+    if not (id and id > 0) then return nil end
+    local title = win:title()
+    local everywhere = state.sticky[id]
+        or title == "Picture-in-Picture" or title == "Picture in Picture"
+    if (state.tags[id] == M.currentTag() or (everywhere and state.tags[id] ~= nil))
         and not M.isParked(win, id) and win:isVisible() and not win:isMinimized() then
         return win
     end
