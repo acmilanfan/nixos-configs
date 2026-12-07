@@ -2,8 +2,9 @@
 -- when the glasses are connected.
 --
 -- `xreal profile apply` sets the onboard screen size/distance/mode/brightness;
--- `glasses-profile auto` applies the model's native Crisp preset (1920-wide
--- HiDPI at 120 Hz) and arranges the external screen above the built-in one.
+-- `glasses-profile auto` reapplies the last Crisp profile used for the model
+-- (op-workspace, 1600x900 HiDPI at 120 Hz, the first time) and arranges the
+-- external screen above the built-in one (skipped with the lid closed).
 -- Only a change in the connected screen set triggers a run, so manually chosen
 -- settings are not fought on every mode change.
 

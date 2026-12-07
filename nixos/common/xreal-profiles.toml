@@ -2,15 +2,21 @@
 #
 # `xreal profile apply <name>` sets the onboard canvas (distance, size/FOV,
 # spatial mode, stabilizer, wear detection, brightness and lens dimmer).
-# The matching host display mode is in the `host` table and is also applied by
-# the Hammerspoon connect hook via `glasses-profile auto`.
+# The matching host display mode is in the `host` table; `glasses-mode <mode>`
+# applies both. The Hammerspoon connect hook applies work-onepro and then
+# `glasses-profile auto`, which restores the last macOS host profile rather
+# than reading this table.
+#
+# This file is read-only (Nix store). `xreal profile save` and `set-ipd` write
+# ~/.config/xreal/profiles.local.toml; fields set there override these.
 #
 # Groups: work-* = 3 m / 130" daily work; native-* = 4 m / optical maximum;
 # comfort-* = 3.5 m / 130"; productivity-* = 4 m / 126".
 #
-# IPD is OSD-only: set it with OSD > Spatial Screen > IPD Adjustment. The
-# One Pro M range is 57-66 mm, centered on 63 mm; the 13 levels are -6..+6
-# around that center, 1 mm per step. 66 mm is the M maximum and +3.
+# IPD is OSD-only: set it with OSD > Spatial Screen > IPD Adjustment. The OSD
+# has 13 levels, -6..+6 around 63 mm at 1 mm per step (57-69 mm), but the
+# One Pro M is published for 57-66 mm: +3 (66 mm) is its maximum, and +4 and
+# above need the L variant.
 
 [profiles.native-onepro]
 model = "xreal-one-pro"
