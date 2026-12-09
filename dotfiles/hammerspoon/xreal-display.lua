@@ -7,23 +7,38 @@
 -- (op-workspace, 1600x900 HiDPI at 120 Hz, the first time) and arranges the
 -- external screen above the built-in one (skipped with the lid closed).
 -- Only a change in the connected screen set triggers a run; changing a profile
--- in place does not.
+-- in place does not. The built-in panel coming or going during a run (or just
+-- after it) is the run's own doing and does not trigger another one, and the
+-- hardware profile is only applied when the glasses themselves (re)appear.
 
 local M = {}
 
 local watcher
 local debounce
 local lastSignature
+local lastExternal
 local applying = false
 local pending = false
+-- Built-in-only screen changes before this time come from the last run.
+local selfChangeUntil = 0
+-- The XREAL name the hardware profile was last applied for.
+local handledXreal
 
-local function screenSignature()
-    local parts = {}
+local function isBuiltin(name)
+    return name:match("^Built%-in") ~= nil
+end
+
+-- Returns the signature of all screens and of the external ones only.
+local function screenSignatures()
+    local all, external = {}, {}
     for _, screen in ipairs(hs.screen.allScreens()) do
-        parts[#parts + 1] = screen:name() or ""
+        local name = screen:name() or ""
+        all[#all + 1] = name
+        if not isBuiltin(name) then external[#external + 1] = name end
     end
-    table.sort(parts)
-    return table.concat(parts, "|")
+    table.sort(all)
+    table.sort(external)
+    return table.concat(all, "|"), table.concat(external, "|")
 end
 
 local function xrealName()
@@ -51,7 +66,7 @@ local function schedule()
         end
         local name = xrealName()
         local command
-        if name then
+        if name and name ~= handledXreal then
             local profile = hardwareProfile()
             -- The XREAL USB network interface can take a few seconds to get a
             -- route after a physical reconnect. Retry the hardware profile before
@@ -66,9 +81,11 @@ local function schedule()
             command = "glasses-profile auto"
         end
 
+        handledXreal = name
         applying = true
         hs.task.new("/bin/zsh", function(code, stdout, stderr)
             applying = false
+            selfChangeUntil = hs.timer.secondsSinceEpoch() + 3
             if code ~= 0 or stderr ~= "" then
                 print("[xreal-display] screen update failed (" .. tostring(code) .. "): "
                     .. tostring(stderr ~= "" and stderr or stdout))
@@ -82,11 +99,14 @@ local function schedule()
 end
 
 function M.setup()
-    lastSignature = screenSignature()
+    lastSignature, lastExternal = screenSignatures()
     watcher = hs.screen.watcher.new(function()
-        local signature = screenSignature()
+        local signature, external = screenSignatures()
         if signature == lastSignature then return end
-        lastSignature = signature
+        local selfInflicted = external == lastExternal
+            and (applying or hs.timer.secondsSinceEpoch() < selfChangeUntil)
+        lastSignature, lastExternal = signature, external
+        if selfInflicted then return end
         schedule()
     end)
     watcher:start()
