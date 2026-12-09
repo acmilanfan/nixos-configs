@@ -8,6 +8,7 @@
 #   glasses-profile status
 #   glasses-profile verify
 #   glasses-profile revert
+#   glasses-profile internal on|off|status
 #
 # Profiles use each model's native aspect ratio at 120 Hz. Crisp applies the
 # hidden CGS HiDPI modes; this script creates/updates the Crisp presets from
@@ -34,6 +35,7 @@ OSASCRIPT="${OSASCRIPT:-/usr/bin/osascript}"
 PGREP="${PGREP:-/usr/bin/pgrep}"
 CRISP_PROCESS="${CRISP_PROCESS:-Crisp}"
 STATE_DIR="${GLASSES_PROFILE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/glasses-profile}"
+INTERNAL_OFF_FILE="$STATE_DIR/internal-off"
 PRESETS_FILE="${CRISP_PRESETS_FILE:-$HOME/Library/Application Support/Crisp/presets.json}"
 SRGB_PATH="/System/Library/ColorSync/Profiles/sRGB Profile.icc"
 WAIT_ITERS="${GLASSES_PROFILE_WAIT_ITERS:-40}"
@@ -47,7 +49,7 @@ warn() { printf 'glasses-profile: %s\n' "$*" >&2; }
 die() { warn "$*"; exit 1; }
 
 usage() {
-  sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 xreal_name() {
@@ -114,6 +116,12 @@ display_entry() {
   local name=$1
   display_json |
     jq -c --arg n "$name" '.displays[]? | select(.name == $n)' 2>/dev/null |
+    head -n1
+}
+
+internal_entry() {
+  display_json |
+    jq -c '.displays[]? | select(.isBuiltin == true)' 2>/dev/null |
     head -n1
 }
 
@@ -370,6 +378,63 @@ apply_profile() {
     "$requested" "$name" "$res" "$hidpi" "$hz"
 }
 
+internal_off() {
+  local name entry uuid
+  name=$(xreal_name)
+  [[ -n $name ]] || die "no XREAL connected"
+  ensure_crisp
+  entry=$(internal_entry)
+  if [[ -z $entry ]]; then
+    warn "no built-in display in Crisp's display list; nothing to disconnect"
+    return 0
+  fi
+  uuid=$(jq -r '.uuid' <<<"$entry")
+  "$CRISPCTL" display disconnect "$uuid" --json >/dev/null 2>&1 ||
+    die "Crisp could not disconnect the built-in display"
+  mkdir -p "$STATE_DIR"
+  : >"$INTERNAL_OFF_FILE"
+  printf 'glasses-profile: built-in display disconnected\n'
+}
+
+internal_on() {
+  local entry uuid connected
+  ensure_crisp
+  entry=$(internal_entry)
+  if [[ -z $entry ]]; then
+    warn "no built-in display known to Crisp; clearing the glasses-off marker"
+    rm -f "$INTERNAL_OFF_FILE"
+    return 0
+  fi
+  uuid=$(jq -r '.uuid' <<<"$entry")
+  connected=$(jq -r '.connected // false' <<<"$entry")
+  if [[ $connected == true ]]; then
+    rm -f "$INTERNAL_OFF_FILE"
+    printf 'glasses-profile: built-in display already connected\n'
+    return 0
+  fi
+  "$CRISPCTL" display connect "$uuid" --json >/dev/null 2>&1 ||
+    die "Crisp could not reconnect the built-in display"
+  rm -f "$INTERNAL_OFF_FILE"
+  printf 'glasses-profile: built-in display connected\n'
+}
+
+internal_status() {
+  local name entry connected armed
+  name=$(xreal_name)
+  printf 'xreal:     %s\n' "${name:-not connected}"
+  ensure_crisp
+  entry=$(internal_entry)
+  if [[ -n $entry ]]; then
+    connected=$(jq -r '.connected // false' <<<"$entry")
+    [[ $connected == true ]] && connected=connected || connected=disconnected
+    printf 'built-in:  %s\n' "$connected"
+  else
+    printf 'built-in:  not listed\n'
+  fi
+  [[ -f $INTERNAL_OFF_FILE ]] && armed=yes || armed=no
+  printf 'armed:     %s\n' "$armed"
+}
+
 auto_apply() {
   local name model last
   name=$(xreal_name)
@@ -510,6 +575,15 @@ case "${1:-}" in
   status) status_display ;;
   revert) revert_profile ;;
   verify) verify_current ;;
+  internal)
+    [[ $# -eq 2 ]] || die "usage: glasses-profile internal on|off|status"
+    case "$2" in
+      on) internal_on ;;
+      off) internal_off ;;
+      status) internal_status ;;
+      *) die "usage: glasses-profile internal on|off|status" ;;
+    esac
+    ;;
   help | -h | --help) usage ;;
   *) usage; exit 2 ;;
 esac

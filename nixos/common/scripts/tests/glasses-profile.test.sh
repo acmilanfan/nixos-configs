@@ -122,6 +122,18 @@ case "${1:-} ${2:-}" in
       echo '{"ok":true,"presets":[]}'
     fi
     ;;
+  'display disconnect' | 'display connect')
+    uuid=${3:-}
+    jq -e --arg u "$uuid" '.displays[] | select(.uuid == $u)' "$STATE/display.json" >/dev/null ||
+      { echo '{"ok":false,"error":"display not found"}'; exit 3; }
+    connected=false
+    [[ ${1} == display && ${2} == connect ]] && connected=true
+    tmp=$(mktemp)
+    jq --arg u "$uuid" --argjson c "$connected" \
+      '(.displays[] | select(.uuid == $u) | .connected) = $c' \
+      "$STATE/display.json" >"$tmp" && mv "$tmp" "$STATE/display.json"
+    echo '{"ok":true}'
+    ;;
   *)
     echo '{"ok":false,"error":"unexpected command"}'
     exit 2
@@ -180,7 +192,7 @@ reset_onepro() {
   rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
   mkdir -p "$STATE" "$PROFILE_STATE"
   cat >"$STATE/display.json" <<'JSON'
-{"ok":true,"displays":[{"id":3,"name":"XREAL One Pro","uuid":"2171E000-B413-452E-B27A-0C6BBB2B6560","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":720,"pixelWidth":2560,"pixelHeight":1440,"isHiDPI":true,"refreshRate":120}}]}
+{"ok":true,"displays":[{"id":3,"name":"XREAL One Pro","uuid":"2171E000-B413-452E-B27A-0C6BBB2B6560","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":720,"pixelWidth":2560,"pixelHeight":1440,"isHiDPI":true,"refreshRate":120}},{"id":1,"name":"Built-in Display","uuid":"37D8832A-2D66-02CA-B9F7-8F30A301B230","connected":true,"isBuiltin":true,"resolution":{"logicalWidth":1512,"logicalHeight":982,"pixelWidth":3024,"pixelHeight":1964,"isHiDPI":true,"refreshRate":120}}]}
 JSON
 }
 
@@ -188,7 +200,23 @@ reset_other() {
   rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
   mkdir -p "$STATE" "$PROFILE_STATE"
   cat >"$STATE/display.json" <<'JSON'
-{"ok":true,"displays":[{"id":4,"name":"XREAL Other","uuid":"00000000-0000-0000-0000-000000000000","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":720,"pixelWidth":2560,"pixelHeight":1440,"isHiDPI":true,"refreshRate":120}}]}
+{"ok":true,"displays":[{"id":4,"name":"XREAL Other","uuid":"00000000-0000-0000-0000-000000000000","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":720,"pixelWidth":2560,"pixelHeight":1440,"isHiDPI":true,"refreshRate":120}},{"id":1,"name":"Built-in Display","uuid":"37D8832A-2D66-02CA-B9F7-8F30A301B230","connected":true,"isBuiltin":true,"resolution":{"logicalWidth":1512,"logicalHeight":982,"pixelWidth":3024,"pixelHeight":1964,"isHiDPI":true,"refreshRate":120}}]}
+JSON
+}
+
+reset_no_xreal() {
+  rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
+  mkdir -p "$STATE" "$PROFILE_STATE"
+  cat >"$STATE/display.json" <<'JSON'
+{"ok":true,"displays":[{"id":1,"name":"Built-in Display","uuid":"37D8832A-2D66-02CA-B9F7-8F30A301B230","connected":true,"isBuiltin":true,"resolution":{"logicalWidth":1512,"logicalHeight":982,"pixelWidth":3024,"pixelHeight":1964,"isHiDPI":true,"refreshRate":120}},{"id":2,"name":"External Monitor","uuid":"11111111-2222-3333-4444-555555555555","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1920,"logicalHeight":1080,"pixelWidth":1920,"pixelHeight":1080,"isHiDPI":false,"refreshRate":60}}]}
+JSON
+}
+
+reset_no_builtin() {
+  rm -rf "$STATE" "$PROFILE_STATE" "$PRESETS" "$LOG" "$OUT"
+  mkdir -p "$STATE" "$PROFILE_STATE"
+  cat >"$STATE/display.json" <<'JSON'
+{"ok":true,"displays":[{"id":3,"name":"XREAL One Pro","uuid":"2171E000-B413-452E-B27A-0C6BBB2B6560","connected":true,"isBuiltin":false,"resolution":{"logicalWidth":1280,"logicalHeight":720,"pixelWidth":2560,"pixelHeight":1440,"isHiDPI":true,"refreshRate":120}}]}
 JSON
 }
 
@@ -291,5 +319,42 @@ grep -q 'could not arrange' "$OUT" && fail 'apply warned with no built-in screen
 reset_onepro
 ARRANGE_RC=1 run_ok apply op-native-hidpi
 grep -q 'could not arrange' "$OUT" || fail 'apply hid a real arrange failure'
+
+# 13. internal off disconnects the built-in and arms the marker.
+reset_onepro
+run_ok internal off
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+[[ -f $PROFILE_STATE/internal-off ]] || fail 'internal off did not arm the marker'
+grep -q '^crispctl display disconnect 37D8832A-2D66-02CA-B9F7-8F30A301B230 --json$' "$LOG" ||
+  fail 'internal off did not call display disconnect'
+
+# 14. internal on reconnects and clears the marker.
+run_ok internal on
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'internal on did not clear the marker'
+grep -q '^crispctl display connect 37D8832A-2D66-02CA-B9F7-8F30A301B230 --json$' "$LOG" ||
+  fail 'internal on did not call display connect'
+
+# 15. internal off refuses without an XREAL.
+reset_no_xreal
+run_fail internal off
+grep -q 'no XREAL connected' "$OUT" || fail 'internal off accepted a missing XREAL'
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'internal off armed without an XREAL'
+
+# 16. Lid closed (no built-in entry): off succeeds without arming.
+reset_no_builtin
+run_ok internal off
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'internal off armed with no built-in entry'
+
+# 17. Crisp down: internal off starts it.
+reset_onepro
+touch "$STATE/down"
+run_ok internal off
+grep -q '^open -a Crisp' "$LOG" || fail 'internal off did not start Crisp'
+
+# 18. internal status reports the built-in and armed state.
+run_ok internal status
+grep -q 'built-in:  disconnected' "$OUT" || fail 'internal status missed disconnected built-in'
+grep -q 'armed:     yes' "$OUT" || fail 'internal status missed the armed marker'
 
 echo 'glasses-profile tests passed'
