@@ -379,13 +379,20 @@ apply_profile() {
 }
 
 internal_off() {
-  local name entry uuid
+  local name entry uuid connected
   name=$(xreal_name)
   [[ -n $name ]] || die "no XREAL connected"
   ensure_crisp
   entry=$(internal_entry)
   if [[ -z $entry ]]; then
     warn "no built-in display in Crisp's display list; nothing to disconnect"
+    return 0
+  fi
+  connected=$(jq -r '.connected // false' <<<"$entry")
+  if [[ $connected != true ]]; then
+    # Do not claim a disconnect the glasses mode did not cause. An existing
+    # marker still means an earlier glasses session owns the panel.
+    printf 'glasses-profile: built-in display already disconnected\n'
     return 0
   fi
   uuid=$(jq -r '.uuid' <<<"$entry")
@@ -451,7 +458,7 @@ auto_apply() {
   if [[ -z $last ]]; then
     last=op-workspace
   fi
-  apply_profile "$last"
+  apply_profile "$last" || die "could not apply saved profile '$last'"
   internal_off
 }
 

@@ -386,4 +386,36 @@ run_ok auto
 assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
 [[ -f $PROFILE_STATE/internal-off ]] || fail 'repeated auto lost the marker'
 
+# 22. A built-in manually disconnected before the glasses connect is not adopted.
+reset_no_xreal
+jq '(.displays[] | select(.isBuiltin) | .connected) = false' \
+  "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+jq '.displays = [{
+  id: 3,
+  name: "XREAL One Pro",
+  uuid: "2171E000-B413-452E-B27A-0C6BBB2B6560",
+  connected: true,
+  isBuiltin: false,
+  resolution: {logicalWidth: 1280, logicalHeight: 720, pixelWidth: 2560, pixelHeight: 1440, isHiDPI: true, refreshRate: 120}
+}] + .displays' "$STATE/display.json" >"$STATE/display.tmp" &&
+  mv "$STATE/display.tmp" "$STATE/display.json"
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'auto adopted a manual built-in disconnect'
+! grep -q '^crispctl display disconnect' "$LOG" || fail 'auto disconnected an already-off built-in'
+jq 'del(.displays[] | select(.name == "XREAL One Pro"))' \
+  "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+! grep -q '^crispctl display connect' "$LOG" || fail 'auto undid a manual disconnect on unplug'
+
+# 23. auto does not hide the built-in when the saved host profile fails.
+reset_onepro
+printf 'bogus\n' >"$PROFILE_STATE/last-onepro"
+run_fail auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'auto armed after a profile failure'
+! grep -q '^crispctl display disconnect' "$LOG" || fail 'auto disconnected after a profile failure'
+grep -q 'unknown profile' "$OUT" || fail 'profile failure not reported'
+
 echo 'glasses-profile tests passed'
