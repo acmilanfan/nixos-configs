@@ -438,16 +438,21 @@ internal_status() {
 auto_apply() {
   local name model last
   name=$(xreal_name)
-  [[ -n $name ]] || {
-    printf 'glasses-profile: no XREAL connected\n'
+  if [[ -z $name ]]; then
+    if [[ -f $INTERNAL_OFF_FILE ]]; then
+      internal_on
+    else
+      printf 'glasses-profile: no XREAL connected\n'
+    fi
     return 0
-  }
+  fi
   model=$(model_key "$name") || die "unsupported XREAL model: $name"
   last=$(cat "$STATE_DIR/last-$model" 2>/dev/null || true)
   if [[ -z $last ]]; then
     last=op-workspace
   fi
   apply_profile "$last"
+  internal_off
 }
 
 compare_profile() {

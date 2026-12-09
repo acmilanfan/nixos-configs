@@ -249,6 +249,8 @@ reset_onepro
 printf 'op-native\n' >"$PROFILE_STATE/last-onepro"
 run_ok auto
 assert_jq '.displays[0].resolution | .isHiDPI == false and .logicalWidth == 1920' "$STATE/display.json"
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+[[ -f $PROFILE_STATE/internal-off ]] || fail 'auto did not arm the built-in mode'
 
 # 5b. A fresh machine defaults auto to the 3 m work profile.
 reset_onepro
@@ -356,5 +358,32 @@ grep -q '^open -a Crisp' "$LOG" || fail 'internal off did not start Crisp'
 run_ok internal status
 grep -q 'built-in:  disconnected' "$OUT" || fail 'internal status missed disconnected built-in'
 grep -q 'armed:     yes' "$OUT" || fail 'internal status missed the armed marker'
+
+# 19. auto without an XREAL restores the built-in only when armed.
+reset_no_xreal
+jq '(.displays[] | select(.isBuiltin) | .connected) = false' \
+  "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+: >"$PROFILE_STATE/internal-off"
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+assert_jq '.displays[] | select(.name == "External Monitor") | .connected == true' "$STATE/display.json"
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'auto did not clear the marker after restoring'
+grep -q '^crispctl display connect 37D8832A-2D66-02CA-B9F7-8F30A301B230 --json$' "$LOG" ||
+  fail 'auto did not reconnect the built-in'
+
+# 20. auto without an XREAL leaves an unarmed built-in alone.
+reset_no_xreal
+jq '(.displays[] | select(.isBuiltin) | .connected) = false' \
+  "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+! grep -q '^crispctl display connect' "$LOG" || fail 'auto touched a manually disconnected built-in'
+
+# 21. Repeated auto while connected remains armed and does not fail.
+reset_onepro
+run_ok auto
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+[[ -f $PROFILE_STATE/internal-off ]] || fail 'repeated auto lost the marker'
 
 echo 'glasses-profile tests passed'
