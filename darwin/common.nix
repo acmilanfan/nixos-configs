@@ -780,8 +780,6 @@ PY
 
     # Safely set cursor settings via defaults write as the user
     echo "Setting cursor size, colors, and other universal access settings..."
-    # Crisp's global Auto-Disconnect Built-in would hide the panel for every
-    # external display; glasses-profile owns the glasses-only case.
     sudo -u ${user} /bin/bash -c '
       export PATH=$PATH:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
       defaults write com.apple.universalaccess cursorIsCustomized -bool true
@@ -793,6 +791,8 @@ PY
       # Battery charge threshold (macOS 26.4+)
       defaults write com.apple.batteryui.charging.mac com.apple.batteryui.charging.mac.prior.limit -float 80.0
 
+      # The global Crisp Auto-Disconnect Built-in would hide the panel for every
+      # external display; glasses-profile handles the glasses-only case.
       defaults write com.crisp.app crisp.disconnectBuiltinWhenDocked -bool false
 
       # Set cursor fill (Black)
