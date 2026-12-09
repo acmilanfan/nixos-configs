@@ -36,6 +36,9 @@ PGREP="${PGREP:-/usr/bin/pgrep}"
 CRISP_PROCESS="${CRISP_PROCESS:-Crisp}"
 STATE_DIR="${GLASSES_PROFILE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/glasses-profile}"
 INTERNAL_OFF_FILE="$STATE_DIR/internal-off"
+# Set by `internal on` while the glasses are connected: auto then leaves the
+# built-in on until the glasses are unplugged.
+INTERNAL_KEEP_FILE="$STATE_DIR/internal-keep"
 PRESETS_FILE="${CRISP_PRESETS_FILE:-$HOME/Library/Application Support/Crisp/presets.json}"
 SRGB_PATH="/System/Library/ColorSync/Profiles/sRGB Profile.icc"
 WAIT_ITERS="${GLASSES_PROFILE_WAIT_ITERS:-40}"
@@ -379,9 +382,10 @@ apply_profile() {
 }
 
 internal_off() {
-  local name entry uuid connected
+  local name entry uuid connected armed=0
   name=$(xreal_name)
   [[ -n $name ]] || die "no XREAL connected"
+  rm -f "$INTERNAL_KEEP_FILE"
   ensure_crisp
   entry=$(internal_entry)
   if [[ -z $entry ]]; then
@@ -396,20 +400,36 @@ internal_off() {
     return 0
   fi
   uuid=$(jq -r '.uuid' <<<"$entry")
-  "$CRISPCTL" display disconnect "$uuid" --json >/dev/null 2>&1 ||
-    die "Crisp could not disconnect the built-in display"
+  # Arm before disconnecting: an interruption between the two steps must not
+  # leave a panel that nothing will restore.
+  [[ -f $INTERNAL_OFF_FILE ]] && armed=1
   mkdir -p "$STATE_DIR"
   : >"$INTERNAL_OFF_FILE"
+  if ! "$CRISPCTL" display disconnect "$uuid" --json >/dev/null 2>&1; then
+    ((armed)) || rm -f "$INTERNAL_OFF_FILE"
+    die "Crisp could not disconnect the built-in display"
+  fi
   printf 'glasses-profile: built-in display disconnected\n'
 }
 
 internal_on() {
   local entry uuid connected
+  if [[ -n $(xreal_name) ]]; then
+    mkdir -p "$STATE_DIR"
+    : >"$INTERNAL_KEEP_FILE"
+  else
+    rm -f "$INTERNAL_KEEP_FILE"
+  fi
   ensure_crisp
   entry=$(internal_entry)
   if [[ -z $entry ]]; then
-    warn "no built-in display known to Crisp; clearing the glasses-off marker"
-    rm -f "$INTERNAL_OFF_FILE"
+    # Lid closed: the panel may still be disconnected when it reopens, so the
+    # marker stays and the next screen change restores it.
+    if [[ -f $INTERNAL_OFF_FILE ]]; then
+      printf 'glasses-profile: built-in display not listed; restoring it when it reappears\n'
+    else
+      warn "no built-in display known to Crisp; nothing to reconnect"
+    fi
     return 0
   fi
   uuid=$(jq -r '.uuid' <<<"$entry")
@@ -440,12 +460,15 @@ internal_status() {
   fi
   [[ -f $INTERNAL_OFF_FILE ]] && armed=yes || armed=no
   printf 'armed:     %s\n' "$armed"
+  [[ -f $INTERNAL_KEEP_FILE ]] && armed=yes || armed=no
+  printf 'kept on:   %s\n' "$armed"
 }
 
 auto_apply() {
   local name model last
   name=$(xreal_name)
   if [[ -z $name ]]; then
+    rm -f "$INTERNAL_KEEP_FILE"
     if [[ -f $INTERNAL_OFF_FILE ]]; then
       internal_on
     else
@@ -459,6 +482,10 @@ auto_apply() {
     last=op-workspace
   fi
   apply_profile "$last" || die "could not apply saved profile '$last'"
+  if [[ -f $INTERNAL_KEEP_FILE ]]; then
+    printf 'glasses-profile: built-in display kept on (internal on) until the glasses are unplugged\n'
+    return 0
+  fi
   internal_off
 }
 

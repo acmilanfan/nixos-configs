@@ -123,6 +123,10 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   'display disconnect' | 'display connect')
+    if [[ ${2} == disconnect && ${DISCONNECT_RC:-0} != 0 ]]; then
+      echo '{"ok":false,"error":"stub disconnect failure"}'
+      exit "$DISCONNECT_RC"
+    fi
     uuid=${3:-}
     jq -e --arg u "$uuid" '.displays[] | select(.uuid == $u)' "$STATE/display.json" >/dev/null ||
       { echo '{"ok":false,"error":"display not found"}'; exit 3; }
@@ -417,5 +421,92 @@ assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/displa
 [[ ! -e $PROFILE_STATE/internal-off ]] || fail 'auto armed after a profile failure'
 ! grep -q '^crispctl display disconnect' "$LOG" || fail 'auto disconnected after a profile failure'
 grep -q 'unknown profile' "$OUT" || fail 'profile failure not reported'
+
+# Helpers for the cases below: plug/unplug the glasses and open/close the lid
+# while keeping the built-in's Crisp state.
+unplug_xreal() {
+  jq 'del(.displays[] | select(.name == "XREAL One Pro"))' \
+    "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+}
+plug_xreal() {
+  jq '.displays = [{
+    id: 3,
+    name: "XREAL One Pro",
+    uuid: "2171E000-B413-452E-B27A-0C6BBB2B6560",
+    connected: true,
+    isBuiltin: false,
+    resolution: {logicalWidth: 1280, logicalHeight: 720, pixelWidth: 2560, pixelHeight: 1440, isHiDPI: true, refreshRate: 120}
+  }] + .displays' "$STATE/display.json" >"$STATE/display.tmp" &&
+    mv "$STATE/display.tmp" "$STATE/display.json"
+}
+close_lid() {
+  jq '.closed = [.displays[] | select(.isBuiltin)] | del(.displays[] | select(.isBuiltin))' \
+    "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+}
+open_lid() {
+  jq '.displays += .closed | del(.closed)' \
+    "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+}
+
+# 24. internal on while the glasses are connected survives the auto run that
+# the resulting screen change triggers.
+reset_onepro
+run_ok auto
+run_ok internal on
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+[[ -f $PROFILE_STATE/internal-keep ]] || fail 'internal on with glasses did not set keep-on'
+: >"$LOG"
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+! grep -q '^crispctl display disconnect' "$LOG" || fail 'auto overrode internal on'
+grep -q 'kept on' "$OUT" || fail 'auto did not report the kept-on built-in'
+run_ok internal status
+grep -q 'kept on:   yes' "$OUT" || fail 'internal status missed keep-on'
+
+# 25. Unplugging ends keep-on; the next connection disconnects the built-in again.
+unplug_xreal
+run_ok auto
+[[ ! -e $PROFILE_STATE/internal-keep ]] || fail 'unplug did not clear keep-on'
+plug_xreal
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+
+# 26. internal off cancels keep-on.
+reset_onepro
+run_ok internal on
+[[ -f $PROFILE_STATE/internal-keep ]] || fail 'internal on did not set keep-on'
+run_ok internal off
+[[ ! -e $PROFILE_STATE/internal-keep ]] || fail 'internal off left keep-on'
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+
+# 27. internal on without glasses does not set keep-on.
+reset_no_xreal
+run_ok internal on
+[[ ! -e $PROFILE_STATE/internal-keep ]] || fail 'internal on without glasses set keep-on'
+
+# 28. Unplugging with the lid closed keeps the marker; opening the lid restores
+# the built-in.
+reset_onepro
+run_ok auto
+close_lid
+unplug_xreal
+run_ok auto
+[[ -f $PROFILE_STATE/internal-off ]] || fail 'auto dropped the marker with the lid closed'
+open_lid
+run_ok auto
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'auto did not clear the marker after the lid opened'
+
+# 29. A failed disconnect does not leave a fresh marker behind.
+reset_onepro
+DISCONNECT_RC=4 run_fail internal off
+grep -q 'could not disconnect' "$OUT" || fail 'disconnect failure not reported'
+[[ ! -e $PROFILE_STATE/internal-off ]] || fail 'failed disconnect left the marker'
+
+# 30. ...but keeps a marker an earlier glasses session already owns.
+reset_onepro
+: >"$PROFILE_STATE/internal-off"
+DISCONNECT_RC=4 run_fail internal off
+[[ -f $PROFILE_STATE/internal-off ]] || fail 'failed disconnect removed an existing marker'
 
 echo 'glasses-profile tests passed'
