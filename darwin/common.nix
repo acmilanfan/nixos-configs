@@ -791,6 +791,10 @@ PY
       # Battery charge threshold (macOS 26.4+)
       defaults write com.apple.batteryui.charging.mac com.apple.batteryui.charging.mac.prior.limit -float 80.0
 
+      # Crisp's global Auto-Disconnect Built-in would hide the panel for every
+      # external display; glasses-profile owns the glasses-only case.
+      defaults write com.crisp.app crisp.disconnectBuiltinWhenDocked -bool false
+
       # Set cursor fill (Black)
       defaults write com.apple.universalaccess cursorFill -dict \
         red -float 0 \
