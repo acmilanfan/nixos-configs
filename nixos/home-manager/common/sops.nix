@@ -3,6 +3,7 @@
 # to /nix/store or git history.
 {
   config,
+  options,
   lib,
   pkgs,
   secrets,
@@ -41,6 +42,42 @@ let
     ''${var}=""; IFS= read -r ${var} 2>/dev/null < ${lib.escapeShellArg config.sops.secrets.${key}.path} || true'';
 
   cfg = config.customSops;
+
+  # A GnuPG lock file holds the PID of its owner, and GnuPG treats it as
+  # stale only when that PID is dead. A keyboxd killed at shutdown leaves
+  # public-keys.d/pubring.db.lock behind; when an unrelated process gets the
+  # same PID after the reboot, every gpg call waits on the lock until it
+  # times out, and sops-nix's single login run renders no secrets ("0
+  # successful groups required, got 0"). Remove such locks: one whose PID is
+  # not a GnuPG program cannot be held. Takes the GnuPG home as $1.
+  gnupgStaleLockCleanup = pkgs.writeShellScript "gnupg-stale-lock-cleanup" ''
+    shopt -s nullglob
+    for lock in "$1"/*.lock "$1"/public-keys.d/*.lock; do
+      pid=
+      IFS= read -r pid < "$lock" || true
+      pid=''${pid//[[:space:]]/}
+      case $pid in "" | *[!0-9]*) continue ;; esac
+      case $(/bin/ps -p "$pid" -o comm= 2>/dev/null) in
+        *keyboxd | *gpg | *gpg2 | *gpg-agent | *gpgsm | *dirmngr | *scdaemon) continue ;;
+      esac
+      echo "removing stale GnuPG lock $lock (PID $pid is not a GnuPG process)" >&2
+      /bin/rm -f "$lock" "''${lock%/*}"/.#lk*."$pid"
+    done
+  '';
+
+  # sops-nix builds its launch agent's program in a let binding, so take it
+  # from the option definitions to run it after the cleanup. Fail loudly if
+  # an update changes how it is set.
+  sopsNixAgentProgram =
+    let
+      found = lib.filter builtins.isString (
+        map (d: d.sops-nix.config.Program or null) options.launchd.agents.definitions
+      );
+    in
+    if found == [ ] then
+      throw "sops.nix: sops-nix no longer sets launchd.agents.sops-nix.config.Program as a string; revisit gnupgStaleLockCleanup"
+    else
+      lib.head found;
 in
 {
   imports = lib.optional hasSopsNix inputs.sops-nix.homeManagerModules.sops;
@@ -79,6 +116,19 @@ in
       after = if pkgs.stdenv.hostPlatform.isDarwin then [ "setupLaunchAgents" ] else [ "reloadSystemd" ];
       before = [ ];
     };
+
+    # The login agent runs once (KeepAlive = false): clear stale GnuPG locks
+    # first so a reused PID cannot leave the session without secrets.
+    launchd.agents.sops-nix.config.Program = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
+      lib.mkForce (
+        toString (
+          pkgs.writeShellScript "sops-nix-user-with-lock-cleanup" ''
+            ${gnupgStaleLockCleanup} ${lib.escapeShellArg config.sops.gnupg.home}
+            exec ${sopsNixAgentProgram}
+          ''
+        )
+      )
+    );
 
     # .zshenv, not .zshrc: non-interactive shells (`zsh -lc nvim` from
     # nvim-opener, scripts) need the AI proxy keys too.
