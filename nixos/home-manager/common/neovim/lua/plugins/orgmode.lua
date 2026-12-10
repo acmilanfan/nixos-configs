@@ -263,6 +263,9 @@ ideas.setup()
 health.setup()
 notes.setup()
 preview.setup()
+require("plugins.org.week_pool").setup()
+require("plugins.org.wd_mirror").setup()
+require("plugins.org.wd_linked_sync").setup()
 
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "org",
