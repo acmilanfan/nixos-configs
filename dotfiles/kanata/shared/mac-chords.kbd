@@ -1,14 +1,16 @@
 ;; Home-row chords shared by the homerow, training and angle configs.
 ;; Needs the @lang alias (homerow-aliases.kbd or angle-aliases.kbd).
+;; 20 ms windows (the Sweep and Charybdis use 15) keep common bigrams such as
+;; we/op/po from firing; a+; never occurs in text, so it keeps 50 ms.
 (defchordsv2
-  (w e)    esc      50 all-released ()
+  (w e)    esc      20 all-released ()
   (a ;)    esc      50 all-released ()
-  (m ,)    -        50 all-released ()
-  (d v)    tab      50 all-released ()
-  (d k)    caps     50 all-released ()
-  (o p)    S-;      50 all-released ()
-  (c v)    (multi lmet v)    50 all-released ()
-  (x c)    (multi lmet c)    50 all-released ()
-  (z x)    (multi lmet x)    50 all-released ()
-  (y u)    @lang             50 all-released ()
+  (m ,)    -        20 all-released ()
+  (d v)    tab      20 all-released ()
+  (d k)    caps     20 all-released ()
+  (o p)    S-;      20 all-released ()
+  (c v)    (multi lmet v)    20 all-released ()
+  (x c)    (multi lmet c)    20 all-released ()
+  (z x)    (multi lmet x)    20 all-released ()
+  (y u)    @lang             20 all-released ()
 )

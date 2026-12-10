@@ -1,4 +1,7 @@
 ;; Tap-hold timings for the macOS configs (not kanata-disabled.kbd).
+;; The aliases use plain tap-hold (= ZMK "tap-preferred", QMK's default): a key
+;; becomes its hold only after hold-time ms down. tap-hold-release turned fast
+;; rolls into holds (me -> *, space+a -> F11, ing+space -> mouse click).
 (defvar
   tap-time 200
   hold-time 200

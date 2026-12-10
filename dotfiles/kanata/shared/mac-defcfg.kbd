@@ -2,6 +2,9 @@
 (defcfg
   process-unmapped-keys yes
   concurrent-tap-hold yes
+  ;; No chord within 150 ms of another keypress, so bigrams typed mid-word
+  ;; (we, op, exc) stay letters; chords still fire after a short pause.
+  chords-v2-min-idle 150
   macos-dev-names-include (
     "Apple Internal Keyboard / Trackpad"
   )
