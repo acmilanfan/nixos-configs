@@ -10,6 +10,7 @@ local layout = require("nanowm.layout")
 local tags = require("nanowm.tags")
 local integrations = require("nanowm.integrations")
 local profiler = require("nanowm.profiler")
+local keyguard = require("nanowm.keyguard")
 
 local M = {}
 
@@ -467,6 +468,9 @@ local DOCK_WINDOW      = 1.5   -- ... after a Dock item click
 local LINK_WINDOW      = 2.0   -- browser activation this soon after an activation from another app
 local INPUT_WINDOW     = 3.0   -- ... and this soon after a click or key press
 local FALLTHROUGH_WIN  = 1.0   -- focus changes this soon after a close/quit/hide are the OS's doing
+local CLICK_WINDOW     = 1.0   -- a focus change this soon after a click is the user's
+local FOCUS_SETTLE     = 0.12  -- held keys replay this long after a focus change we requested
+                               -- (_followToTag focuses its window after 0.05 s)
 local LAUNCH_WINDOW    = 10.0  -- a window of an app launched via core.launchApp this soon after
 local HISTORY_MAX      = 16
 
@@ -474,6 +478,7 @@ local _cmdTabArmed = false
 local _cmdTabAt = 0
 local _dockClickAt = 0
 local _lastInputAt = 0
+local _clickAt = 0
 local _fallthroughAt = 0
 local _frontApp = nil
 local _lastActivation = { app = nil, prev = nil, t = 0 }
@@ -602,6 +607,36 @@ local function _crossTagIntent(win, now)
     return nil
 end
 
+-- Hold keystrokes while the resolver decides on a focus change nobody asked for (keyguard.lua):
+-- typing on through it put the rest of a word into a hidden window on another tag. Skipped when
+-- an intent is already known, so clicks, Cmd-Tab, the Dock, launches and Vicinae never wait.
+-- `app`: for an activation, arm only when the app has tracked windows and none on the tag being
+-- shown. Apps without tracked windows (launchers, dialogs, menu-bar panels) are never held up.
+local function _maybeArmGuard(app)
+    if keyguard.armed() then return end
+    local now = hs.timer.secondsSinceEpoch()
+    if state.launching or state.launchIntent and now - state.launchIntent.t < LAUNCH_WINDOW then return end
+    if now - _cmdTabAt < CMD_TAB_WINDOW or now - _dockClickAt < DOCK_WINDOW then return end
+    if now - _clickAt < CLICK_WINDOW then return end
+    if _vicinaeActive(now) then return end
+    if now - state.lastManualTagSwitch < config.tagSwitchCooldown then return end
+    if app then
+        local pid = app:pid()
+        local ctx = state.special.active and state.special.tag or state.currentTag
+        local seen = false
+        for id, w in pairs(_trackedWins) do
+            local ok, wpid = pcall(w.pid, w)
+            if ok and wpid == pid then
+                local tag = state.tags[id]
+                if tag == ctx or tag == state.currentTag or state.sticky[id] then return end
+                seen = true
+            end
+        end
+        if not seen then return end
+    end
+    keyguard.arm(app and app:name() or "focus")
+end
+
 local function _followToTag(tag, win, why)
     local app = win:application()
     print(string.format("[NanoWM] Cross-tag focus (%s): %s -> tag %s",
@@ -675,6 +710,7 @@ _resolveFocus = function()
     _resolveTimer = nil
     if _axBlocked() then
         _resolveClose = false
+        keyguard.release()
         return
     end
     local now = hs.timer.secondsSinceEpoch()
@@ -708,9 +744,13 @@ _resolveFocus = function()
     if offTag and not core.isParked(win, id) then
         -- On another tag but on-screen: an active tag on another monitor. Following it changes
         -- nothing visually, so keep the old behaviour, protections included.
-        if now - state.lastTileTime < config.tileProtectionWindow then return end
-        if now - state.lastManualTagSwitch < config.tagSwitchCooldown then return end
+        if now - state.lastTileTime < config.tileProtectionWindow
+            or now - state.lastManualTagSwitch < config.tagSwitchCooldown then
+            keyguard.release()
+            return
+        end
         _followToTag(tag, win, "other monitor")
+        keyguard.release(FOCUS_SETTLE)
         return
     end
 
@@ -723,6 +763,7 @@ _resolveFocus = function()
         local why = _crossTagIntent(win, now)
         if why and not settling then
             _followToTag(tag, win, why)
+            keyguard.release(FOCUS_SETTLE)
             return
         end
         local app = win:application()
@@ -730,6 +771,7 @@ _resolveFocus = function()
             app and app:name() or "?", tostring(tag), tostring(ctx)))
         if not settling then tags.markTagUrgent(tag) end
         _focusContextTag(ctx)
+        keyguard.release(FOCUS_SETTLE)
         return
     end
 
@@ -737,8 +779,11 @@ _resolveFocus = function()
         local target = _mruWindow(ctx)
         if target and target:id() ~= id then
             target:focus()
+            keyguard.release(FOCUS_SETTLE)
+            return
         end
     end
+    keyguard.release()
 end
 
 local function _clickOnDockItem(pos)
@@ -752,15 +797,19 @@ end
 
 -- Cheap input bookkeeping for _crossTagIntent. The callback runs on every key press and click,
 -- so it only records timestamps; the one AX call (Dock hit test) is deferred off the tap.
+-- Key events also pass through the keystroke guard (keyguard.filter: a table lookup when unarmed).
 local function _startInputTap()
     local types = hs.eventtap.event.types
     local tabKey = hs.keycodes.map.tab
-    _inputTap = hs.eventtap.new({ types.keyDown, types.flagsChanged, types.leftMouseDown }, function(e)
+    _inputTap = hs.eventtap.new({ types.keyDown, types.keyUp, types.flagsChanged, types.leftMouseDown }, function(e)
         local t = e:getType()
         local now = hs.timer.secondsSinceEpoch()
         if t == types.keyDown then
             _lastInputAt = now
             if e:getKeyCode() == tabKey and e:getFlags().cmd then _cmdTabArmed = true end
+            return keyguard.filter(e)
+        elseif t == types.keyUp then
+            return keyguard.filter(e)
         elseif t == types.flagsChanged then
             if _cmdTabArmed and not e:getFlags().cmd then
                 _cmdTabArmed = false
@@ -768,6 +817,7 @@ local function _startInputTap()
             end
         else
             _lastInputAt = now
+            _clickAt = now
             if core.isMouseInDockArea() then
                 local pos = e:location()
                 hs.timer.doAfter(0, function()
@@ -787,6 +837,7 @@ function M.followActivatedApp(app, appName)
     if not app then return end
     _lastActivation = { app = appName, prev = _frontApp, t = hs.timer.secondsSinceEpoch() }
     _frontApp = appName
+    _maybeArmGuard(app)
     _scheduleResolve(false)
 end
 
@@ -1127,6 +1178,7 @@ function M.setup()
         -- Vicinae browser extension focusing a tab whose window lives on another tag) with no
         -- application activation, so this event is the only signal for those. Whether to
         -- follow or pull focus back is the resolver's call; see "Cross-tag focus policy".
+        _maybeArmGuard(nil)
         _scheduleResolve(false)
     end))
 
