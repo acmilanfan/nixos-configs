@@ -7,7 +7,7 @@ local function eq(got, want, label)
 end
 
 local function fixture()
-    local f = { closed = 0, resized = 0, raised = 0, tiled = 0, saved = 0 }
+    local f = { closed = 0, resized = 0, raised = 0, tiled = 0, saved = 0, tasks = {} }
     local function screen(id, x, w, h)
         return {
             id = function() return id end,
@@ -42,15 +42,22 @@ local function fixture()
             end
         end },
         chooser = { new = function(callback)
+            -- Fields the assertion helpers read must exist: __index answers every other
+            -- name with noop, which would hide a nil (and break arithmetic on a counter).
             local c = setmetatable({
-                callback = callback,
+                callback = callback, visible = false, deleted = 0, options = false,
                 width = function(self, percent)
                     if not percent then return self.percent end
                     self.percent = percent
                     return self
                 end,
                 choices = function(self, options) self.options = options; return self end,
-                show = function(self, point) self.point = point or false end,
+                show = function(self, point) self.point = point or false; self.visible = true end,
+                isVisible = function(self) return self.visible == true end,
+                delete = function(self)
+                    self.visible = false
+                    self.deleted = self.deleted + 1
+                end,
             }, { __index = function() return noop end })
             f.choosers[#f.choosers + 1] = c
             return c
@@ -74,7 +81,17 @@ local function fixture()
             modal = { new = function() return modal end },
         },
         timer = { new = function() return { start = noop } end, doAfter = noop, secondsSinceEpoch = function() return 100 end },
-        task = { new = function() return { start = function() return true end } end },
+        task = { new = function(cmd, callback, args)
+            return {
+                cmd = cmd, callback = callback, args = args,
+                start = function(self) f.tasks[#f.tasks + 1] = self; return true end,
+                terminate = function(self)
+                    self.terminated = (self.terminated or 0) + 1
+                    return true
+                end,
+                isRunning = function(self) return (self.terminated or 0) == 0 end,
+            }
+        end },
     }
     local config = {
         defaultMasterWidth = 0.5, floatingApps = { Finder = true }, floatingTitles = {},
@@ -227,6 +244,41 @@ test("the Ctrl+Alt+A help-menu entry opens the chooser on the selected display",
     end
     local agents = f.choosers[4]
     eq(agents and agents.point and agents.point.x < 0, true, "agents chooser on external")
+end)
+
+test("a reload with the agent chooser open deletes the panel and stops the list task", function(f)
+    local agents = f.require("nanowm.agents")
+    agents.showMenu()
+    -- nanowm.core starts a Dock-orientation task on load, so the listing is the newest task.
+    local chooser, task = f.choosers[1], f.tasks[#f.tasks]
+    eq(chooser.deleted, 0, "panel stays while in use")
+    f.hs.shutdownCallback()
+    eq(chooser.deleted, 1, "panel deleted on reload")
+    eq(task.terminated, 1, "list task cancelled on reload")
+end)
+
+test("reopening the agent chooser cancels the previous list task", function(f)
+    local agents = f.require("nanowm.agents")
+    agents.showMenu()
+    local first = f.tasks[#f.tasks]
+    agents.showMenu()
+    eq(first.terminated, 1, "previous list task cancelled")
+    eq(f.choosers[1].deleted, 1, "previous panel deleted")
+end)
+
+test("a cancelled agent list cannot fill a closed or newer chooser", function(f)
+    local agents = f.require("nanowm.agents")
+    agents.showMenu()
+    local stale = f.tasks[#f.tasks]
+    f.hs.shutdownCallback()
+    eq(pcall(stale.callback, 0, "%1|working|OpenCode|proj|/tmp|Stale\n", ""), true,
+        "late callback after shutdown")
+    agents.showMenu()
+    eq(pcall(stale.callback, 0, "%1|working|OpenCode|proj|/tmp|Stale\n", ""), true,
+        "late callback after reopen")
+    local newer = f.choosers[2].options
+    eq(#newer, 1, "newer chooser keeps its own rows")
+    eq(newer[1].text, "Loading agents...", "stale listing discarded")
 end)
 
 test("a fresh floating terminal centers on the current tag's display", function(f)

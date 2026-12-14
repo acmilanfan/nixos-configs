@@ -420,6 +420,7 @@ local STATUS_ICON  = { working = "● ", confirm = "⚠ ", recent = "◉ ", idle
 local STATUS_LABEL = { working = "working", confirm = "needs input", recent = "waiting", idle = "idle" }
 
 local chooser = nil
+local listTask = nil
 
 -- Map agent-indicator states to display states
 local STATUS_MAP = {
@@ -429,38 +430,59 @@ local STATUS_MAP = {
     idle = "idle",
 }
 
+-- A reload (every `sup`) tears down this Lua state but not the chooser's AppKit panel. The
+-- handle dies with the old state, so nothing can reach the panel afterwards: ⌥A builds a
+-- second chooser next to it, Escape misses it, and even a window close button does not exist.
+-- Delete it on shutdown, and reuse the cleanup when the menu reopens so a listing that lands
+-- late cannot fill a chooser that is gone or belongs to a newer menu.
+function M.closeMenu()
+    if listTask then
+        local task = listTask
+        listTask = nil
+        if task:isRunning() then pcall(function() task:terminate() end) end
+    end
+    if chooser then
+        local panel = chooser
+        chooser = nil
+        panel:delete()
+    end
+end
+
 function M.showMenu()
     local overlay = require("nanowm.overlay")
     -- The chooser is frontmost once shown, so capture the invoking window now.
     -- focusAgent uses its title to find (and if needed move) the visible client.
     local sourceTitle = terminalTitles()
-    if chooser then chooser:delete() end
-    chooser = hs.chooser.new(function(choice)
+    M.closeMenu()
+    -- Named locally: the task callback compares it with the module handle to notice a reload
+    -- or a newer menu.
+    local menu = hs.chooser.new(function(choice)
         if not choice then return end
         if choice.uuid and choice.uuid ~= "loading" then
             M.focusAgent(choice.paneId, sourceTitle)
         end
     end)
-    chooser:width(55)
-    chooser:bgDark(true)
-    chooser:fgColor({ hex = "#FFFFFF" })
-    chooser:subTextColor({ hex = "#CCCCCC" })
-    chooser:placeholderText("Focus AI agent…")
-    chooser:searchSubText(true)
-    chooser:choices({{text = "Loading agents...", uuid = "loading"}})
-    overlay.showChooser(chooser)
+    chooser = menu
+    menu:width(55)
+    menu:bgDark(true)
+    menu:fgColor({ hex = "#FFFFFF" })
+    menu:subTextColor({ hex = "#CCCCCC" })
+    menu:placeholderText("Focus AI agent…")
+    menu:searchSubText(true)
+    menu:choices({{text = "Loading agents...", uuid = "loading"}})
+    overlay.showChooser(menu)
 
     -- ai-agent-list is the shared detection script (Nix-installed via
     -- home.packages), also used by the sketchybar popup and the tmux fzf
     -- switcher. It runs through a login shell ("-lc") so PATH comes from the
     -- user's profile; unlike the focus path, the chooser is not latency-bound.
-    hs.task.new("/bin/zsh", function(exitCode, stdOut, stdErr)
-        if not chooser:isVisible() then return end
+    listTask = hs.task.new("/bin/zsh", function(exitCode, stdOut, stdErr)
+        if menu ~= chooser or not menu:isVisible() then return end
 
         -- A missing or failing script used to read as "No AI agents running".
         if exitCode ~= 0 then
             local msg = ((stdErr or ""):match("[^\n]+") or ""):sub(1, 120)
-            chooser:choices({{
+            menu:choices({{
                 text = "ai-agent-list failed (exit " .. tostring(exitCode) .. ")",
                 subText = msg, uuid = "loading",
             }})
@@ -486,11 +508,19 @@ function M.showMenu()
         end
 
         if #choices == 0 then
-            chooser:choices({{text = "No AI agents running", uuid = "loading"}})
+            menu:choices({{text = "No AI agents running", uuid = "loading"}})
         else
-            chooser:choices(choices)
+            menu:choices(choices)
         end
-    end, {"-lc", "ai-agent-list"}):start()
+    end, {"-lc", "ai-agent-list"})
+    listTask:start()
+end
+
+-- Match NanoWM's callback chaining; a reload must not orphan a panel.
+local _prevShutdown = hs.shutdownCallback
+hs.shutdownCallback = function()
+    M.closeMenu()
+    if _prevShutdown then _prevShutdown() end
 end
 
 return M
