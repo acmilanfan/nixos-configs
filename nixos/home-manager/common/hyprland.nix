@@ -14,6 +14,9 @@ let
   hyprlock-session = pkgs.writeShellScriptBin "hyprlock-session" (
     lib.readFile ./scripts/hyprlock-session
   );
+  hypr-idle-marker = pkgs.writeShellScriptBin "hypr-idle-marker" (
+    lib.readFile ./scripts/hypr-idle-marker
+  );
   hypr-presence-lib = lib.readFile ./scripts/hypr-presence-lib;
   hyprlock-proximity = pkgs.writeShellScriptBin "hyprlock-proximity" (
     hypr-presence-lib + "\n" + lib.readFile ./scripts/hyprlock-proximity
@@ -278,6 +281,18 @@ in
 
       listener = [
         {
+          timeout = 2;
+          ignore_inhibit = true;
+          on-timeout = "${hypr-idle-marker}/bin/hypr-idle-marker mark hypridle-idle-2s";
+          on-resume = "${hypr-idle-marker}/bin/hypr-idle-marker unmark hypridle-idle-2s";
+        }
+        {
+          timeout = 60;
+          ignore_inhibit = true;
+          on-timeout = "${hypr-idle-marker}/bin/hypr-idle-marker mark hyprlock-absence-idle";
+          on-resume = "${hypr-idle-marker}/bin/hypr-idle-marker unmark hyprlock-absence-idle";
+        }
+        {
           timeout = 270;
           on-timeout = ''notify-send -u critical -t 30000 "Locking screen in 30 seconds"'';
           on-resume = "swaync-client -C --close-latest";
@@ -302,6 +317,11 @@ in
         }
       ];
     };
+  };
+
+  systemd.user.services.hypridle.Service = {
+    ExecStartPre = "${hypr-idle-marker}/bin/hypr-idle-marker clear";
+    ExecStopPost = "${hypr-idle-marker}/bin/hypr-idle-marker clear";
   };
 
   services.cliphist = {
@@ -357,6 +377,7 @@ in
     hypridle
     hyprlock
     hyprlock-session
+    hypr-idle-marker
     hypr-sleep-guard
     hypr-sleep-prepare
     hypr-resume-display

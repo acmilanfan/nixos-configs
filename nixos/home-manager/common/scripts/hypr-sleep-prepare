@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # hypridle before_sleep_cmd: lock and prepare displays while hypr-sleep-guard
-# holds the logind delay inhibitor, then release the guard only after both
-# bounded steps have completed/attempted. Total worst-case budget is
-# 1.5+0.2 + 1.0+0.2 + 0.5+0.2 = 3.6s, under logind's 5s default.
+# holds the logind delay inhibitor, clear stale input-idle markers, then
+# release the guard only after all bounded steps have completed/attempted.
+# Total worst-case budget is 1.5+0.2 + 1.0+0.2 + 0.2+0.2 + 0.5+0.2 = 4.0s,
+# under logind's 5s default.
 set -uo pipefail
 
 LOCK_TIMEOUT=${HYPR_SLEEP_LOCK_TIMEOUT:-1.5s}
 PREP_TIMEOUT=${HYPR_SLEEP_PREP_TIMEOUT:-1.0s}
+MARKER_TIMEOUT=${HYPR_SLEEP_MARKER_TIMEOUT:-0.2s}
 STOP_TIMEOUT=${HYPR_SLEEP_STOP_TIMEOUT:-0.5s}
 KILL_AFTER=${HYPR_SLEEP_KILL_AFTER:-0.2s}
 
@@ -19,6 +21,12 @@ fi
 if command -v yb-mode >/dev/null 2>&1; then
     if ! timeout --kill-after="$KILL_AFTER" "$PREP_TIMEOUT" yb-mode prepare-sleep; then
         log "yb-mode prepare-sleep failed or timed out"
+    fi
+fi
+
+if command -v hypr-idle-marker >/dev/null 2>&1; then
+    if ! timeout --kill-after="$KILL_AFTER" "$MARKER_TIMEOUT" hypr-idle-marker clear >/dev/null 2>&1; then
+        log "clearing idle markers failed or timed out"
     fi
 fi
 

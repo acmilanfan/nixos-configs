@@ -92,6 +92,16 @@ case "${TEST_YB_MODE:-ok}" in
 esac
 SH
 
+cat > "$SHIM/hypr-idle-marker" <<'SH'
+#!/usr/bin/env bash
+printf 'hypr-idle-marker %s\n' "$*" >> "$LOG"
+case "${TEST_MARKER_MODE:-ok}" in
+  ok) exit 0 ;;
+  fail) exit 1 ;;
+  hang) sleep 10 ;;
+esac
+SH
+
 cat > "$SHIM/hyprctl" <<'SH'
 #!/usr/bin/env bash
 printf 'hyprctl %s\n' "$*" >> "$LOG"
@@ -199,15 +209,21 @@ check "prepare stops guard after lock and prep" bash -c "
   [ -n \"\$lock\" ] && [ -n \"\$prep\" ] && [ -n \"\$stop\" ] && [ \"\$lock\" -lt \"\$stop\" ] && [ \"\$prep\" -lt \"\$stop\" ]"
 check "guard stop released ready state" test ! -e "$HYPR_SLEEP_GUARD_READY"
 check "prepare uses bounded timeouts" grep -Fq 'timeout --kill-after=0.2s 1.5s hyprlock-session start' "$LOG"
+check "prepare clears idle markers before guard stop" bash -c "
+  marker=\$(grep -n 'hypr-idle-marker clear' '$LOG' | head -1 | cut -d: -f1)
+  stop=\$(grep -n 'systemctl --user stop hypr-sleep-guard.service' '$LOG' | head -1 | cut -d: -f1)
+  [ -n \"\$marker\" ] && [ -n \"\$stop\" ] && [ \"\$marker\" -lt \"\$stop\" ]"
+check "prepare bounds marker clear" grep -Fq 'timeout --kill-after=0.2s 0.2s hypr-idle-marker clear' "$LOG"
 check "prepare bounds guard stop" grep -Fq 'timeout --kill-after=0.2s 0.5s systemctl --user stop hypr-sleep-guard.service' "$LOG"
 
 # --- prepare: failure still releases guard ---------------------------------
 set_lid closed
 reset_log
 touch "$HYPR_SLEEP_GUARD_READY"
-TEST_LOCK_MODE=fail TEST_YB_MODE=hang HYPR_SLEEP_PREP_TIMEOUT=0.05s \
+TEST_LOCK_MODE=fail TEST_YB_MODE=hang TEST_MARKER_MODE=fail HYPR_SLEEP_PREP_TIMEOUT=0.05s \
   HYPR_SLEEP_LOCK_TIMEOUT=0.05s HYPR_SLEEP_STOP_TIMEOUT=0.05s bash "$PREPARE" >/dev/null 2>&1
 check "failed lock still runs prepare" grep -Fq 'yb-mode prepare-sleep' "$LOG"
+check "failed marker clear still runs prepare" grep -Fq 'hypr-idle-marker clear' "$LOG"
 check "failed lock still releases guard" grep -Fq 'systemctl --user stop hypr-sleep-guard.service' "$LOG"
 check "failed lock still clears ready state" test ! -e "$HYPR_SLEEP_GUARD_READY"
 
@@ -216,8 +232,8 @@ set_lid closed
 reset_log
 touch "$HYPR_SLEEP_GUARD_READY"
 start_ns=$(date +%s%N)
-TEST_REAL_TIMEOUT=1 TEST_LOCK_MODE=hang TEST_YB_MODE=hang TEST_SYSTEMCTL_STOP_HANG=1 \
-  HYPR_SLEEP_LOCK_TIMEOUT=0.05s HYPR_SLEEP_PREP_TIMEOUT=0.05s HYPR_SLEEP_STOP_TIMEOUT=0.05s \
+TEST_REAL_TIMEOUT=1 TEST_LOCK_MODE=hang TEST_YB_MODE=hang TEST_MARKER_MODE=hang TEST_SYSTEMCTL_STOP_HANG=1 \
+  HYPR_SLEEP_LOCK_TIMEOUT=0.05s HYPR_SLEEP_PREP_TIMEOUT=0.05s HYPR_SLEEP_MARKER_TIMEOUT=0.05s HYPR_SLEEP_STOP_TIMEOUT=0.05s \
   bash "$PREPARE" >/dev/null 2>&1
 end_ns=$(date +%s%N)
 elapsed_ms=$(( (end_ns - start_ns) / 1000000 ))
@@ -227,6 +243,7 @@ check "cumulative timeout stays bounded" test "$elapsed_ms" -lt 2500
 check "default budget stays under logind deadline" bash -c '
   grep -Eq "HYPR_SLEEP_LOCK_TIMEOUT:-1\.5s" "'$PREPARE'" &&
   grep -Eq "HYPR_SLEEP_PREP_TIMEOUT:-1\.0s" "'$PREPARE'" &&
+  grep -Eq "HYPR_SLEEP_MARKER_TIMEOUT:-0\.2s" "'$PREPARE'" &&
   grep -Eq "HYPR_SLEEP_STOP_TIMEOUT:-0\.5s" "'$PREPARE'" &&
   grep -Eq "HYPR_SLEEP_KILL_AFTER:-0\.2s" "'$PREPARE'"'
 
