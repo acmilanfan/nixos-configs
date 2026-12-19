@@ -9,6 +9,9 @@
   environment.variables = {
     NIX_SYSTEM = "yogabook-gen10";
     LAPTOP_MONITOR = "eDP-2";
+    # Temporary host-side 180° workaround for the XREAL One Pro, which
+    # currently projects its image rotated 180° (set 0 after hardware reset).
+    XREAL_TRANSFORM = "2";
     WINIT_X11_SCALE_FACTOR = lib.mkForce "1.9";
     QT_SCALE_FACTOR = lib.mkForce "1.9";
     EXTRA_SCREEN_BRIGHTNESS_CMD = lib.mkForce "light -s sysfs/backlight/intel_backlight";

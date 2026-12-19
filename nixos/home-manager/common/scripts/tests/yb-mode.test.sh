@@ -37,6 +37,7 @@ export YB_MODE_SYSFS_GLOB="$WORK/wmi/*/keyboard_position"
 export YB_MODE_WVKBD="$SHIM/wvkbd-mobintl"
 export YB_MODE_LID_STATE="$WORK/lid-state"
 export YB_MODE_RESTORE_WAIT=1
+export XREAL_TRANSFORM=0
 export STATE LOG
 export PATH="$SHIM:$PATH"
 
@@ -711,7 +712,7 @@ set_xreal_y 0
 "$YB_MODE" layout >/dev/null
 check_contains "xreal position lifts the glasses above" 'position="auto-center-up"'
 check_contains "xreal position preserves the mode" 'mode="1920x1080@90"'
-check_contains "xreal position preserves the scale" 'scale=1})'
+check_contains "xreal position preserves the scale" 'scale=1, transform=0})'
 # A connector rule would stay behind for whatever is plugged into that port
 # next; match the glasses by description, like the glasses-mode host rules.
 check_contains "xreal position targets the glasses by description" 'output="desc:Nreal XREAL One Pro"'
@@ -1067,7 +1068,7 @@ check_contains "backpack moves shown special workspace to XREAL" \
   'workspace.move({ workspace = "special:demo", monitor = "DP-4" })'
 check_contains "backpack stops virtual keyboard" 'pkill -x wvkbd-mobintl'
 check_contains "backpack repositions XREAL to origin" \
-  'hl.monitor({output="desc:Nreal XREAL One Pro", mode="1920x1080@90", position="0x0", scale=1})'
+  'hl.monitor({output="desc:Nreal XREAL One Pro", mode="1920x1080@90", position="0x0", scale=1, transform=0})'
 check_contains "backpack focuses XREAL" \
   'focus({ monitor = "DP-4" })'
 check_eq "status reports backpack active" \
@@ -1891,6 +1892,64 @@ DAEMON_PID=""
 unset YB_TEST_HYPRCTL_FAIL_FILE
 rm -f "$FIXTURE_FAIL" "$RUN/backpack" "$RUN/backpack-monitors.json" "$RUN/reapply"
 backpack_monitors_both
+
+# Configured XREAL orientation workaround: transform=2 is applied even when
+# the glasses are already positioned above the top screen, and replugged
+# glasses are corrected without waiting for the 5 s position tick.
+overlay_reset
+set_lid open
+printf 'auto\n' > "$RUN/override"
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+set_signal 1
+add_xreal
+set_xreal_y -1080
+: > "$LOG"
+XREAL_TRANSFORM=2 "$YB_MODE" layout >/dev/null 2>&1
+check_contains "configured transform corrects above-screen glasses" \
+  'position="-60x-1080"'
+check_contains "configured transform is applied in monitor rule" 'transform=2'
+jq 'map(if .name == "DP-4" then .transform = 2 else . end)' \
+  "$STATE/monitors.json" > "$STATE/monitors.tmp.json" &&
+  mv "$STATE/monitors.tmp.json" "$STATE/monitors.json"
+: > "$LOG"
+XREAL_TRANSFORM=2 "$YB_MODE" layout >/dev/null 2>&1
+check_not_contains "configured transform steady state does not reapply" \
+  'output="desc:Nreal XREAL One Pro"'
+
+# A replugged XREAL with native transform 0 is corrected on the next poll.
+rm -f "$RUN/xreal-monitor"
+set_signal 0
+printf 'auto\n' > "$RUN/override"
+cp "$STATE/monitors.both.json" "$STATE/monitors.json"
+: > "$LOG"
+XREAL_TRANSFORM=2 YB_MODE_POLL_SECONDS=0.05 "$YB_MODE" daemon >/dev/null 2>&1 &
+DAEMON_PID=$!
+sleep 0.1
+# Hotplug glasses after the daemon is already running.
+set_signal 1
+: > "$LOG"
+add_xreal
+set_xreal_y -1080
+if wait_for_log 'hl.monitor({output="desc:Nreal XREAL One Pro", mode="1920x1080@90", position="-60x-1080", scale=1, transform=2})'; then
+  printf 'PASS daemon corrects replugged XREAL transform on next poll\n'
+else
+  printf 'FAIL daemon corrects replugged XREAL transform on next poll\n'
+  FAIL=1
+fi
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=""
+rm -f "$RUN/reapply"
+
+# Backpack mode applies the configured transform while positioning XREAL.
+overlay_reset
+: > "$LOG"
+XREAL_TRANSFORM=2 YB_TEST_APPLY_MONITOR_EVAL=1 daemon_once
+check_contains "backpack applies configured XREAL transform" \
+  'hl.monitor({output="desc:Nreal XREAL One Pro", mode="1920x1080@90", position="0x0", scale=1, transform=2})'
+set_lid open
+XREAL_TRANSFORM=2 YB_TEST_APPLY_MONITOR_EVAL=1 "$YB_MODE" resume-sleep >/dev/null 2>&1
+rm -rf "$RUN/backpack" "$RUN/backpack-monitors.json" "$RUN/reapply"
 
 # Status is read-only and does not publish backpack-state.
 overlay_reset

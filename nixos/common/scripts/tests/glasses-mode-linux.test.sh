@@ -18,6 +18,7 @@ trap cleanup EXIT
 
 export PATH="$SHIM:$PATH"
 export LOG
+unset XREAL_TRANSFORM
 
 cat > "$SHIM/xreal" <<'SH'
 #!/usr/bin/env bash
@@ -28,7 +29,11 @@ case "${1:-}" in
     ;;
   profile)
     if [ "${2:-}" = apply ] && [ -n "${3:-}" ]; then
-      printf 'manual: Linux host profile: hyprctl eval "TOKEN-%s" (run from your compositor config)\n' "$3"
+      if [ -n "${XREAL_TEST_HOST:-}" ]; then
+        printf 'manual: Linux host profile: %s (run from your compositor config)\n' "$XREAL_TEST_HOST"
+      else
+        printf 'manual: Linux host profile: hyprctl eval "TOKEN-%s" (run from your compositor config)\n' "$3"
+      fi
     fi
     ;;
 esac
@@ -106,6 +111,16 @@ rc=$(run_mode work)
 check_eq "work exits 0" 0 "$rc"
 check_contains "work applies work-onepro" "xreal profile apply work-onepro"
 check_contains "work runs the work host command" 'hyprctl eval "TOKEN-work-onepro"'
+
+# Linux host profile commands expand the configured XREAL orientation.
+host="hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1, transform=\${XREAL_TRANSFORM:-0}})\""
+rc=$(XREAL_TEST_HOST="$host" run_mode work)
+check_eq "unset transform host command exits 0" 0 "$rc"
+check_contains "unset XREAL_TRANSFORM defaults to native orientation" 'transform=0})'
+rc=$(XREAL_TEST_HOST="$host" XREAL_TRANSFORM=2 run_mode work)
+check_eq "configured transform host command exits 0" 0 "$rc"
+check_contains "configured XREAL_TRANSFORM=2 is passed to Hyprland" 'transform=2})'
+check_not_contains "host command expands the transform placeholder" '${XREAL_TRANSFORM'
 
 # focus maps to the comfort profile
 rc=$(run_mode focus)

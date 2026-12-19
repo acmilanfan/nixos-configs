@@ -3,7 +3,9 @@
 # `xreal profile apply <name>` sets the onboard canvas (distance, size/FOV,
 # spatial mode, stabilizer, wear detection, brightness and lens dimmer).
 # The matching host display mode is in the `host` table; `glasses-mode <mode>`
-# applies both. The Hammerspoon connect hook applies work-onepro and then
+# applies both. Linux host rules include transform=${XREAL_TRANSFORM:-0}:
+# the Yoga Book sets XREAL_TRANSFORM=2 while its One Pro projects its image
+# rotated 180 degrees; set 0 after a hardware reset restores native pose. The Hammerspoon connect hook applies work-onepro and then
 # `glasses-profile auto`, which restores the last macOS host profile rather
 # than reading this table.
 #
@@ -33,7 +35,7 @@ refresh_hz = 120
 
 [profiles.native-onepro.host]
 macos = "glasses-profile apply op-native-hidpi"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1})\""
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1, transform=${XREAL_TRANSFORM:-0}})\""
 
 # Daily work profile: 3 m and 130 in. The One Pro uses the 1600-wide
 # workspace because its 57-degree view fits the 130-inch canvas.
@@ -52,7 +54,7 @@ refresh_hz = 120
 
 [profiles.work-onepro.host]
 macos = "glasses-profile apply op-workspace"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.2})\""
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.2, transform=${XREAL_TRANSFORM:-0}})\""
 
 # Optional One Pro Reading-mode test: the OSD image mode is manual; this
 # profile sets the matching 1920x1080 1x @ 90 Hz host timing at the work canvas.
@@ -71,7 +73,7 @@ refresh_hz = 90
 
 [profiles.reading-onepro.host]
 macos = "glasses-profile apply op-reading"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@90', position='auto-center-up', scale=1})\""
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@90', position='auto-center-up', scale=1, transform=${XREAL_TRANSFORM:-0}})\""
 
 [profiles.comfort-onepro]
 model = "xreal-one-pro"
@@ -88,7 +90,7 @@ refresh_hz = 120
 
 [profiles.comfort-onepro.host]
 macos = "glasses-profile apply op-comfort"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.5})\""
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1.5, transform=${XREAL_TRANSFORM:-0}})\""
 
 [profiles.productivity-onepro]
 model = "xreal-one-pro"
@@ -105,4 +107,4 @@ refresh_hz = 120
 
 [profiles.productivity-onepro.host]
 macos = "glasses-profile apply op-native-hidpi"
-linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1})\""
+linux = "hyprctl eval \"hl.monitor({output='desc:Nreal XREAL One Pro', mode='1920x1080@120', position='auto-center-up', scale=1, transform=${XREAL_TRANSFORM:-0}})\""

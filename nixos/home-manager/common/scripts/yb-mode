@@ -17,6 +17,14 @@ WVKBD_FALLBACK_HEIGHT=${YB_MODE_WVKBD_HEIGHT:-560}
 PAD_MARGIN=${YB_MODE_PAD_MARGIN:-20}
 TOP_MONITOR=eDP-1
 BOTTOM_MONITOR=eDP-2
+# Host-side 180-degree rotation workaround for the XREAL display pose, when
+# configured (0 keeps the native orientation). The Yoga Book sets this to 2
+# because its One Pro currently projects the image rotated 180 degrees.
+XREAL_TRANSFORM=${XREAL_TRANSFORM:-0}
+case "$XREAL_TRANSFORM" in
+    0|1|2|3) ;;
+    *) XREAL_TRANSFORM=0 ;;
+esac
 LID_STATE=${YB_MODE_LID_STATE:-/proc/acpi/button/lid/LID0/state}
 RESTORE_WAIT=${YB_MODE_RESTORE_WAIT:-50}
 LOCK_WAIT=${YB_MODE_LOCK_WAIT:-5}
@@ -234,25 +242,33 @@ secondary_monitor() {
 # other; the description also carries the serial). A connector rule would
 # outlive the glasses and apply to the next monitor on that port.
 ensure_xreal_position() {
-    local mon info y w h scale hz output
-    monitor_exists "$TOP_MONITOR" || return 0
-    mon=$(xreal_monitor)
+    local mon=${1:-} info x y w h scale hz transform output position
+    [ -n "$mon" ] || mon=$(xreal_monitor)
     [ -n "$mon" ] || return 0
     info=$(hyprctl monitors -j 2>/dev/null |
-        jq -r --arg mon "$mon" '.[] | select(.name == $mon)
-            | ([.make, .model] | map(select(. != null and . != "")) | join(" ")) as $mm
-            | [.y, .width, .height, .scale, .refreshRate,
-               ("desc:" + (if $mm == "" then .description else $mm end) | @json)] | @tsv' 2>/dev/null |
-        head -n1)
+        jq -r --arg mon "$mon" --arg top "$TOP_MONITOR" '
+            ([.[] | select(.name == $top)] | length) as $has_top |
+            if $has_top == 0 then empty else
+              .[] | select(.name == $mon)
+              | ([.make, .model] | map(select(. != null and . != "")) | join(" ")) as $mm
+              | [.x, .y, .width, .height, .scale, .refreshRate, (.transform // 0),
+                 ("desc:" + (if $mm == "" then .description else $mm end) | @json)] | @tsv
+            end' 2>/dev/null | head -n1)
     [ -n "$info" ] || return 0
-    IFS=$'\t' read -r y w h scale hz output <<< "$info"
-    [ "$y" -lt 0 ] && return 0
+    IFS=$'\t' read -r x y w h scale hz transform output <<< "$info"
     [ -n "$scale" ] || return 0
     [ -n "$hz" ] || return 0
     [ -n "$output" ] || return 0
+    if [ "$y" -ge 0 ]; then
+        position="auto-center-up"
+    elif [ "${transform:-0}" != "$XREAL_TRANSFORM" ]; then
+        position="${x}x${y}"
+    else
+        return 0
+    fi
     hz=$(printf '%.6g' "$hz")
     [ -n "$hz" ] || return 0
-    hypr_eval "hl.monitor({output=$output, mode=\"${w}x${h}@${hz}\", position=\"auto-center-up\", scale=$scale})"
+    hypr_eval "hl.monitor({output=$output, mode=\"${w}x${h}@${hz}\", position=\"$position\", scale=$scale, transform=$XREAL_TRANSFORM})"
 }
 
 # The pad is a layer surface, but a window can still be sent to eDP-2 by a
@@ -503,21 +519,21 @@ internal_shutdown_verified() {
 }
 
 ensure_xreal_backpack_position() {
-    local mon=$1 info x y w h scale hz output
+    local mon=$1 info x y w h scale hz transform output
     info=$(hyprctl monitors -j 2>/dev/null |
         jq -r --arg mon "$mon" '.[] | select(.name == $mon)
             | ([.make, .model] | map(select(. != null and . != "")) | join(" ")) as $mm
-            | [.x, .y, .width, .height, .scale, .refreshRate,
+            | [.x, .y, .width, .height, .scale, .refreshRate, (.transform // 0),
                ("desc:" + (if $mm == "" then .description else $mm end) | @json)] | @tsv' 2>/dev/null |
         head -n1)
     [ -n "$info" ] || return 0
-    IFS=$'\t' read -r x y w h scale hz output <<< "$info"
-    [ "$x" -eq 0 ] && [ "$y" -eq 0 ] && return 0
+    IFS=$'\t' read -r x y w h scale hz transform output <<< "$info"
+    [ "$x" -eq 0 ] && [ "$y" -eq 0 ] && [ "${transform:-0}" = "$XREAL_TRANSFORM" ] && return 0
     [ -n "$scale" ] || return 0
     [ -n "$hz" ] || return 0
     hz=$(printf '%.6g' "$hz")
     [ -n "$hz" ] || return 0
-    hypr_eval "hl.monitor({output=$output, mode=\"${w}x${h}@${hz}\", position=\"0x0\", scale=$scale})"
+    hypr_eval "hl.monitor({output=$output, mode=\"${w}x${h}@${hz}\", position=\"0x0\", scale=$scale, transform=$XREAL_TRANSFORM})"
 }
 
 acquire_overlay_lock() {
@@ -1239,12 +1255,17 @@ run_daemon() {
         esac
         enforce_bank "$mode"
         # The host commands and apply_layout place the glasses; a reload can
-        # move them back to the right. Checking every 5 s avoids spawning
-        # three hyprctl processes on every poll.
-        position_tick=$((position_tick + 1))
-        if [ "$position_tick" -ge 10 ]; then
-            ensure_xreal_position
-            position_tick=0
+        # move them back to the right. Reassert a configured orientation every
+        # poll (fast after replug), while native orientation keeps the slower
+        # 5 s position check to avoid extra queries.
+        if [ "$XREAL_TRANSFORM" != 0 ]; then
+            [ -n "$xreal" ] && ensure_xreal_position "$xreal"
+        else
+            position_tick=$((position_tick + 1))
+            if [ "$position_tick" -ge 10 ]; then
+                ensure_xreal_position "$xreal"
+                position_tick=0
+            fi
         fi
 
         previous_signal=$signal

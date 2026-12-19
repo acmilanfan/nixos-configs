@@ -35,6 +35,9 @@ in
       Environment = [
         "PATH=${ybModePath}"
         "YB_MODE_KEYBOARD_PERCENT=58"
+        # Temporary host-side 180° workaround for this XREAL One Pro unit,
+        # which currently projects its image rotated 180°.
+        "XREAL_TRANSFORM=2"
       ];
       Restart = "on-failure";
       RestartSec = 2;

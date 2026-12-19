@@ -63,9 +63,11 @@ check_eq "every Linux host line has eval, position and One Pro" 0 "$bad_lines"
 
 check_eq "one 90 Hz host command" 1 "$(grep '^linux = ' "$FILE" | grep -c '@90' || true)"
 check_eq "four 120 Hz host commands" 4 "$(grep '^linux = ' "$FILE" | grep -c '@120' || true)"
-check_eq "three scale-1 host commands" 3 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1})' || true)"
-check_eq "one 1.2 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.2})' || true)"
-check_eq "one 1.5 host command" 1 "$(grep '^linux = ' "$FILE" | grep -c 'scale=1.5})' || true)"
+check_eq "three scale-1 host commands" 3 "$(grep '^linux = ' "$FILE" | grep -Fc 'scale=1, transform=${XREAL_TRANSFORM:-0}})' || true)"
+check_eq "one 1.2 host command" 1 "$(grep '^linux = ' "$FILE" | grep -Fc 'scale=1.2, transform=${XREAL_TRANSFORM:-0}})' || true)"
+check_eq "one 1.5 host command" 1 "$(grep '^linux = ' "$FILE" | grep -Fc 'scale=1.5, transform=${XREAL_TRANSFORM:-0}})' || true)"
+bad_transform=$(grep '^linux = ' "$FILE" | grep -Fvc 'transform=${XREAL_TRANSFORM:-0}' || true)
+check_eq "every Linux command has configurable XREAL transform" 0 "$bad_transform"
 
 bad_onepro=$(grep '^linux = ' "$FILE" | grep 'desc:Nreal XREAL One Pro' | grep -vc "1920x1080" || true)
 check_eq "all One Pro commands use 1920x1080" 0 "$bad_onepro"
