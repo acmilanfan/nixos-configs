@@ -14,11 +14,12 @@ let
   hyprlock-session = pkgs.writeShellScriptBin "hyprlock-session" (
     lib.readFile ./scripts/hyprlock-session
   );
+  hypr-presence-lib = lib.readFile ./scripts/hypr-presence-lib;
   hyprlock-proximity = pkgs.writeShellScriptBin "hyprlock-proximity" (
-    lib.readFile ./scripts/hyprlock-proximity
+    hypr-presence-lib + "\n" + lib.readFile ./scripts/hyprlock-proximity
   );
   hyprlock-absence = pkgs.writeShellScriptBin "hyprlock-absence" (
-    lib.readFile ./scripts/hyprlock-absence
+    hypr-presence-lib + "\n" + lib.readFile ./scripts/hyprlock-absence
   );
   hypr-suspend-if-no-ssh = pkgs.writeShellScriptBin "hypr-suspend-if-no-ssh" (
     lib.readFile ./scripts/hypr-suspend-if-no-ssh

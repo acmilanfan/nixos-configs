@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+if ! declare -F discover_prox_sensors >/dev/null 2>&1; then
+  # shellcheck source=hypr-presence-lib
+  source "$(dirname "${BASH_SOURCE[0]}")/hypr-presence-lib"
+fi
 # Lock the session after the proximity sensors report absence.
 #
 # "Already locked" comes from `hyprctl locked`, not from a hyprlock process:

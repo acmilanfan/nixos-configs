@@ -1,0 +1,121 @@
+# Shared presence-sensor and monotonic-time helpers for hyprlock-absence and
+# hyprlock-proximity. Sourced by those scripts; concatenated into their Nix
+# writeShellScriptBin definitions.
+
+# discover_prox_sensors <override1> <override2> <iio_glob>
+# Sets PROX_SENSORS to in_proximity0_raw paths for IIO devices named "prox", or
+# to the non-empty explicit overrides. Returns non-zero when nothing was found
+# or none of the discovered paths exists at startup.
+discover_prox_sensors() {
+  local override1=${1:-} override2=${2:-} iio_glob=${3:-}
+  local dev name path any_exists=0
+
+  PROX_SENSORS=()
+  if [ -n "$override1" ] || [ -n "$override2" ]; then
+    [ -n "$override1" ] && PROX_SENSORS+=("$override1")
+    [ -n "$override2" ] && PROX_SENSORS+=("$override2")
+  else
+    # shellcheck disable=SC2086
+    for dev in $iio_glob; do
+      [ -d "$dev" ] || continue
+      [ -r "$dev/name" ] || continue
+      name=$(<"$dev/name") || continue
+      [ "$name" = "prox" ] || continue
+      PROX_SENSORS+=("$dev/in_proximity0_raw")
+    done
+  fi
+
+  [ "${#PROX_SENSORS[@]}" -gt 0 ] || return 1
+  for path in "${PROX_SENSORS[@]}"; do
+    if [ -e "$path" ]; then
+      any_exists=1
+      break
+    fi
+  done
+  [ "$any_exists" -eq 1 ]
+}
+
+# presence_state -> present | absent | unknown
+# Valid decimal non-zero values are present, all-zero decimal values absent,
+# unreadable/missing/non-numeric values unknown. Present wins over unknown.
+presence_state() {
+  local path value present=0 unknown=0
+
+  for path in "${PROX_SENSORS[@]}"; do
+    if [ ! -r "$path" ]; then
+      unknown=1
+      continue
+    fi
+    if ! value=$(<"$path"); then
+      unknown=1
+      continue
+    fi
+    case "$value" in
+      ''|*[!0-9]*)
+        unknown=1
+        ;;
+      *)
+        if [ -n "${value//0/}" ]; then
+          present=1
+        fi
+        ;;
+    esac
+  done
+
+  if [ "$present" -eq 1 ]; then
+    printf 'present\n'
+  elif [ "$unknown" -eq 1 ]; then
+    printf 'unknown\n'
+  else
+    printf 'absent\n'
+  fi
+}
+
+# lock_state -> true | false | unknown
+lock_state() {
+  local out rc
+  out=$(hyprctl locked 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  case "$out" in
+    true) printf 'true\n' ;;
+    false) printf 'false\n' ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# now_ms -> monotonic milliseconds from /proc/uptime, or a deterministic fake
+# clock file for tests (digit-only integer milliseconds).
+now_ms() {
+  local raw up sec frac
+  if [ -n "${HYPR_PRESENCE_NOW_FILE:-}" ]; then
+    if [ -r "$HYPR_PRESENCE_NOW_FILE" ] &&
+      raw=$(<"$HYPR_PRESENCE_NOW_FILE") &&
+      [[ "$raw" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$raw"
+      return 0
+    fi
+    printf 'hypr-presence-lib: invalid fake clock file: %s\n' "$HYPR_PRESENCE_NOW_FILE" >&2
+    return 1
+  fi
+
+  if read -r up _ < /proc/uptime 2>/dev/null; then
+    sec=${up%%.*}
+    if [[ "$up" == *.* ]]; then
+      frac=${up#*.}
+    else
+      frac=
+    fi
+    frac="${frac}000"
+    frac=${frac:0:3}
+    if [[ "$sec" =~ ^[0-9]+$ && "$frac" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' $((10#$sec * 1000 + 10#$frac))
+      return 0
+    fi
+  fi
+
+  printf '%s\n' $(( $(date +%s) * 1000 ))
+}
