@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Hold a logind delay sleep inhibitor while awake so hypr-sleep-prepare can
+# finish session locking and panel shutdown before suspend proceeds. The
+# ready file is created only after systemd-inhibit has acquired the lock.
+set -uo pipefail
+
+READY=${HYPR_SLEEP_GUARD_READY:-${XDG_RUNTIME_DIR:-/tmp}/hypr-sleep-guard.ready}
+INHIBIT=${HYPR_SLEEP_GUARD_INHIBIT:-systemd-inhibit}
+
+rm -f "$READY"
+"$INHIBIT" --what=sleep --mode=delay \
+    --who=hypr-sleep-guard \
+    --why="Hold suspend until session lock and display preparation finish" \
+    bash -c 'touch "$1"; exec sleep infinity' _ "$READY" &
+child=$!
+
+cleanup() {
+    rm -f "$READY"
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+}
+on_term() {
+    cleanup
+    exit 0
+}
+trap cleanup EXIT
+trap on_term TERM INT
+
+wait "$child"

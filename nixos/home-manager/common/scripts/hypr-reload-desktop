@@ -34,7 +34,7 @@ if systemctl --user is-enabled --quiet quickshell-shell.service 2>/dev/null; the
     hash_file="${XDG_RUNTIME_DIR:-/tmp}/quickshell-qml.sha256"
     current=""
     if [ -d "$qml_dir" ]; then
-        current=$(cat "$qml_dir"/*.qml 2>/dev/null | sha256sum | cut -d' ' -f1)
+        current=$(cat "$qml_dir"/*.qml "$qml_dir"/*.js 2>/dev/null | sha256sum | cut -d' ' -f1)
     fi
     previous=$(cat "$hash_file" 2>/dev/null || true)
 
@@ -70,9 +70,61 @@ fi
 # 3. Reload Hyprland configuration
 hyprctl reload 2>/dev/null || true
 
-# 4. Restore the saved display profile (hyprctl reload resets monitor layout)
-sleep 1
-hypr-profile restore 2>/dev/null || true
+# 4. Restore the saved display profile, unless yb-mode's lid overlay owns
+# outputs. Reload can re-enable internal panels or disable XREAL via the
+# saved profile; while latched or closed, never apply that profile and
+# synchronously reassert the overlay instead of waiting for the daemon poll.
+LID_STATE=${HYPR_RELOAD_LID_STATE:-/proc/acpi/button/lid/LID0/state}
+YB_RUNTIME=${YB_MODE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/yb-mode}
+lid_closed() {
+    [ -r "$LID_STATE" ] && grep -q '^state:[[:space:]]*closed' "$LID_STATE" 2>/dev/null
+}
+backpack_latched() {
+    [ -f "$YB_RUNTIME/backpack" ]
+}
+reassert_overlay() {
+    if lid_closed; then
+        yb-mode prepare-sleep 2>/dev/null || true
+    else
+        yb-mode resume-sleep 2>/dev/null || true
+    fi
+}
+
+if command -v yb-mode >/dev/null 2>&1 && { backpack_latched || lid_closed; }; then
+    reassert_overlay
+else
+    sleep 1
+    if ! command -v yb-mode >/dev/null 2>&1; then
+        if [ -f "$HOME/.cache/hypr-layout" ]; then
+            hypr-profile restore 2>/dev/null || true
+        fi
+    else
+        mkdir -p "$YB_RUNTIME" 2>/dev/null || true
+        # Serialize the recheck and profile restore with yb-mode's overlay
+        # lock; the lid can close during the one-second settle delay above.
+        profile_rc=0
+        (
+            flock -w 5 8 2>/dev/null || exit 21
+            if backpack_latched || lid_closed; then
+                exit 20
+            fi
+            # Missing cache makes `hypr-profile restore` open an interactive
+            # selector; never hold the overlay lock (or block reload) for that.
+            if [ -f "$HOME/.cache/hypr-layout" ]; then
+                hypr-profile restore 2>/dev/null || true
+            fi
+        ) 8>"$YB_RUNTIME/backpack.lock" || profile_rc=$?
+        if [ "$profile_rc" -eq 20 ]; then
+            # Overlay state appeared while waiting for the settle delay/lock.
+            reassert_overlay
+        elif [ "$profile_rc" -ne 0 ]; then
+            printf 'hypr-reload-desktop: overlay lock unavailable; skipping profile restore\n' >&2
+        elif backpack_latched || lid_closed; then
+            # The lid closed during profile application; reassert immediately.
+            reassert_overlay
+        fi
+    fi
+fi
 
 # 5. Apply the current hyprsunset temperature profile (tint only).
 sleep 0.5

@@ -7,11 +7,20 @@ set -uo pipefail
 
 SENSOR1=${HYPRLOCK_ABSENCE_SENSOR1:-/sys/bus/iio/devices/iio:device1/in_proximity0_raw}
 SENSOR2=${HYPRLOCK_ABSENCE_SENSOR2:-/sys/bus/iio/devices/iio:device2/in_proximity0_raw}
+LID_STATE=${HYPRLOCK_ABSENCE_LID_STATE:-/proc/acpi/button/lid/LID0/state}
 LOCK_DELAY=${HYPRLOCK_ABSENCE_DELAY:-5}
 POLL=${HYPRLOCK_ABSENCE_POLL:-0.5}
 MAX_ITERATIONS=${HYPRLOCK_ABSENCE_MAX_ITERATIONS:-0}
 
 locked() { [ "$(hyprctl locked 2>/dev/null)" = "true" ]; }
+
+# A closed lid covers the HPS sensors, so their absence readings are
+# meaningless; lid-close suspend is handled by logind, and backpack use via
+# external glasses must not trigger the absence locker.
+lid_closed() {
+  [ -r "$LID_STATE" ] || return 1
+  grep -q '^state:[[:space:]]*closed' "$LID_STATE" 2>/dev/null
+}
 
 presence() {
   local a=0 b=0
@@ -34,6 +43,9 @@ while :; do
     absent_since=0
   elif systemctl --user is-active --quiet hypr-idle-inhibit.service; then
     # Manual idle inhibitor active: the user asked not to be locked.
+    absent_since=0
+  elif lid_closed; then
+    # Closed lid: don't lock on sensor absence (backpack/external screen).
     absent_since=0
   else
     state=$(presence)

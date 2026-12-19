@@ -60,8 +60,14 @@ SH
 cat > "$SHIM/hyprlock" <<'SH'
 #!/usr/bin/env bash
 printf 'hyprlock\n' >> "$LOG"
-sleep 0.05
+if [ -n "${HYPRLOCK_STUB_STARTED:-}" ]; then
+  touch "$HYPRLOCK_STUB_STARTED"
+fi
+sleep "${HYPRLOCK_STUB_DELAY:-0.05}"
 printf 'true\n' > "$STATE/locked"
+if [ -n "${HYPRLOCK_STUB_DONE:-}" ]; then
+  touch "$HYPRLOCK_STUB_DONE"
+fi
 SH
 
 cat > "$SHIM/wtype" <<'SH'
@@ -208,6 +214,30 @@ else
   no "start works from a TTY without a Hyprland environment"
 fi
 export HYPRLAND_INSTANCE_SIGNATURE=test-sig
+
+reset_state
+if start_stale; then
+  # An outer timeout models hypr-sleep-prepare's bounded waiter expiring while
+  # the locker is still starting; the detached locker must survive.
+  outer_rc=0
+  HYPRLOCK_STUB_DELAY=1.2 HYPRLOCK_STUB_STARTED="$STATE/locker-started" \
+    HYPRLOCK_STUB_DONE="$STATE/locker-done" HYPRLOCK_START_TIMEOUT=5 \
+    timeout --kill-after=0.1s 0.6s "$SCRIPT_DIR/hyprlock-session" start >/dev/null 2>&1 || outer_rc=$?
+  for _ in $(seq 1 150); do
+    [ -e "$STATE/locker-done" ] && break
+    sleep 0.02
+  done
+  if [ "$outer_rc" -ne 0 ] && [ -e "$STATE/locker-started" ] &&
+    [ -e "$STATE/locker-done" ] && [ "$(cat "$STATE/locked")" = true ] &&
+    ! pgrep -x hl-test >/dev/null; then
+    ok "timed-out waiter still reaps stale locker and detaches slow locker"
+  else
+    no "timed-out waiter still reaps stale locker and detaches slow locker"
+  fi
+  reap_stale
+else
+  no "timed-out waiter still reaps stale locker and detaches slow locker (could not start fixture)"
+fi
 
 echo "== hyprlock-proximity =="
 

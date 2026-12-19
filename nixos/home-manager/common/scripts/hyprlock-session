@@ -91,7 +91,9 @@ reap_stale() {
 launch() {
   # Close the start-lock fd for hyprlock: an inherited copy would hold the
   # flock for as long as hyprlock runs, so `restart` could never get it.
-  "$BIN" 9>&- &
+  # Detach into a new session too: a caller's timeout may kill this bounded
+  # waiter/process group, but must not kill a locker that is still starting.
+  setsid --fork "$BIN" 9>&- &
   if wait_locked; then
     return 0
   fi

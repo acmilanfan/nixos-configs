@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# hypridle before_sleep_cmd: lock and prepare displays while hypr-sleep-guard
+# holds the logind delay inhibitor, then release the guard only after both
+# bounded steps have completed/attempted. Total worst-case budget is
+# 1.5+0.2 + 1.0+0.2 + 0.5+0.2 = 3.6s, under logind's 5s default.
+set -uo pipefail
+
+LOCK_TIMEOUT=${HYPR_SLEEP_LOCK_TIMEOUT:-1.5s}
+PREP_TIMEOUT=${HYPR_SLEEP_PREP_TIMEOUT:-1.0s}
+STOP_TIMEOUT=${HYPR_SLEEP_STOP_TIMEOUT:-0.5s}
+KILL_AFTER=${HYPR_SLEEP_KILL_AFTER:-0.2s}
+
+log() { printf 'hypr-sleep-prepare: %s\n' "$*" >&2; }
+
+if ! timeout --kill-after="$KILL_AFTER" "$LOCK_TIMEOUT" hyprlock-session start; then
+    log "hyprlock-session start failed or timed out"
+fi
+
+if command -v yb-mode >/dev/null 2>&1; then
+    if ! timeout --kill-after="$KILL_AFTER" "$PREP_TIMEOUT" yb-mode prepare-sleep; then
+        log "yb-mode prepare-sleep failed or timed out"
+    fi
+fi
+
+if ! timeout --kill-after="$KILL_AFTER" "$STOP_TIMEOUT" systemctl --user stop hypr-sleep-guard.service; then
+    log "stopping hypr-sleep-guard failed or timed out"
+fi
+exit 0

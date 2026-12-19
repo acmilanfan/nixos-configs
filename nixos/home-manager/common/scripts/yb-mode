@@ -17,17 +17,65 @@ WVKBD_FALLBACK_HEIGHT=${YB_MODE_WVKBD_HEIGHT:-560}
 PAD_MARGIN=${YB_MODE_PAD_MARGIN:-20}
 TOP_MONITOR=eDP-1
 BOTTOM_MONITOR=eDP-2
+LID_STATE=${YB_MODE_LID_STATE:-/proc/acpi/button/lid/LID0/state}
+RESTORE_WAIT=${YB_MODE_RESTORE_WAIT:-50}
+LOCK_WAIT=${YB_MODE_LOCK_WAIT:-5}
+MONITOR_QUERY_TIMEOUT=${YB_MODE_MONITOR_TIMEOUT:-0.4s}
+EVAL_TIMEOUT=${YB_MODE_EVAL_TIMEOUT:-0.8s}
+SHUTDOWN_DEADLINE_MS=${YB_MODE_SHUTDOWN_DEADLINE_MS:-400}
+SHUTDOWN_SLEEP=${YB_MODE_SHUTDOWN_SLEEP:-0.05}
 # eDP-2 must always own a workspace, or Hyprland creates a new numeric one
 # there. This named workspace is the anchor for the touchpad window; it is
 # never part of the 1-20 key/bar banks and is garbage-collected when empty
 # and inactive after returning to dual-screen mode.
 PAD_WORKSPACE=yb-pad
 XREAL_STATE="$STATE_DIR/xreal-monitor"
+BACKPACK_FILE="$STATE_DIR/backpack"
+BACKPACK_STATE_FILE="$STATE_DIR/backpack-state"
+BACKPACK_MONITORS="$STATE_DIR/backpack-monitors.json"
+BACKPACK_LOCK="$STATE_DIR/backpack.lock"
+REAPPLY_FILE="$STATE_DIR/reapply"
 
-mkdir -p "$STATE_DIR"
+mkdir -p "$STATE_DIR" || exit 1
 SIGNAL_FILE="$STATE_DIR/signal"
 MODE_FILE="$STATE_DIR/mode"
 OVERRIDE_FILE="$STATE_DIR/override"
+
+write_file_checked() {
+    local path=$1 content=$2
+    if ! printf '%s\n' "$content" > "$path"; then
+        printf 'yb-mode: failed to write %s\n' "$path" >&2
+        return 1
+    fi
+    return 0
+}
+
+write_atomic_checked() {
+    local path=$1 content=$2 tmp="${1}.tmp.$$"
+    if ! printf '%s\n' "$content" > "$tmp"; then
+        rm -f "$tmp" 2>/dev/null || true
+        printf 'yb-mode: failed to write %s\n' "$tmp" >&2
+        return 1
+    fi
+    if ! mv -T "$tmp" "$path"; then
+        rm -f "$tmp" 2>/dev/null || true
+        printf 'yb-mode: failed to publish %s\n' "$path" >&2
+        return 1
+    fi
+    return 0
+}
+
+publish_backpack_state() {
+    write_file_checked "$BACKPACK_STATE_FILE" "$1"
+}
+
+sync_backpack_state() {
+    if [ -f "$BACKPACK_FILE" ]; then
+        publish_backpack_state active
+    else
+        publish_backpack_state inactive
+    fi
+}
 
 read_signal() {
     local file value
@@ -55,6 +103,18 @@ default_mode() {
     case "$1" in
         1|2) echo laptop ;;
         *) echo dual ;;
+    esac
+}
+
+read_lid() {
+    local line state=open
+    if [ -r "$LID_STATE" ]; then
+        line=$(sed -n 's/^state:[[:space:]]*//p' "$LID_STATE" 2>/dev/null | head -n1)
+        [ -n "$line" ] && state=$line
+    fi
+    case "$state" in
+        closed) echo closed ;;
+        *) echo open ;;
     esac
 }
 
@@ -116,7 +176,7 @@ spawn_detached() {
     if hyprctl eval "hl.exec_cmd([[$cmd]])" >/dev/null 2>&1; then
         return 0
     fi
-    nohup "$@" >/dev/null 2>&1 &
+    nohup "$@" >/dev/null 2>&1 9>&- &
 }
 
 focus_monitor() {
@@ -222,6 +282,409 @@ move_special_workspace_to_top() {
     [ -n "$name" ] || return 0
     quoted=$(printf '%s' "$name" | jq -Rr @json)
     hypr_eval "hl.dispatch(hl.dsp.workspace.move({ workspace = $quoted, monitor = \"$TOP_MONITOR\" }))"
+}
+
+# --- Lid-closed overlay / backpack helpers --------------------------------
+# Checked Hyprland eval for state transitions. hypr_eval suppresses failures
+# for best-effort layout tuning; these writes must be known to have succeeded
+# before state is removed.
+
+hypr_eval_checked() {
+    local out
+    if out=$(timeout --kill-after=0.1s "$EVAL_TIMEOUT" hyprctl eval "$1" 2>&1); then
+        return 0
+    fi
+    printf 'yb-mode: hyprctl eval failed: %s\n' "$out" >&2
+    return 1
+}
+
+query_monitors_all() {
+    timeout --kill-after=0.1s "$MONITOR_QUERY_TIMEOUT" hyprctl monitors all -j 2>/dev/null
+}
+
+query_active_monitors_valid() {
+    local raw
+    raw=$(timeout --kill-after=0.1s "$MONITOR_QUERY_TIMEOUT" hyprctl monitors -j 2>/dev/null) || return 1
+    printf '%s\n' "$raw" | jq -ce '
+      if type != "array" or any(.[];
+          type != "object" or
+          ((.name | type) != "string") or ((.name | length) == 0) or
+          (.disabled == true)
+        ) then error("invalid active monitor list")
+      else . end
+    ' 2>/dev/null
+}
+
+active_internal_monitor_names() {
+    local raw
+    raw=$(query_active_monitors_valid) || return 1
+    printf '%s\n' "$raw" | jq -ce '
+      [.[] | select(.name == "eDP-1" or .name == "eDP-2") | .name] | unique
+    ' 2>/dev/null
+}
+
+backpack_snapshot_valid() {
+    local file=${1:-$BACKPACK_MONITORS}
+    [ -r "$file" ] || return 1
+    jq -e '
+      type == "array" and length == 2 and
+      ([.[].name] | sort) == ["eDP-1", "eDP-2"] and
+      all(.[];
+        ((.name == "eDP-1") or (.name == "eDP-2")) and
+        if .disabled == true then true
+        elif .disabled == false then
+          (.width | type) == "number" and .width > 0 and
+          (.height | type) == "number" and .height > 0 and
+          (.refreshRate | type) == "number" and .refreshRate > 0 and
+          (.x | type) == "number" and (.y | type) == "number" and
+          (.scale | type) == "number" and .scale > 0 and
+          ((.transform // 0) | type) == "number"
+        else false end)
+    ' "$file" >/dev/null 2>&1
+}
+
+internal_monitor_snapshot() {
+    local raw
+    raw=$(query_monitors_all) || return 1
+    printf '%s\n' "$raw" | jq -ce '
+      if type != "array" then error("monitors not array") else . end |
+      map(select(type == "object" and (.name == "eDP-1" or .name == "eDP-2"))) as $internal |
+      if ([ $internal[].name ] | sort) != ["eDP-1", "eDP-2"] then
+        error("incomplete internal monitor enumeration")
+      elif any($internal[];
+          if .disabled == true then false
+          elif .disabled == false then (
+            (.width | type) != "number" or .width <= 0 or
+            (.height | type) != "number" or .height <= 0 or
+            (.refreshRate | type) != "number" or .refreshRate <= 0 or
+            (.x | type) != "number" or (.y | type) != "number" or
+            (.scale | type) != "number" or .scale <= 0 or
+            (((.transform // 0) | type) != "number")
+          ) else true end
+        ) then error("partial internal monitor snapshot")
+      else
+        [ $internal[] |
+          if .disabled == true then {name, disabled: true}
+          else {name, disabled: false, width, height, refreshRate, x, y, scale,
+            transform: (.transform // 0)}
+          end
+        ]
+      end
+    ' 2>/dev/null
+}
+
+internal_monitors_restored() {
+    local active
+    active=$(query_active_monitors_valid) || return 1
+    printf '%s\n' "$active" | jq -e --slurpfile saved "$BACKPACK_MONITORS" '
+      . as $active |
+      if ($saved[0] | type) != "array" or ($saved[0] | length) != 2 then false
+      else
+        ($saved[0] | map(select(.disabled == false))) as $expected |
+        ($saved[0] | map(select(.disabled == true) | .name)) as $disabled |
+        (all($disabled[]; . as $name | any($active[]; .name == $name) | not)) and
+        all($expected[]; . as $s |
+          any($active[];
+            .name == $s.name and .disabled != true and
+            .width == $s.width and .height == $s.height and
+            .x == $s.x and .y == $s.y and
+            (((.scale - $s.scale) | if . < 0 then -. else . end)) < 0.001 and
+            (((.refreshRate - $s.refreshRate) | if . < 0 then -. else . end)) < 0.01 and
+            ((.transform // 0) == ($s.transform // 0))
+          )
+        )
+      end
+    ' >/dev/null 2>&1
+}
+
+apply_snapshot_restore() {
+    local name w h hz x y scale transform active mon
+    while IFS=$'\t' read -r name w h hz x y scale transform; do
+        [ -n "$name" ] || continue
+        hz=$(printf '%.6g' "$hz")
+        [ -n "$hz" ] || continue
+        hypr_eval_checked "hl.monitor({output=\"$name\",mode=\"${w}x${h}@${hz}\",position=\"${x}x${y}\",scale=$scale,transform=${transform:-0},disabled=false})" || true
+    done < <(jq -r '.[] | select(.disabled == false) | [.name, .width, .height, .refreshRate, .x, .y, .scale, (.transform // 0)] | @tsv' "$BACKPACK_MONITORS" 2>/dev/null)
+
+    # A compositor reload can re-enable a monitor that was disabled in the
+    # saved layout. Put it back to its recorded disabled state explicitly.
+    if active=$(active_internal_monitor_names); then
+        while IFS= read -r mon; do
+            [ -n "$mon" ] || continue
+            if jq -e --arg m "$mon" \
+                'any(.[]; .name == $m and .disabled == true)' \
+                "$BACKPACK_MONITORS" >/dev/null 2>&1; then
+                hypr_eval_checked "hl.monitor({output=\"$mon\",disabled=true})" || true
+            fi
+        done < <(printf '%s\n' "$active" | jq -r '.[]' 2>/dev/null)
+    fi
+}
+
+restore_internal_monitors() {
+    local attempt=0
+    backpack_snapshot_valid || return 1
+    while :; do
+        apply_snapshot_restore
+        if internal_monitors_restored; then
+            return 0
+        fi
+        [ "$attempt" -ge "$RESTORE_WAIT" ] && break
+        sleep 0.1
+        attempt=$((attempt + 1))
+    done
+    return 1
+}
+
+backpack_rules_ok() {
+    local xreal=$1
+    hyprctl workspacerules -j 2>/dev/null |
+        jq -e --arg xreal "$xreal" '
+          ([.[] | select((.workspaceString | test("^([1-9]|1[0-9]|20)$")) and .monitor == $xreal)] | length) >= 20 and
+          ([.[] | select((.workspaceString | test("^([1-9]|1[0-9]|20)$")) and .monitor != $xreal)] | length) == 0
+        ' >/dev/null 2>&1
+}
+
+set_backpack_rules() {
+    hypr_eval "for i=1,20 do hl.workspace_rule({ workspace = tostring(i), monitor = \"$1\" }) end"
+}
+
+move_internal_specials() {
+    local xreal=$1 mon name quoted
+    for mon in "$TOP_MONITOR" "$BOTTOM_MONITOR"; do
+        name=$(monitor_special_workspace "$mon")
+        [ -n "$name" ] || continue
+        quoted=$(printf '%s' "$name" | jq -Rr @json)
+        hypr_eval "hl.dispatch(hl.dsp.workspace.move({ workspace = $quoted, monitor = \"$xreal\" }))"
+    done
+}
+
+move_internal_workspaces() {
+    local xreal=$1 id
+    for id in $(hyprctl workspaces -j 2>/dev/null |
+        jq -r '.[] | select((.monitor == "eDP-1" or .monitor == "eDP-2") and ((.id // 0) > 0)) | .id' 2>/dev/null); do
+        move_workspace "$id" "$xreal"
+    done
+}
+
+disable_active_internal_monitors() {
+    local active mon start_ms now_ms
+    if ! backpack_snapshot_valid; then
+        printf 'yb-mode: refusing to disable outputs without a valid snapshot\n' >&2
+        return 2
+    fi
+    if ! active=$(active_internal_monitor_names); then
+        printf 'yb-mode: could not enumerate active monitors; keeping state for retry\n' >&2
+        return 2
+    fi
+    for mon in $(printf '%s\n' "$active" | jq -r '.[]' 2>/dev/null); do
+        hypr_eval_checked "hl.monitor({output=\"$mon\",disabled=true})" || return 1
+    done
+    start_ms=$(date +%s%3N 2>/dev/null || echo 0)
+    while :; do
+        if internal_shutdown_verified; then
+            return 0
+        fi
+        if [ "$start_ms" != 0 ]; then
+            now_ms=$(date +%s%3N 2>/dev/null || echo "$start_ms")
+            if [ $((now_ms - start_ms)) -ge "$SHUTDOWN_DEADLINE_MS" ]; then
+                break
+            fi
+        fi
+        sleep "$SHUTDOWN_SLEEP"
+    done
+    printf 'yb-mode: internal outputs still active after disable; keeping state for retry\n' >&2
+    return 2
+}
+
+internal_shutdown_verified() {
+    local names
+    names=$(active_internal_monitor_names) || return 1
+    [ "$names" = "[]" ]
+}
+
+ensure_xreal_backpack_position() {
+    local mon=$1 info x y w h scale hz output
+    info=$(hyprctl monitors -j 2>/dev/null |
+        jq -r --arg mon "$mon" '.[] | select(.name == $mon)
+            | ([.make, .model] | map(select(. != null and . != "")) | join(" ")) as $mm
+            | [.x, .y, .width, .height, .scale, .refreshRate,
+               ("desc:" + (if $mm == "" then .description else $mm end) | @json)] | @tsv' 2>/dev/null |
+        head -n1)
+    [ -n "$info" ] || return 0
+    IFS=$'\t' read -r x y w h scale hz output <<< "$info"
+    [ "$x" -eq 0 ] && [ "$y" -eq 0 ] && return 0
+    [ -n "$scale" ] || return 0
+    [ -n "$hz" ] || return 0
+    hz=$(printf '%.6g' "$hz")
+    [ -n "$hz" ] || return 0
+    hypr_eval "hl.monitor({output=$output, mode=\"${w}x${h}@${hz}\", position=\"0x0\", scale=$scale})"
+}
+
+acquire_overlay_lock() {
+    exec 9>"$BACKPACK_LOCK" || return 1
+    if flock -w "$LOCK_WAIT" 9; then
+        return 0
+    fi
+    exec 9>&- || true
+    return 1
+}
+
+release_overlay_lock() {
+    flock -u 9 2>/dev/null || true
+    exec 9>&- || true
+}
+
+remove_snapshot_files() {
+    if ! rm -f "$BACKPACK_MONITORS" "$BACKPACK_MONITORS".tmp.*; then
+        printf 'yb-mode: failed to remove snapshot files\n' >&2
+        return 1
+    fi
+    return 0
+}
+
+enter_backpack() {
+    local tmp="$BACKPACK_MONITORS.tmp.$$"
+    if [ -f "$BACKPACK_FILE" ]; then
+        return 0
+    fi
+    if ! internal_monitor_snapshot > "$tmp"; then
+        rm -f "$tmp"
+        printf 'yb-mode: refusing lid-closed overlay: invalid monitor snapshot\n' >&2
+        return 1
+    fi
+    if ! backpack_snapshot_valid "$tmp"; then
+        rm -f "$tmp"
+        printf 'yb-mode: refusing lid-closed overlay: partial monitor snapshot\n' >&2
+        return 1
+    fi
+    if ! mv -T "$tmp" "$BACKPACK_MONITORS"; then
+        rm -f "$tmp"
+        printf 'yb-mode: refusing lid-closed overlay: could not publish snapshot\n' >&2
+        return 1
+    fi
+    if ! write_atomic_checked "$BACKPACK_FILE" active; then
+        printf 'yb-mode: refusing lid-closed overlay: could not create marker\n' >&2
+        if ! rm -f "$BACKPACK_MONITORS"; then
+            printf 'yb-mode: failed to clean snapshot after marker error\n' >&2
+        fi
+        publish_backpack_state inactive || true
+        return 1
+    fi
+    publish_backpack_state active || true
+    printf 'yb-mode: lid-closed overlay entered\n'
+    return 0
+}
+
+exit_backpack() {
+    if [ ! -f "$BACKPACK_FILE" ]; then
+        remove_snapshot_files || true
+        publish_backpack_state inactive || true
+        return 0
+    fi
+    if ! restore_internal_monitors; then
+        printf 'yb-mode: failed to verify internal monitor restoration; keeping snapshot\n' >&2
+        return 1
+    fi
+    if ! write_atomic_checked "$REAPPLY_FILE" needs-reapply; then
+        printf 'yb-mode: failed to record pending reapply; keeping overlay state\n' >&2
+        return 1
+    fi
+    if ! rm -f "$BACKPACK_FILE"; then
+        printf 'yb-mode: failed to remove overlay marker; keeping snapshot\n' >&2
+        return 1
+    fi
+    remove_snapshot_files || true
+    publish_backpack_state inactive || true
+    printf 'yb-mode: lid-closed overlay exited\n'
+    return 0
+}
+
+enforce_lid_overlay() {
+    local xreal=${1:-} rc=0
+    if ! backpack_snapshot_valid; then
+        printf 'yb-mode: missing or invalid monitor snapshot; holding\n' >&2
+        return 1
+    fi
+    close_pad
+    stop_wvkbd
+    if [ -n "$xreal" ]; then
+        backpack_rules_ok "$xreal" || set_backpack_rules "$xreal"
+        move_internal_specials "$xreal"
+        move_internal_workspaces "$xreal"
+    fi
+    disable_active_internal_monitors
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -eq 1 ]; then
+            printf 'yb-mode: failed to disable internal outputs\n' >&2
+            if restore_internal_monitors; then
+                if ! write_atomic_checked "$REAPPLY_FILE" needs-reapply; then
+                    printf 'yb-mode: failed to record pending reapply; keeping overlay state for retry\n' >&2
+                elif ! rm -f "$BACKPACK_FILE"; then
+                    printf 'yb-mode: failed to remove overlay marker; keeping snapshot for retry\n' >&2
+                else
+                    remove_snapshot_files || true
+                    publish_backpack_state inactive || true
+                    printf 'yb-mode: lid-closed overlay rolled back\n' >&2
+                fi
+            else
+                printf 'yb-mode: rollback unverified; keeping state for retry\n' >&2
+            fi
+        else
+            printf 'yb-mode: overlay shutdown not verified; keeping snapshot for retry\n' >&2
+        fi
+        return 1
+    fi
+    if [ -n "$xreal" ]; then
+        ensure_xreal_backpack_position "$xreal"
+        if [ "$(focused_monitor)" != "$xreal" ]; then
+            focus_monitor "$xreal"
+        fi
+    fi
+    return 0
+}
+
+ensure_lid_overlay() {
+    local xreal=${1:-}
+    if [ ! -f "$BACKPACK_FILE" ]; then
+        enter_backpack || return 1
+    fi
+    enforce_lid_overlay "$xreal"
+}
+
+prepare_sleep() {
+    local xreal rc=0
+    ensure_wayland_env
+    if ! acquire_overlay_lock; then
+        printf 'yb-mode: overlay state busy\n' >&2
+        return 1
+    fi
+    if [ "$(read_lid)" = closed ]; then
+        xreal=$(xreal_monitor)
+        ensure_lid_overlay "$xreal" || rc=1
+    fi
+    sync_backpack_state || true
+    release_overlay_lock
+    return "$rc"
+}
+
+resume_sleep() {
+    local lid xreal rc=0
+    ensure_wayland_env
+    if ! acquire_overlay_lock; then
+        printf 'yb-mode: overlay state busy\n' >&2
+        return 1
+    fi
+    lid=$(read_lid)
+    xreal=$(xreal_monitor)
+    if [ "$lid" = closed ]; then
+        ensure_lid_overlay "$xreal" || rc=1
+    elif [ -f "$BACKPACK_FILE" ]; then
+        exit_backpack || rc=1
+    fi
+    sync_backpack_state || true
+    release_overlay_lock
+    return "$rc"
 }
 
 top_rules_ok() {
@@ -621,8 +1084,10 @@ status_line() {
     local signal override
     signal=$(read_signal)
     override=$(read_override)
-    printf 'signal=%s mode=%s override=%s\n' \
+    printf 'signal=%s mode=%s override=%s' \
         "$(signal_name "$signal")" "$(effective_mode "$signal")" "$override"
+    [ -f "$BACKPACK_FILE" ] && printf ' backpack=active'
+    printf '\n'
 }
 
 cycle_mode() {
@@ -642,7 +1107,7 @@ cycle_mode() {
 }
 
 set_mode() {
-    local mode=$1 signal
+    local mode=$1 signal rc=0 lid xreal
     case "$mode" in
         auto|dual|laptop|virtual-laptop) ;;
         *)
@@ -651,23 +1116,45 @@ set_mode() {
             ;;
     esac
     ensure_wayland_env
-    printf '%s\n' "$mode" > "$OVERRIDE_FILE"
-    signal=$(read_signal)
-    mode=$(effective_mode "$signal")
-    write_state "$signal" "$mode"
-    # The running daemon is the single applier: it notices the override and
-    # state change within one poll. Applying here too would race it and tear
-    # down/restart the pad and wvkbd twice. Only apply directly when the
-    # service is not running (manual CLI use).
-    if ! systemctl --user is-active --quiet yb-mode.service 2>/dev/null; then
-        apply_mode "$mode" "$signal"
+    if ! acquire_overlay_lock; then
+        printf 'yb-mode: overlay state busy\n' >&2
+        return 1
     fi
+    if write_file_checked "$OVERRIDE_FILE" "$mode"; then
+        signal=$(read_signal)
+        mode=$(effective_mode "$signal")
+        write_state "$signal" "$mode"
+        # The running daemon is the single applier: it notices the override
+        # and state change within one poll. Applying here too would race it
+        # and tear down/restart the pad and wvkbd twice. Only apply directly
+        # when the service is not running (manual CLI use).
+        if ! systemctl --user is-active --quiet yb-mode.service 2>/dev/null; then
+            lid=$(read_lid)
+            xreal=$(xreal_monitor)
+            if [ "$lid" = closed ]; then
+                ensure_lid_overlay "$xreal" || rc=1
+            elif [ -f "$BACKPACK_FILE" ]; then
+                if exit_backpack; then
+                    apply_mode "$mode" "$signal"
+                else
+                    rc=1
+                fi
+            else
+                apply_mode "$mode" "$signal"
+            fi
+        fi
+        sync_backpack_state || true
+    else
+        rc=1
+    fi
+    release_overlay_lock
     status_line
+    return "$rc"
 }
 
 run_daemon() {
     local signal name previous_signal previous_name previous_mode mode override
-    local applied=0 position_tick=0
+    local applied=0 position_tick=0 lid xreal
 
     ensure_wayland_env
     previous_signal=$(cat "$SIGNAL_FILE" 2>/dev/null || true)
@@ -676,22 +1163,75 @@ run_daemon() {
     [ -n "$previous_signal" ] && previous_name=$(signal_name "$previous_signal")
 
     while :; do
+        # Hold the overlay lock across the lid decision, overlay transition
+        # and normal layout apply so prepare-sleep/CLI cannot interleave.
+        if ! acquire_overlay_lock; then
+            printf 'yb-mode: overlay state busy; deferring layout\n' >&2
+            [ "${YB_MODE_ONCE:-0}" = 1 ] && break
+            sleep "$POLL_SECONDS"
+            continue
+        fi
+
         signal=$(read_signal)
         name=$(signal_name "$signal")
 
         # A real dock change releases the manual override.
         if [ -n "$previous_signal" ] && [ "$signal" != "$previous_signal" ]; then
-            printf 'auto\n' > "$OVERRIDE_FILE"
+            write_file_checked "$OVERRIDE_FILE" auto || true
         fi
 
         override=$(read_override)
         mode=$(effective_mode "$signal")
         write_state "$signal" "$mode"
+        sync_backpack_state || true
+
+        # Re-read lid and compositor state only after the lock is held.
+        lid=$(read_lid)
+        xreal=$(xreal_monitor)
+
+        if [ "$lid" = closed ]; then
+            if [ ! -f "$BACKPACK_FILE" ]; then
+                enter_backpack || true
+            fi
+            if [ -f "$BACKPACK_FILE" ]; then
+                enforce_lid_overlay "$xreal" || true
+            fi
+            # Overlay (or its failed entry) owns outputs while lid is closed;
+            # never apply normal layout behind it.
+            applied=0
+            previous_signal=$signal
+            previous_name=$name
+            previous_mode=$mode
+            release_overlay_lock
+            [ "${YB_MODE_ONCE:-0}" = 1 ] && break
+            sleep "$POLL_SECONDS"
+            continue
+        fi
+
+        if [ -f "$BACKPACK_FILE" ]; then
+            exit_backpack || true
+        fi
+        if [ -f "$BACKPACK_FILE" ]; then
+            # Restoration was not verified; keep holding and retry next poll.
+            applied=0
+            previous_signal=$signal
+            previous_name=$name
+            previous_mode=$mode
+            release_overlay_lock
+            [ "${YB_MODE_ONCE:-0}" = 1 ] && break
+            sleep "$POLL_SECONDS"
+            continue
+        fi
+
+        [ -f "$REAPPLY_FILE" ] && applied=0
 
         if [ "$applied" -eq 0 ] || [ "$name" != "$previous_name" ] || [ "$mode" != "$previous_mode" ]; then
             printf 'yb-mode: signal=%s mode=%s override=%s\n' "$name" "$mode" "$override"
             apply_mode "$mode" "$signal"
             applied=1
+            if ! rm -f "$REAPPLY_FILE"; then
+                printf 'yb-mode: failed to clear pending reapply marker\n' >&2
+            fi
         fi
 
         case "$mode" in
@@ -711,6 +1251,7 @@ run_daemon() {
         previous_name=$name
         previous_mode=$mode
 
+        release_overlay_lock
         [ "${YB_MODE_ONCE:-0}" = 1 ] && break
         sleep "$POLL_SECONDS"
     done
@@ -722,13 +1263,36 @@ case "${1:-status}" in
     cycle) cycle_mode ;;
     layout)
         ensure_wayland_env
-        signal=$(read_signal)
-        apply_layout "$(effective_mode "$signal")"
+        if ! acquire_overlay_lock; then
+            printf 'yb-mode: overlay state busy\n' >&2
+            exit 1
+        fi
+        rc=0
+        lid=$(read_lid)
+        xreal=$(xreal_monitor)
+        if [ "$lid" = closed ]; then
+            ensure_lid_overlay "$xreal" || rc=1
+        elif [ -f "$BACKPACK_FILE" ]; then
+            if exit_backpack; then
+                signal=$(read_signal)
+                apply_layout "$(effective_mode "$signal")" || rc=1
+            else
+                rc=1
+            fi
+        else
+            signal=$(read_signal)
+            apply_layout "$(effective_mode "$signal")" || rc=1
+        fi
+        sync_backpack_state || true
+        release_overlay_lock
         status_line
+        exit "$rc"
         ;;
     auto|dual|laptop|virtual-laptop) set_mode "$1" ;;
+    prepare-sleep) prepare_sleep ;;
+    resume-sleep) resume_sleep ;;
     *)
-        echo "usage: yb-mode [status|daemon|auto|cycle|layout|dual|laptop|virtual-laptop]" >&2
+        echo "usage: yb-mode [status|daemon|auto|cycle|layout|dual|laptop|virtual-laptop|prepare-sleep|resume-sleep]" >&2
         exit 2
         ;;
 esac

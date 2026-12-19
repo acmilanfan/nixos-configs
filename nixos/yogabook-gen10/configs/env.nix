@@ -298,6 +298,13 @@
     # the switch out of libinput; Hyprland auto-rotation uses SensorProxy.
     ACTION=="add", SUBSYSTEM=="input", ATTRS{name}=="Lenovo Yoga Book 9 keyboard dock switch", ENV{LIBINPUT_IGNORE_DEVICE}="1"
     ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="17ef", ATTR{idProduct}=="6161", ATTR{power/control}="on"
+    # The USB-C ports sit on the Arrow Lake xHCI controller's USB2 root hub
+    # (pci 0000:00:14.0/usb3). PCI wakeup and the ACPI XHCI GPE are already
+    # enabled, but root hubs default to wakeup disabled, so USB-C hotplug
+    # (XREAL glasses, keyboard, etc.) cannot wake the Yoga Book from s2idle.
+    # Match the controller serial and 480 Mb/s speed so bus renumbering or the
+    # USB3 companion root hub cannot widen the rule.
+    ACTION=="add|change", SUBSYSTEM=="usb", KERNEL=="usb*", ATTR{serial}=="0000:00:14.0", ATTR{speed}=="480", ATTR{power/wakeup}="enabled"
   '';
 
   # services.udev.extraRules = ''

@@ -23,6 +23,15 @@ let
   hypr-suspend-if-no-ssh = pkgs.writeShellScriptBin "hypr-suspend-if-no-ssh" (
     lib.readFile ./scripts/hypr-suspend-if-no-ssh
   );
+  hypr-sleep-guard = pkgs.writeShellScriptBin "hypr-sleep-guard" (
+    lib.readFile ./scripts/hypr-sleep-guard
+  );
+  hypr-sleep-prepare = pkgs.writeShellScriptBin "hypr-sleep-prepare" (
+    lib.readFile ./scripts/hypr-sleep-prepare
+  );
+  hypr-resume-display = pkgs.writeShellScriptBin "hypr-resume-display" (
+    lib.readFile ./scripts/hypr-resume-display
+  );
   # hyprlock's "Scan Face" button; read by the hyprlock-proximity service.
   # Per-user runtime dir rather than a predictable /tmp path.
   hyprlock-face-trigger = pkgs.writeShellScript "hyprlock-face-trigger" ''
@@ -253,11 +262,17 @@ in
     enable = true;
     settings = {
       general = {
+        # Hypridle's own sleep inhibitors cannot guarantee both locking and
+        # display shutdown before suspend (mode 1 releases after spawning
+        # before_sleep_cmd; mode 3 releases on the lock event and holds
+        # nothing when already locked). hypr-sleep-guard owns the logind delay
+        # inhibitor; hypr-sleep-prepare releases it after both bounded steps.
+        inhibit_sleep = 0;
         # Never trust `pidof hyprlock`: a leaked locker must not block new
         # locks. The wrapper reaps it and waits for the compositor lock.
         lock_cmd = "${hyprlock-session}/bin/hyprlock-session start";
-        before_sleep_cmd = "${hyprlock-session}/bin/hyprlock-session start";
-        after_sleep_cmd = "hyprctl dispatch \"hl.dsp.dpms({ action = 'on' })\"";
+        before_sleep_cmd = "${hypr-sleep-prepare}/bin/hypr-sleep-prepare";
+        after_sleep_cmd = "${hypr-resume-display}/bin/hypr-resume-display";
       };
 
       listener = [
@@ -278,7 +293,7 @@ in
         {
           timeout = 330;
           on-timeout = "hyprctl dispatch \"hl.dsp.dpms({ action = 'off' })\"";
-          on-resume = "hyprctl dispatch \"hl.dsp.dpms({ action = 'on' })\"; command -v restore-sync-brightness >/dev/null 2>&1 && restore-sync-brightness || true";
+          on-resume = "${hypr-resume-display}/bin/hypr-resume-display; command -v restore-sync-brightness >/dev/null 2>&1 && restore-sync-brightness || true";
         }
         {
           timeout = 1800;
@@ -341,6 +356,9 @@ in
     hypridle
     hyprlock
     hyprlock-session
+    hypr-sleep-guard
+    hypr-sleep-prepare
+    hypr-resume-display
     hypr-suspend-if-no-ssh
     libnotify
     wlogout
@@ -426,6 +444,25 @@ in
       ExecStart = "${pkgs.wlinhibit}/bin/wlinhibit";
       Restart = "always";
       RestartSec = 2;
+    };
+  };
+
+  systemd.user.services.hypr-sleep-guard = {
+    Unit = {
+      Description = "Hold a logind delay sleep inhibitor until sleep preparation finishes";
+      After = [ "hyprland-session.target" ];
+      PartOf = [ "hyprland-session.target" ];
+    };
+    Service = {
+      Type = "simple";
+      ExecStart = "${hypr-sleep-guard}/bin/hypr-sleep-guard";
+      ExecStopPost = "${pkgs.coreutils}/bin/rm -f %t/hypr-sleep-guard.ready";
+      Environment = "PATH=${lib.makeBinPath [ pkgs.systemd pkgs.coreutils pkgs.bash ]}";
+      Restart = "on-failure";
+      RestartSec = 1;
+    };
+    Install = {
+      WantedBy = [ "hyprland-session.target" ];
     };
   };
 

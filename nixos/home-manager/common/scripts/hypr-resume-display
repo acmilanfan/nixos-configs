@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# hypridle after_sleep_cmd / DPMS-on resume helper. Re-arms the sleep guard,
+# restores the lid overlay, and only wakes outputs once internal panels are
+# confirmed inactive when the lid is closed.
+set -uo pipefail
+
+LID_STATE=${HYPR_RESUME_LID_STATE:-/proc/acpi/button/lid/LID0/state}
+READY=${HYPR_SLEEP_GUARD_READY:-${XDG_RUNTIME_DIR:-/tmp}/hypr-sleep-guard.ready}
+GUARD_TIMEOUT=${HYPR_RESUME_GUARD_TIMEOUT:-1s}
+CMD_TIMEOUT=${HYPR_RESUME_CMD_TIMEOUT:-2s}
+KILL_AFTER=${HYPR_RESUME_KILL_AFTER:-0.2s}
+GUARD_WAIT_STEPS=${HYPR_RESUME_GUARD_WAIT_STEPS:-20}
+VERIFY_RETRIES=${HYPR_RESUME_VERIFY_RETRIES:-20}
+VERIFY_SLEEP=${HYPR_RESUME_VERIFY_SLEEP:-0.25}
+VERIFY_DEADLINE_MS=${HYPR_RESUME_VERIFY_DEADLINE_MS:-5000}
+VERIFY_QUERY_TIMEOUT=${HYPR_RESUME_VERIFY_QUERY_TIMEOUT:-1s}
+
+log() { printf 'hypr-resume-display: %s\n' "$*" >&2; }
+lid_closed() {
+    [ -r "$LID_STATE" ] || return 1
+    grep -q '^state:[[:space:]]*closed' "$LID_STATE" 2>/dev/null
+}
+
+# Re-arm the sleep guard for the next suspend/close cycle.
+if ! timeout --kill-after="$KILL_AFTER" "$GUARD_TIMEOUT" \
+        systemctl --user is-active --quiet hypr-sleep-guard.service 2>/dev/null ||
+    [ ! -e "$READY" ]; then
+    rm -f "$READY"
+    if ! timeout --kill-after="$KILL_AFTER" "$GUARD_TIMEOUT" \
+        systemctl --user start hypr-sleep-guard.service >/dev/null 2>&1; then
+        log "could not start hypr-sleep-guard"
+    fi
+    i=0
+    while [ ! -e "$READY" ] && [ "$i" -lt "$GUARD_WAIT_STEPS" ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if [ ! -e "$READY" ]; then
+        log "hypr-sleep-guard not ready"
+    fi
+fi
+
+dpms_on() {
+    if ! timeout --kill-after="$KILL_AFTER" "$CMD_TIMEOUT" \
+        hyprctl dispatch "hl.dsp.dpms({ action = 'on' })" >/dev/null 2>&1; then
+        log "DPMS-on failed or timed out"
+        return 1
+    fi
+    return 0
+}
+
+# Fail closed: succeeds only when a bounded, schema-valid active monitor list
+# contains no internal outputs. Query failures, malformed entries and timeouts
+# all return nonzero (not verified).
+internal_shutdown_verified() {
+    local raw
+    raw=$(timeout --kill-after="$KILL_AFTER" "$VERIFY_QUERY_TIMEOUT" \
+        hyprctl monitors -j 2>/dev/null) || return 1
+    printf '%s\n' "$raw" | jq -e '
+      type == "array" and
+      all(.[]; type == "object" and
+        ((.name | type) == "string") and ((.name | length) > 0)) and
+      all(.[]; .name != "eDP-1" and .name != "eDP-2")
+    ' >/dev/null 2>&1
+}
+
+if lid_closed; then
+    if command -v yb-mode >/dev/null 2>&1; then
+        if ! timeout --kill-after="$KILL_AFTER" "$CMD_TIMEOUT" yb-mode resume-sleep >/dev/null 2>&1; then
+            log "yb-mode resume-sleep failed or timed out"
+        fi
+        attempt=1
+        start_ms=$(date +%s%3N 2>/dev/null || echo 0)
+        deadline_passed() {
+            [ "$start_ms" != 0 ] || return 1
+            local now_ms
+            now_ms=$(date +%s%3N 2>/dev/null || echo "$start_ms")
+            [ $((now_ms - start_ms)) -ge "$VERIFY_DEADLINE_MS" ]
+        }
+        while [ "$attempt" -le "$VERIFY_RETRIES" ]; do
+            if deadline_passed; then
+                break
+            fi
+            if internal_shutdown_verified; then
+                if deadline_passed; then
+                    break
+                fi
+                dpms_on || true
+                exit 0
+            fi
+            if deadline_passed; then
+                break
+            fi
+            [ "$attempt" -lt "$VERIFY_RETRIES" ] || break
+            sleep "$VERIFY_SLEEP"
+            attempt=$((attempt + 1))
+        done
+        log "internal outputs not verified off; refusing DPMS-on"
+        exit 1
+    fi
+    dpms_on || true
+    exit 0
+fi
+
+# Lid open: restore the normal layout, then wake all active outputs.
+if command -v yb-mode >/dev/null 2>&1; then
+    if ! timeout --kill-after="$KILL_AFTER" "$CMD_TIMEOUT" yb-mode resume-sleep >/dev/null 2>&1; then
+        log "yb-mode resume-sleep failed or timed out"
+    fi
+fi
+dpms_on || true
+exit 0

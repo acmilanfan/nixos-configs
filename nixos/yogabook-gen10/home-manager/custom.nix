@@ -26,6 +26,7 @@ in
     "nwg-dock-hyprland/style.css".source = ../../../dotfiles/nwg-dock/style.css;
     "quickshell/shell/shell.qml".source = ../../../dotfiles/quickshell/shell/shell.qml;
     "quickshell/shell/Bar.qml".source = ../../../dotfiles/quickshell/shell/Bar.qml;
+    "quickshell/shell/bank.js".source = ../../../dotfiles/quickshell/shell/bank.js;
     "quickshell/shell/ScriptLabel.qml".source = ../../../dotfiles/quickshell/shell/ScriptLabel.qml;
     "quickshell/shell/ControlCenter.qml".source = ../../../dotfiles/quickshell/shell/ControlCenter.qml;
   };

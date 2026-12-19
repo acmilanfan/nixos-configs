@@ -6,11 +6,13 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Pipewire
 import Quickshell.Services.SystemTray
+import "bank.js" as Bank
 
 PanelWindow {
     id: bar
 
     property bool dual: true
+    property bool backpack: false
     property bool enabled: true
     property bool barsReady: true
     signal openControlCenter()
@@ -38,13 +40,6 @@ PanelWindow {
         return false
     }
 
-    function numericRange(lo, hi) {
-        const out = []
-        for (let i = lo; i <= hi; i++)
-            out.push(i)
-        return out
-    }
-
     // Numeric workspaces currently on this bar's monitor, for a screen that
     // owns no bank.
     readonly property var ownWorkspaces: {
@@ -58,20 +53,18 @@ PanelWindow {
 
     // The 1-10 bank belongs to the active second screen: eDP-2 in Yoga dual
     // mode, otherwise the XREAL glasses. With no second screen, eDP-1 shows
-    // both banks. Other external monitors show their own workspaces.
-    readonly property var bank: {
-        if (dual)
-            return top ? numericRange(11, 20)
-                : internalBottom ? numericRange(1, 10)
-                : ownWorkspaces
-        if (glasses)
-            return numericRange(1, 10)
-        if (external)
-            return ownWorkspaces
-        if (top)
-            return glassesPresent ? numericRange(11, 20) : numericRange(1, 20)
-        return numericRange(1, 10)
-    }
+    // both banks. Backpack mode gives the glasses all 1-20 tags; other
+    // external monitors show their own workspaces.
+    readonly property var bank: Bank.bankWorkspaces({
+        dual: dual,
+        top: top,
+        internalBottom: internalBottom,
+        glasses: glasses,
+        external: external,
+        glassesPresent: glassesPresent,
+        backpack: backpack,
+        ownWorkspaces: ownWorkspaces
+    })
 
     readonly property var monitor: Hyprland.monitorFor(screen)
     readonly property int activeWorkspaceId: monitor && monitor.activeWorkspace
@@ -179,7 +172,7 @@ PanelWindow {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({workspace = \u0027" + pill.modelData + "\u0027})"])
+                                    onClicked: Quickshell.execDetached(["hyprctl", "dispatch", Bank.workspaceFocusDispatch(pill.modelData)])
                                 }
                             }
                         }

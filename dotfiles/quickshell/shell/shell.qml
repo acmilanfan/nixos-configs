@@ -8,6 +8,7 @@ ShellRoot {
 
     property string yogaMode: "dual"
     property bool dual: true
+    property bool backpack: false
     property string popover: ""
     property var popoverScreen: null
     property bool barsReady: false
@@ -23,6 +24,14 @@ ShellRoot {
             root.yogaMode = mode === "" ? "dual" : mode
             root.dual = root.yogaMode === "dual"
         }
+    }
+
+    FileView {
+        path: Quickshell.env("XDG_RUNTIME_DIR") + "/yb-mode/backpack-state"
+        watchChanges: true
+        onFileChanged: reload()
+        onTextChanged: root.backpack = text().trim() === "active"
+        onLoadFailed: root.backpack = false
     }
 
     FileView {
@@ -66,6 +75,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             dual: root.dual
+            backpack: root.backpack
             barsReady: root.barsReady
             enabled: modelData.name === "eDP-1" ? bars.top
                 : modelData.name === "eDP-2" ? bars.bottom
