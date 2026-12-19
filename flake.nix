@@ -405,7 +405,7 @@
       checks.${macSystem}.script-tests =
         let pkgs = pkgsFor macSystem;
         in pkgs.runCommand "script-tests" {
-          nativeBuildInputs = with pkgs; [ bash git jq tmux ];
+          nativeBuildInputs = with pkgs; [ bash git jq tmux python3 ];
         } ''
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
@@ -415,6 +415,9 @@
           for t in \
             tests/kanata/test_kanata_ctl.sh \
             tests/kanata/test_reload_kanata.sh \
+            tests/xreal-wake/test_probe.sh \
+            tests/xreal-wake/test_auth.sh \
+            tests/xreal-wake/test_set_password.sh \
             nixos/home-manager/common/scripts/tests/wt-new.test.sh \
             nixos/home-manager/common/scripts/tests/wt-setup.test.sh \
             nixos/home-manager/common/scripts/tests/worktree-remove.test.sh \

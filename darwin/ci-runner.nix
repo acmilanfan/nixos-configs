@@ -1,4 +1,4 @@
-{ config, lib, pkgs, inputs, unstable, ... }:
+{ config, lib, pkgs, unstable, ... }:
 
 let
   cfg = config.services.ciRunner;
@@ -146,7 +146,7 @@ let
   '';
 in
 {
-  imports = [ inputs.sops-nix.darwinModules.sops ];
+  imports = [ ./system-sops.nix ];
 
   options.services.ciRunner = {
     enable = lib.mkEnableOption "the Nix-managed weekenduo-ci GitLab runner daemon";
@@ -267,48 +267,27 @@ in
         };
       };
 
-      sops = {
-        defaultSopsFile = ../secrets/secrets.yaml;
-        defaultSopsFormat = "yaml";
-        validateSopsFiles = false;
-        # sops' native SOPS_AGE_SSH_PRIVATE_KEY_FILE path is broken for the
-        # ssh-to-age recipient; derive a root-only age key file instead.
-        age.keyFile = "/var/lib/sops-nix/age.key";
-        age.sshKeyPaths = lib.mkForce [ ];
-        age.sshKeyFile = lib.mkForce null;
-        gnupg.sshKeyPaths = lib.mkForce [ ];
-
-        secrets = {
-          "gitlab_runner/backend_token" = {
-            owner = ciUser;
-            mode = "0400";
-          };
-          "gitlab_runner/frontend_token" = {
-            owner = ciUser;
-            mode = "0400";
-          };
-        };
-
-        templates."gitlab-runner-config" = {
-          path = "${ciHome}/.gitlab-runner/config.toml";
+      sops.secrets = {
+        "gitlab_runner/backend_token" = {
           owner = ciUser;
-          mode = "0600";
-          content = runnerConfig;
+          mode = "0400";
         };
+        "gitlab_runner/frontend_token" = {
+          owner = ciUser;
+          mode = "0400";
+        };
+      };
+
+      sops.templates."gitlab-runner-config" = {
+        path = "${ciHome}/.gitlab-runner/config.toml";
+        owner = ciUser;
+        mode = "0600";
+        content = runnerConfig;
       };
 
       # The user exists from the users activation script; sops installs later
       # in postActivation, so create the owned directories before it runs.
       system.activationScripts.postActivation.text = lib.mkBefore ''
-        /usr/bin/install -d -m 0700 -o root -g wheel /var/lib/sops-nix
-        # Subshell: a bare umask would leak into the rest of postActivation.
-        (
-          umask 077
-          ${pkgs.ssh-to-age}/bin/ssh-to-age -private-key \
-            -i /etc/ssh/ssh_host_ed25519_key > /var/lib/sops-nix/age.key
-        )
-        /bin/chmod 600 /var/lib/sops-nix/age.key
-
         /usr/bin/install -d -m 0700 -o ${ciUser} -g staff \
           ${ciHome}/.gitlab-runner ${ciHome}/ci-builds ${ciHome}/ci-cache \
           ${ciHome}/ai ${ciHome}/ai/artifacts ${ciHome}/Library/Logs

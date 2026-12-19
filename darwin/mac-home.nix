@@ -5,6 +5,7 @@
     ./common.nix
     ./remote-access.nix
     ./ci-runner.nix
+    ./xreal-wake.nix
   ];
 
   system.primaryUser = "gentooway";
