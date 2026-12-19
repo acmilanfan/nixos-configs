@@ -84,17 +84,50 @@ while :; do
         if [ "$absent_since" -lt 0 ]; then
           absent_since=$now
         elif [ $((now - absent_since)) -ge "$LOCK_DELAY_MS" ]; then
-          # Recheck everything immediately before locking.
-          if [ "$(lock_state)" = false ] &&
-            ! idle_inhibited &&
-            ! lid_closed &&
-            marker_present &&
-            [ "$now" -ge "$unlock_grace_until" ] &&
-            [ "$(presence_state)" = absent ]; then
-            echo "No presence for ${LOCK_DELAY_SEC}s; locking..." >&2
-            hyprlock-session start || true
+          # Recheck time, lock state, and guards immediately before locking.
+          final_now=$(now_ms 2>/dev/null) || final_now=$now
+          if [ $((final_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+            absent_since=-1
+            last_now=$final_now
+            lock_after=$(lock_state)
+            if [ "$lock_after" = true ]; then
+              was_locked=1
+            elif [ "$lock_after" = false ]; then
+              unlock_grace_until=$((final_now + UNLOCK_GRACE_MS))
+            fi
+          else
+            final_lock=$(lock_state)
+            if [ "$final_lock" = true ]; then
+              was_locked=1
+              absent_since=-1
+            elif [ "$final_lock" = false ] &&
+              ! idle_inhibited &&
+              ! lid_closed &&
+              marker_present &&
+              [ "$final_now" -ge "$unlock_grace_until" ] &&
+              [ "$(presence_state)" = absent ]; then
+              commit_now=$(now_ms 2>/dev/null) || commit_now=$final_now
+              if [ $((commit_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+                absent_since=-1
+                last_now=$commit_now
+                lock_after=$(lock_state)
+                if [ "$lock_after" = true ]; then
+                  was_locked=1
+                elif [ "$lock_after" = false ]; then
+                  unlock_grace_until=$((commit_now + UNLOCK_GRACE_MS))
+                fi
+              else
+                last_now=$commit_now
+                echo "No presence for ${LOCK_DELAY_SEC}s; locking..." >&2
+                if hyprlock-session start; then
+                  was_locked=1
+                fi
+                absent_since=-1
+              fi
+            else
+              absent_since=-1
+            fi
           fi
-          absent_since=-1
         fi
       else
         absent_since=-1

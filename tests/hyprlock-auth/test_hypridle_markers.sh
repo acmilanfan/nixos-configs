@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Checks the rendered hypridle marker listeners and unit cleanup commands.
+# Marker listeners run in a dedicated hypridle instance with D-Bus/systemd
+# inhibitor tracking disabled, because hypridle 0.1.7 recreates all idle
+# notifications on inhibitor release without firing their on-resume.
 #
 # Usage: bash tests/hyprlock-auth/test_hypridle_markers.sh
 set -uo pipefail
@@ -21,23 +24,36 @@ check() {
   fi
 }
 
-CONF=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.xdg.configFile."hypr/hypridle.conf".text' 2>/dev/null) || {
-  echo "FAIL could not evaluate hypridle.conf"
+MAIN_CONF=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.xdg.configFile."hypr/hypridle.conf".text' 2>/dev/null) || {
+  echo "FAIL could not evaluate main hypridle.conf"
   exit 1
 }
+check "main hypridle config has no marker listeners" bash -c '[[ "$1" != *hypr-idle-marker* ]]' _ "$MAIN_CONF"
+
+CONF=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.xdg.configFile."hypr/hypridle-markers.conf".text' 2>/dev/null) || {
+  echo "FAIL could not evaluate hypridle-markers.conf"
+  exit 1
+}
+
+check "marker config ignores D-Bus inhibitors" bash -c \
+  'printf "%s\n" "$1" | grep -Eq "^[[:space:]]*ignore_dbus_inhibit[[:space:]]*=[[:space:]]*(1|true)[[:space:]]*$"' _ "$CONF"
+check "marker config ignores systemd inhibitors" bash -c \
+  'printf "%s\n" "$1" | grep -Eq "^[[:space:]]*ignore_systemd_inhibit[[:space:]]*=[[:space:]]*(1|true)[[:space:]]*$"' _ "$CONF"
+check "marker config disables sleep inhibition" bash -c \
+  'printf "%s\n" "$1" | grep -Eq "^[[:space:]]*inhibit_sleep[[:space:]]*=[[:space:]]*0[[:space:]]*$"' _ "$CONF"
 
 blocks=()
 cur=""
 in_block=0
 while IFS= read -r line; do
-  if [[ "$line" =~ ^listener[[:space:]]*\{ ]]; then
+  if [[ "$line" =~ ^[[:space:]]*listener[[:space:]]*\{ ]]; then
     in_block=1
     cur="$line"$'\n'
     continue
   fi
   if [ "$in_block" -eq 1 ]; then
     cur+="$line"$'\n'
-    if [[ "$line" =~ ^\}[[:space:]]*$ ]]; then
+    if [[ "$line" =~ ^[[:space:]]*\}[[:space:]]*$ ]]; then
       blocks+=("$cur")
       in_block=0
       cur=""
@@ -57,21 +73,29 @@ block_with_timeout() {
 }
 
 short_block=$(block_with_timeout 2 || true)
-check "rendered config has timeout=2 listener" test -n "$short_block"
+check "marker config has timeout=2 listener" test -n "$short_block"
 check "2s listener ignores inhibitors" bash -c "printf '%s\n' \"\$1\" | grep -Eq '^[[:space:]]*ignore_inhibit[[:space:]]*=[[:space:]]*true[[:space:]]*\$'" _ "$short_block"
 check "2s listener marks short marker" bash -c "printf '%s\n' \"\$1\" | grep -Fq 'hypr-idle-marker mark hypridle-idle-2s'" _ "$short_block"
 check "2s listener unmarks short marker on resume" bash -c "printf '%s\n' \"\$1\" | grep -Fq 'hypr-idle-marker unmark hypridle-idle-2s'" _ "$short_block"
 
 long_block=$(block_with_timeout 60 || true)
-check "rendered config has timeout=60 listener" test -n "$long_block"
+check "marker config has timeout=60 listener" test -n "$long_block"
 check "60s listener ignores inhibitors" bash -c "printf '%s\n' \"\$1\" | grep -Eq '^[[:space:]]*ignore_inhibit[[:space:]]*=[[:space:]]*true[[:space:]]*\$'" _ "$long_block"
 check "60s listener marks absence marker" bash -c "printf '%s\n' \"\$1\" | grep -Fq 'hypr-idle-marker mark hyprlock-absence-idle'" _ "$long_block"
 check "60s listener unmarks absence marker on resume" bash -c "printf '%s\n' \"\$1\" | grep -Fq 'hypr-idle-marker unmark hyprlock-absence-idle'" _ "$long_block"
 
+marker_start=$(nix eval --json '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.systemd.user.services.hypridle-markers.Service.ExecStart' 2>/dev/null || true)
+marker_pre=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.systemd.user.services.hypridle-markers.Service.ExecStartPre' 2>/dev/null || true)
+marker_post=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.systemd.user.services.hypridle-markers.Service.ExecStopPost' 2>/dev/null || true)
+check "dedicated hypridle marker service runs the marker config" \
+  bash -c '[[ "$1" == *hypridle* && "$1" == *" -c "* && "$1" == *hypridle-markers.conf* ]]' _ "$marker_start"
+check "marker service start clears managed markers" bash -c '[[ "$1" == *hypr-idle-marker* && "$1" == *clear* ]]' _ "$marker_pre"
+check "marker service stop clears managed markers" bash -c '[[ "$1" == *hypr-idle-marker* && "$1" == *clear* ]]' _ "$marker_post"
+
 start_pre=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.systemd.user.services.hypridle.Service.ExecStartPre' 2>/dev/null || true)
 stop_post=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.systemd.user.services.hypridle.Service.ExecStopPost' 2>/dev/null || true)
-check "hypridle start clears managed markers" bash -c '[[ "$1" == *hypr-idle-marker* && "$1" == *clear* ]]' _ "$start_pre"
-check "hypridle stop clears managed markers" bash -c '[[ "$1" == *hypr-idle-marker* && "$1" == *clear* ]]' _ "$stop_post"
+check "main hypridle start clears managed markers" bash -c '[[ "$1" == *hypr-idle-marker* && "$1" == *clear* ]]' _ "$start_pre"
+check "main hypridle stop clears managed markers" bash -c '[[ "$1" == *hypr-idle-marker* && "$1" == *clear* ]]' _ "$stop_post"
 
 if [ "$FAIL" -ne 0 ]; then
   echo "hypridle marker config tests failed"

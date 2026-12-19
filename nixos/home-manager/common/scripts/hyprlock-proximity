@@ -54,6 +54,13 @@ while :; do
   fi
   last_now=$now
 
+  # Recent input (marker absent) disarms any pending approach independently of
+  # sensor/lock query availability; keep the latch and pending manual trigger.
+  if ! marker_present; then
+    saw_absent=0
+    present_since=-1
+  fi
+
   if [ "$lock" = false ]; then
     # Confirmed unlocked: reset the latch and drop stale manual requests.
     saw_absent=0
@@ -101,6 +108,15 @@ while :; do
       # Let the lock screen settle, then re-evaluate lock state, marker and
       # manual requests before injecting anything.
       sleep 0.2
+      final_now=$(now_ms 2>/dev/null) || final_now=$now
+      if [ $((final_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+        present_since=-1
+        saw_absent=0
+        if [ "$auto" -eq 1 ]; then
+          auto=0
+        fi
+      fi
+      last_now=$final_now
       lock_final=$(lock_state)
       if [ "$lock_final" = false ]; then
         saw_absent=0
@@ -116,10 +132,21 @@ while :; do
         fi
         trigger_pending && manual=1
         if [ "$auto" -eq 1 ] || [ "$manual" -eq 1 ]; then
-          if [ "$manual" -eq 1 ]; then
-            rm -f "$TRIGGER_FILE"
+          commit_now=$(now_ms 2>/dev/null) || commit_now=$final_now
+          if [ $((commit_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+            present_since=-1
+            saw_absent=0
+            if [ "$auto" -eq 1 ]; then
+              auto=0
+            fi
           fi
-          wtype -P Return -p Return || true
+          last_now=$commit_now
+          if [ "$auto" -eq 1 ] || [ "$manual" -eq 1 ]; then
+            if [ "$manual" -eq 1 ]; then
+              rm -f "$TRIGGER_FILE"
+            fi
+            wtype -P Return -p Return || true
+          fi
         fi
       else
         # Unknown final check: never inject; keep pending manual trigger.

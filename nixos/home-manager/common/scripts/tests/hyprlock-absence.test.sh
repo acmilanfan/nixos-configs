@@ -64,7 +64,11 @@ cat > "$SHIM/hyprlock-session" <<'SH'
 #!/usr/bin/env bash
 printf 'hyprlock-session %s\n' "$*" >> "$LOG"
 if [ "${1:-}" = start ]; then
-  printf 'true\n' > "$STATE/locked"
+  if [ "${TEST_LOCKER_START_UNLOCK:-0}" = 1 ]; then
+    printf 'false\n' > "$STATE/locked"
+  else
+    printf 'true\n' > "$STATE/locked"
+  fi
 fi
 SH
 
@@ -384,6 +388,47 @@ HYPRLOCK_ABSENCE_DELAY=1 TEST_HYPRCTL_FLIP_AT=12 TEST_HYPRCTL_FLIP_OUT=true \
   run_absence 12
 rc=$?
 check "final recheck cancels when lock state flips true" no_lock "$rc"
+
+reset_state
+touch_marker
+set_sensors 0 0
+HYPRLOCK_ABSENCE_DELAY=1 HYPRLOCK_ABSENCE_UNLOCK_GRACE=2 \
+  TEST_HYPRCTL_FLIP_AT=12 TEST_HYPRCTL_FLIP_OUT=true run_absence 33
+rc=$?
+check "confirmed lock at final recheck still grants fresh unlock grace" no_lock "$rc"
+
+reset_state
+touch_marker
+set_sensors 0 0
+HYPRLOCK_ABSENCE_DELAY=1 HYPRLOCK_ABSENCE_UNLOCK_GRACE=2 \
+  TEST_HYPRCTL_FLIP_AT=12 TEST_HYPRCTL_FLIP_OUT=true run_absence 45
+rc=$?
+check "confirmed lock at final recheck relocks only after grace and delay" locks_once "$rc"
+
+reset_state
+touch_marker
+set_sensors 0 0
+HYPRLOCK_ABSENCE_DELAY=0 HYPRLOCK_ABSENCE_UNLOCK_GRACE=2 TEST_LOCKER_START_UNLOCK=1 \
+  run_absence 10
+rc=$?
+check "successful locker start records lock and fresh unlock grace" \
+  test "$rc" -eq 0 -a "$(lock_count)" -eq 1
+
+reset_state
+touch_marker
+set_sensors 0 0
+cat > "$STATE/systemctl-hook.sh" <<'SH'
+#!/usr/bin/env bash
+now=$(cat "$STATE/now")
+printf '%s\n' $((now + 6500)) > "$STATE/now"
+SH
+chmod +x "$STATE/systemctl-hook.sh"
+HYPRLOCK_ABSENCE_DELAY=1 HYPRLOCK_ABSENCE_UNLOCK_GRACE=2 \
+  HYPRLOCK_ABSENCE_CLOCK_JUMP_MS=5000 \
+  TEST_SYSTEMCTL_HOOK_AT=12 TEST_SYSTEMCTL_HOOK="$STATE/systemctl-hook.sh" \
+  run_absence 12
+rc=$?
+check "clock jump during final recheck cancels lock" no_lock "$rc"
 
 reset_state
 touch_marker

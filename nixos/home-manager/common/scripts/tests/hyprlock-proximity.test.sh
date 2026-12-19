@@ -501,6 +501,68 @@ HYPRLOCK_PROXIMITY_DEBOUNCE=1 HYPRLOCK_PROXIMITY_CLOCK_JUMP_MS=5000 run_proximit
 rc=$?
 check "clock jump cancels active debounce" no_wake "$rc"
 
+# --- recent input cancels armed approach across unknown states -------------
+reset_state
+set_locked true
+set_sensors 0 0
+touch_marker
+write_sleep_hook <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  1) printf '1\n' > "$STATE/iio/iio:device0/in_proximity0_raw" ;;
+  3)
+    rm -f "$STATE/input-idle"
+    printf 'x\n' > "$STATE/iio/iio:device0/in_proximity0_raw"
+    ;;
+  4)
+    : > "$STATE/input-idle"
+    printf '1\n' > "$STATE/iio/iio:device0/in_proximity0_raw"
+    ;;
+esac
+SH
+HYPRLOCK_PROXIMITY_DEBOUNCE=1 run_proximity 20
+rc=$?
+check "marker removal during unknown sensor reading cancels armed approach" no_wake "$rc"
+
+reset_state
+set_locked true
+set_sensors 0 0
+touch_marker
+write_sleep_hook <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  1) printf '1\n' > "$STATE/iio/iio:device0/in_proximity0_raw" ;;
+  2)
+    rm -f "$STATE/input-idle"
+    printf 'maybe\n' > "$STATE/locked"
+    ;;
+  3) : > "$STATE/input-idle" ;;
+  4) printf 'true\n' > "$STATE/locked" ;;
+esac
+SH
+HYPRLOCK_PROXIMITY_DEBOUNCE=1 run_proximity 20
+rc=$?
+check "marker removal during unknown lock query cancels armed approach" no_wake "$rc"
+
+# --- clock jump invalidates decision during final wait ---------------------
+reset_state
+set_locked true
+set_sensors 0 0
+touch_marker
+write_sleep_hook <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  1) printf '1\n' > "$STATE/iio/iio:device0/in_proximity0_raw" ;;
+  2)
+    now=$(cat "$STATE/now")
+    printf '%s\n' $((now + 6500)) > "$STATE/now"
+    ;;
+esac
+SH
+HYPRLOCK_PROXIMITY_CLOCK_JUMP_MS=5000 run_proximity 4
+rc=$?
+check "clock jump during final wait cancels automatic wake" no_wake "$rc"
+
 if [ "$FAIL" -ne 0 ]; then
   echo "hyprlock-proximity tests failed"
   exit 1
