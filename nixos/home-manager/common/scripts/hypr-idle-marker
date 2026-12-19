@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Manage the two input-idle marker files shared by hypridle and the hyprlock
+# presence helpers. Only these fixed names under an existing private
+# XDG_RUNTIME_DIR are accepted; there is no /tmp fallback.
+set -uo pipefail
+umask 077
+
+BASE=${XDG_RUNTIME_DIR:-}
+if [ -z "$BASE" ] || [ ! -d "$BASE" ]; then
+  echo "hypr-idle-marker: XDG_RUNTIME_DIR must be a non-empty existing directory" >&2
+  exit 2
+fi
+
+managed_name() {
+  case "$1" in
+    hypridle-idle-2s | hyprlock-absence-idle) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+cmd=${1:-}
+[ "$#" -gt 0 ] && shift
+
+case "$cmd" in
+  mark | unmark)
+    if [ "$#" -ne 1 ] || ! managed_name "$1"; then
+      echo "usage: hypr-idle-marker mark|unmark {hypridle-idle-2s|hyprlock-absence-idle}" >&2
+      exit 2
+    fi
+    name=$1
+    if [ "$cmd" = mark ]; then
+      if ! : > "$BASE/$name"; then
+        echo "hypr-idle-marker: cannot mark $name" >&2
+        exit 1
+      fi
+    else
+      rm -f "$BASE/$name" || exit 1
+    fi
+    ;;
+  clear)
+    if [ "$#" -ne 0 ]; then
+      echo "usage: hypr-idle-marker clear" >&2
+      exit 2
+    fi
+    rm -f "$BASE/hypridle-idle-2s" "$BASE/hyprlock-absence-idle" || exit 1
+    ;;
+  *)
+    echo "usage: hypr-idle-marker mark|unmark {hypridle-idle-2s|hyprlock-absence-idle} | clear" >&2
+    exit 2
+    ;;
+esac

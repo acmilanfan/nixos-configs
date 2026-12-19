@@ -1,64 +1,162 @@
 #!/usr/bin/env bash
+if ! declare -F discover_prox_sensors >/dev/null 2>&1; then
+  # shellcheck source=hypr-presence-lib
+  source "$(dirname "${BASH_SOURCE[0]}")/hypr-presence-lib"
+fi
 # Wake hyprlock's PAM/face-auth when someone approaches the locked session.
 #
-# The key is only injected while Hyprland reports the session locked. A leaked
-# hyprlock process must never be treated as "locked": that turned this service
-# into an Enter key press every 10 seconds in the focused application.
-#
-# Wake once on the approach/lock transition. Retrying by injecting Return every
-# few seconds submits empty password attempts; the user can press Enter or use
-# the scan-face button instead.
+# Only an observed absent-to-present transition while confirmed locked arms an
+# automatic attempt, after a debounce and only with the short input-idle marker
+# present (no recent input). It latches to one automatic attempt per lock; the
+# explicit Scan Face trigger bypasses the latch and coalesces with auto.
 set -uo pipefail
 
-SENSOR1=${HYPRLOCK_PROXIMITY_SENSOR1:-/sys/bus/iio/devices/iio:device1/in_proximity0_raw}
-SENSOR2=${HYPRLOCK_PROXIMITY_SENSOR2:-/sys/bus/iio/devices/iio:device2/in_proximity0_raw}
+SENSOR1=${HYPRLOCK_PROXIMITY_SENSOR1:-}
+SENSOR2=${HYPRLOCK_PROXIMITY_SENSOR2:-}
+IIO_GLOB=${HYPRLOCK_PROXIMITY_IIO_GLOB:-/sys/bus/iio/devices/iio:device*}
 TRIGGER_FILE=${HYPRLOCK_PROXIMITY_TRIGGER_FILE:-${XDG_RUNTIME_DIR:-/tmp}/hyprlock_face_trigger}
+INPUT_IDLE=${HYPRLOCK_PROXIMITY_INPUT_IDLE:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/hypridle-idle-2s}}
+DEBOUNCE_MS=$(( ${HYPRLOCK_PROXIMITY_DEBOUNCE:-1} * 1000 ))
+CLOCK_JUMP_MS=${HYPRLOCK_PROXIMITY_CLOCK_JUMP_MS:-5000}
 POLL=${HYPRLOCK_PROXIMITY_POLL:-0.5}
 MAX_ITERATIONS=${HYPRLOCK_PROXIMITY_MAX_ITERATIONS:-0}
 
-locked() { [ "$(hyprctl locked 2>/dev/null)" = "true" ]; }
-
-presence() {
-  local a=0 b=0
-  [ -f "$SENSOR1" ] && a=$(cat "$SENSOR1" 2>/dev/null || echo 0)
-  [ -f "$SENSOR2" ] && b=$(cat "$SENSOR2" 2>/dev/null || echo 0)
-  printf '%s\n' "$((a | b))"
+marker_present() {
+  [ -n "$INPUT_IDLE" ] && [ -f "$INPUT_IDLE" ]
 }
 
-if [ ! -f "$SENSOR1" ] && [ ! -f "$SENSOR2" ]; then
+trigger_pending() {
+  [ -f "$TRIGGER_FILE" ]
+}
+
+if ! discover_prox_sensors "$SENSOR1" "$SENSOR2" "$IIO_GLOB"; then
   echo "No proximity sensors found; exiting." >&2
   exit 0
 fi
 
-last_state=0
-was_locked=0
+saw_absent=0
+present_since=-1
+latched=0
+last_now=-1
 iteration=0
 
 while :; do
-  if locked; then
-    state=$(presence)
-    wake=0
+  if ! now=$(now_ms 2>/dev/null); then
+    now=${last_now:-0}
+  fi
+  lock=$(lock_state)
 
-    # Approach while locked, or the lock screen appearing while already present.
-    if [ "$state" -eq 1 ] && { [ "$last_state" -eq 0 ] || [ "$was_locked" -eq 0 ]; }; then
-      wake=1
-    fi
-    # Explicit "Scan Face" button on the lock screen.
-    [ -f "$TRIGGER_FILE" ] && wake=1
+  # Suspend/resume or a long pause cancels an in-flight debounce; the latch is
+  # only reset by a confirmed unlocked response.
+  if [ "$last_now" -ge 0 ] && [ $((now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+    present_since=-1
+    saw_absent=0
+  fi
+  last_now=$now
 
-    if [ "$wake" -eq 1 ]; then
-      rm -f "$TRIGGER_FILE"
-      sleep 0.2
-      wtype -P Return -p Return || true
-    fi
+  # Recent input (marker absent) disarms any pending approach independently of
+  # sensor/lock query availability; keep the latch and pending manual trigger.
+  if ! marker_present; then
+    saw_absent=0
+    present_since=-1
+  fi
 
-    last_state=$state
-    was_locked=1
-  else
-    # Nothing to wake; drop requests aimed at a lock screen that is not up.
+  if [ "$lock" = false ]; then
+    # Confirmed unlocked: reset the latch and drop stale manual requests.
+    saw_absent=0
+    present_since=-1
+    latched=0
     rm -f "$TRIGGER_FILE"
-    last_state=0
-    was_locked=0
+  elif [ "$lock" = true ]; then
+    state=$(presence_state)
+    auto=0
+
+    case "$state" in
+      absent)
+        saw_absent=1
+        present_since=-1
+        ;;
+      present)
+        if [ "$latched" -eq 0 ] && [ "$saw_absent" -eq 1 ]; then
+          if ! marker_present; then
+            # Recent input while approaching: do not start a face scan.
+            saw_absent=0
+            present_since=-1
+          else
+            if [ "$present_since" -lt 0 ]; then
+              present_since=$now
+            fi
+            if [ $((now - present_since)) -ge "$DEBOUNCE_MS" ]; then
+              auto=1
+              latched=1
+            fi
+          fi
+        else
+          present_since=-1
+        fi
+        ;;
+      *)
+        # Unknown/corrupt sensor state resets debounce without arming.
+        present_since=-1
+        ;;
+    esac
+
+    manual=0
+    trigger_pending && manual=1
+
+    if [ "$auto" -eq 1 ] || [ "$manual" -eq 1 ]; then
+      # Let the lock screen settle, then re-evaluate lock state, marker and
+      # manual requests before injecting anything.
+      sleep 0.2
+      final_now=$(now_ms 2>/dev/null) || final_now=$now
+      if [ $((final_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+        present_since=-1
+        saw_absent=0
+        if [ "$auto" -eq 1 ]; then
+          auto=0
+        fi
+      fi
+      last_now=$final_now
+      lock_final=$(lock_state)
+      if [ "$lock_final" = false ]; then
+        saw_absent=0
+        present_since=-1
+        latched=0
+        rm -f "$TRIGGER_FILE"
+      elif [ "$lock_final" = true ]; then
+        if [ "$auto" -eq 1 ] && ! marker_present; then
+          # Marker disappeared during the final wait: cancel auto and disarm.
+          auto=0
+          saw_absent=0
+          present_since=-1
+        fi
+        trigger_pending && manual=1
+        if [ "$auto" -eq 1 ] || [ "$manual" -eq 1 ]; then
+          commit_now=$(now_ms 2>/dev/null) || commit_now=$final_now
+          if [ $((commit_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+            present_since=-1
+            saw_absent=0
+            if [ "$auto" -eq 1 ]; then
+              auto=0
+            fi
+          fi
+          last_now=$commit_now
+          if [ "$auto" -eq 1 ] || [ "$manual" -eq 1 ]; then
+            if [ "$manual" -eq 1 ]; then
+              rm -f "$TRIGGER_FILE"
+            fi
+            wtype -P Return -p Return || true
+          fi
+        fi
+      else
+        # Unknown final check: never inject; keep pending manual trigger.
+        present_since=-1
+      fi
+    fi
+  else
+    # Unknown compositor lock state: reset debounce only, never inject or
+    # discard pending manual requests.
+    present_since=-1
   fi
 
   iteration=$((iteration + 1))

@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
+if ! declare -F discover_prox_sensors >/dev/null 2>&1; then
+  # shellcheck source=hypr-presence-lib
+  source "$(dirname "${BASH_SOURCE[0]}")/hypr-presence-lib"
+fi
 # Lock the session after the proximity sensors report absence.
 #
-# "Already locked" comes from `hyprctl locked`, not from a hyprlock process:
-# a stale locker process must not disable absence locking.
+# Guarded: only when unlocked, no manual idle inhibitor, lid open, the 60 s
+# input-idle marker exists (no recent input), the post-unlock grace elapsed,
+# and the discovered IIO prox sensors continuously report valid absence.
 set -uo pipefail
 
-SENSOR1=${HYPRLOCK_ABSENCE_SENSOR1:-/sys/bus/iio/devices/iio:device1/in_proximity0_raw}
-SENSOR2=${HYPRLOCK_ABSENCE_SENSOR2:-/sys/bus/iio/devices/iio:device2/in_proximity0_raw}
+SENSOR1=${HYPRLOCK_ABSENCE_SENSOR1:-}
+SENSOR2=${HYPRLOCK_ABSENCE_SENSOR2:-}
+IIO_GLOB=${HYPRLOCK_ABSENCE_IIO_GLOB:-/sys/bus/iio/devices/iio:device*}
 LID_STATE=${HYPRLOCK_ABSENCE_LID_STATE:-/proc/acpi/button/lid/LID0/state}
-LOCK_DELAY=${HYPRLOCK_ABSENCE_DELAY:-5}
+INPUT_IDLE=${HYPRLOCK_ABSENCE_INPUT_IDLE:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/hyprlock-absence-idle}}
+LOCK_DELAY_SEC=${HYPRLOCK_ABSENCE_DELAY:-5}
+UNLOCK_GRACE_SEC=${HYPRLOCK_ABSENCE_UNLOCK_GRACE:-60}
+CLOCK_JUMP_MS=${HYPRLOCK_ABSENCE_CLOCK_JUMP_MS:-5000}
 POLL=${HYPRLOCK_ABSENCE_POLL:-0.5}
 MAX_ITERATIONS=${HYPRLOCK_ABSENCE_MAX_ITERATIONS:-0}
-
-locked() { [ "$(hyprctl locked 2>/dev/null)" = "true" ]; }
+LOCK_DELAY_MS=$((LOCK_DELAY_SEC * 1000))
+UNLOCK_GRACE_MS=$((UNLOCK_GRACE_SEC * 1000))
 
 # A closed lid covers the HPS sensors, so their absence readings are
 # meaningless; lid-close suspend is handled by logind, and backpack use via
@@ -22,46 +31,111 @@ lid_closed() {
   grep -q '^state:[[:space:]]*closed' "$LID_STATE" 2>/dev/null
 }
 
-presence() {
-  local a=0 b=0
-  [ -f "$SENSOR1" ] && a=$(cat "$SENSOR1" 2>/dev/null || echo 0)
-  [ -f "$SENSOR2" ] && b=$(cat "$SENSOR2" 2>/dev/null || echo 0)
-  printf '%s\n' "$((a | b))"
+idle_inhibited() {
+  systemctl --user is-active --quiet hypr-idle-inhibit.service 2>/dev/null
 }
 
-if [ ! -f "$SENSOR1" ] && [ ! -f "$SENSOR2" ]; then
+marker_present() {
+  [ -n "$INPUT_IDLE" ] && [ -f "$INPUT_IDLE" ]
+}
+
+if ! discover_prox_sensors "$SENSOR1" "$SENSOR2" "$IIO_GLOB"; then
   echo "No proximity sensors found; exiting." >&2
   exit 0
 fi
 
-absent_since=0
+absent_since=-1
+last_now=-1
+unlock_grace_until=0
+was_locked=0
 iteration=0
 
 while :; do
-  if locked; then
-    # Wake-on-approach handles the locked side.
-    absent_since=0
-  elif systemctl --user is-active --quiet hypr-idle-inhibit.service; then
-    # Manual idle inhibitor active: the user asked not to be locked.
-    absent_since=0
-  elif lid_closed; then
-    # Closed lid: don't lock on sensor absence (backpack/external screen).
-    absent_since=0
-  else
-    state=$(presence)
-    now=$(date +%s)
+  if ! now=$(now_ms 2>/dev/null); then
+    now=${last_now:-0}
+  fi
+  lock=$(lock_state)
 
-    if [ "$state" -eq 0 ]; then
-      if [ "$absent_since" -eq 0 ]; then
-        absent_since=$now
-      elif [ $((now - absent_since)) -ge "$LOCK_DELAY" ]; then
-        echo "No presence for ${LOCK_DELAY}s; locking..." >&2
-        hyprlock-session start || true
-        absent_since=0
-      fi
-    else
-      absent_since=0
+  # Suspend/resume or a long pause invalidates all active timers; when
+  # unlocked, require a fresh post-resume grace.
+  if [ "$last_now" -ge 0 ] && [ $((now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+    absent_since=-1
+    if [ "$lock" = false ]; then
+      unlock_grace_until=$((now + UNLOCK_GRACE_MS))
     fi
+  fi
+  last_now=$now
+
+  if [ "$lock" = true ]; then
+    # Wake-on-approach handles the locked side.
+    was_locked=1
+    absent_since=-1
+  elif [ "$lock" = false ]; then
+    if [ "$was_locked" -eq 1 ]; then
+      was_locked=0
+      unlock_grace_until=$((now + UNLOCK_GRACE_MS))
+    fi
+
+    if idle_inhibited || lid_closed || ! marker_present || [ "$now" -lt "$unlock_grace_until" ]; then
+      absent_since=-1
+    else
+      state=$(presence_state)
+      if [ "$state" = absent ]; then
+        if [ "$absent_since" -lt 0 ]; then
+          absent_since=$now
+        elif [ $((now - absent_since)) -ge "$LOCK_DELAY_MS" ]; then
+          # Recheck time, lock state, and guards immediately before locking.
+          final_now=$(now_ms 2>/dev/null) || final_now=$now
+          if [ $((final_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+            absent_since=-1
+            last_now=$final_now
+            lock_after=$(lock_state)
+            if [ "$lock_after" = true ]; then
+              was_locked=1
+            elif [ "$lock_after" = false ]; then
+              unlock_grace_until=$((final_now + UNLOCK_GRACE_MS))
+            fi
+          else
+            final_lock=$(lock_state)
+            if [ "$final_lock" = true ]; then
+              was_locked=1
+              absent_since=-1
+            elif [ "$final_lock" = false ] &&
+              ! idle_inhibited &&
+              ! lid_closed &&
+              marker_present &&
+              [ "$final_now" -ge "$unlock_grace_until" ] &&
+              [ "$(presence_state)" = absent ]; then
+              commit_now=$(now_ms 2>/dev/null) || commit_now=$final_now
+              if [ $((commit_now - last_now)) -gt "$CLOCK_JUMP_MS" ]; then
+                absent_since=-1
+                last_now=$commit_now
+                lock_after=$(lock_state)
+                if [ "$lock_after" = true ]; then
+                  was_locked=1
+                elif [ "$lock_after" = false ]; then
+                  unlock_grace_until=$((commit_now + UNLOCK_GRACE_MS))
+                fi
+              else
+                last_now=$commit_now
+                echo "No presence for ${LOCK_DELAY_SEC}s; locking..." >&2
+                if hyprlock-session start; then
+                  was_locked=1
+                fi
+                absent_since=-1
+              fi
+            else
+              absent_since=-1
+            fi
+          fi
+        fi
+      else
+        absent_since=-1
+      fi
+    fi
+  else
+    # Unknown compositor lock state: never lock from a failed query.
+    absent_since=-1
   fi
 
   iteration=$((iteration + 1))

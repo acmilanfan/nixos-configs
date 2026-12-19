@@ -9,8 +9,8 @@
 # (`hyprctl locked`), never off process existence.
 #
 # hyprctl, hyprlock, wtype, systemctl and hyprlock-session are stubs. The
-# process name used for stale-locker tests is "hl-test", so a real hyprlock on
-# the developer machine is never touched.
+# process name used for stale-locker tests is unique per run, so a real
+# hyprlock or a concurrent suite is never touched.
 #
 # Usage: bash nixos/home-manager/common/scripts/tests/hyprlock-session.test.sh
 set -uo pipefail
@@ -37,7 +37,16 @@ export XDG_RUNTIME_DIR="$RUN"
 export STATE LOG
 export HYPRLAND_INSTANCE_SIGNATURE=test-sig
 export HYPRLOCK_BIN="$SHIM/hyprlock"
-export HYPRLOCK_PROCESS_NAME=hl-test
+PROC="hl$$"
+export HYPRLOCK_PROCESS_NAME="$PROC"
+printf 'state: open\n' > "$STATE/lid-open"
+export HYPRLOCK_ABSENCE_LID_STATE="$STATE/lid-open"
+export HYPRLOCK_ABSENCE_IIO_GLOB="$STATE/no-iio/iio:device*"
+export HYPRLOCK_PROXIMITY_IIO_GLOB="$STATE/no-iio/iio:device*"
+export HYPRLOCK_ABSENCE_INPUT_IDLE="$STATE/input-idle"
+export HYPRLOCK_ABSENCE_UNLOCK_GRACE=0
+export HYPRLOCK_PROXIMITY_INPUT_IDLE="$STATE/input-idle"
+export HYPRLOCK_PROXIMITY_DEBOUNCE=0
 export PATH="$SHIM:$PATH"
 
 cat > "$SHIM/hyprctl" <<'SH'
@@ -105,6 +114,7 @@ reset_state() {
   printf 'false\n' > "$STATE/locked"
   printf '0\n' > "$STATE/sensor1"
   printf '0\n' > "$STATE/sensor2"
+  : > "$STATE/input-idle"
   rm -f "$STATE/trigger"
 }
 
@@ -112,13 +122,13 @@ set_locked() { printf '%s\n' "$1" > "$STATE/locked"; }
 count_log() { grep -c -- "$1" "$LOG" 2>/dev/null || true; }
 
 start_stale() {
-  # A bash symlink named hl-test gives the process that comm name, so pgrep
-  # and pkill see it like the real hyprlock binary.
-  ln -sf "$(command -v bash)" "$WORK/hl-test"
-  "$WORK/hl-test" -c 'while :; do sleep 1; done' &
+  # A bash symlink with the unique process name gives it that comm name, so
+  # pgrep and pkill see it like the real hyprlock binary.
+  ln -sf "$(command -v bash)" "$WORK/$PROC"
+  "$WORK/$PROC" -c 'while :; do sleep 1; done' &
   STALE_PID=$!
   for _ in $(seq 1 20); do
-    pgrep -x hl-test >/dev/null && return 0
+    pgrep -x "$PROC" >/dev/null && return 0
     sleep 0.05
   done
   return 1
@@ -171,7 +181,7 @@ if start_stale; then
   "$SCRIPT_DIR/hyprlock-session" start
   rc=$?
   reap_stale
-  if [ "$rc" -eq 0 ] && ! pgrep -x hl-test >/dev/null && [ "$(count_log '^hyprlock$')" -eq 1 ]; then
+  if [ "$rc" -eq 0 ] && ! pgrep -x "$PROC" >/dev/null && [ "$(count_log '^hyprlock$')" -eq 1 ]; then
     ok "start reaps a stale hyprlock when the session is unlocked"
   else
     no "start reaps a stale hyprlock when the session is unlocked"
@@ -229,7 +239,7 @@ if start_stale; then
   done
   if [ "$outer_rc" -ne 0 ] && [ -e "$STATE/locker-started" ] &&
     [ -e "$STATE/locker-done" ] && [ "$(cat "$STATE/locked")" = true ] &&
-    ! pgrep -x hl-test >/dev/null; then
+    ! pgrep -x "$PROC" >/dev/null; then
     ok "timed-out waiter still reaps stale locker and detaches slow locker"
   else
     no "timed-out waiter still reaps stale locker and detaches slow locker"
@@ -258,10 +268,10 @@ set_locked true
 printf '1\n' > "$STATE/sensor1"
 rc=0
 run_proximity 10 || rc=$?
-if [ "$rc" -eq 0 ] && [ "$(count_log '^wtype ')" -eq 1 ]; then
-  ok "locked session wakes once and does not re-send Return periodically"
+if [ "$rc" -eq 0 ] && [ "$(count_log '^wtype ')" -eq 0 ]; then
+  ok "locked session with initial presence does not auto-wake"
 else
-  no "locked session wakes once and does not re-send Return periodically"
+  no "locked session with initial presence does not auto-wake"
 fi
 
 reset_state

@@ -14,11 +14,15 @@ let
   hyprlock-session = pkgs.writeShellScriptBin "hyprlock-session" (
     lib.readFile ./scripts/hyprlock-session
   );
+  hypr-idle-marker = pkgs.writeShellScriptBin "hypr-idle-marker" (
+    lib.readFile ./scripts/hypr-idle-marker
+  );
+  hypr-presence-lib = lib.readFile ./scripts/hypr-presence-lib;
   hyprlock-proximity = pkgs.writeShellScriptBin "hyprlock-proximity" (
-    lib.readFile ./scripts/hyprlock-proximity
+    hypr-presence-lib + "\n" + lib.readFile ./scripts/hyprlock-proximity
   );
   hyprlock-absence = pkgs.writeShellScriptBin "hyprlock-absence" (
-    lib.readFile ./scripts/hyprlock-absence
+    hypr-presence-lib + "\n" + lib.readFile ./scripts/hyprlock-absence
   );
   hypr-suspend-if-no-ssh = pkgs.writeShellScriptBin "hypr-suspend-if-no-ssh" (
     lib.readFile ./scripts/hypr-suspend-if-no-ssh
@@ -72,6 +76,33 @@ in
   };
 
   xdg.configFile."hypr/hyprsunset.conf".source = ../../../dotfiles/hypr/hyprsunset.conf;
+
+  # hypridle 0.1.7 destroys and recreates every idle notification when the last
+  # D-Bus/systemd inhibitor is released and does not fire on-resume for the
+  # replacements. Keep the input-idle marker listeners in a dedicated hypridle
+  # instance that ignores inhibitor tracking entirely, so a stale marker cannot
+  # survive inhibitor release while the user is actively typing.
+  xdg.configFile."hypr/hypridle-markers.conf".text = ''
+    general {
+      ignore_dbus_inhibit=1
+      ignore_systemd_inhibit=1
+      inhibit_sleep=0
+    }
+
+    listener {
+      ignore_inhibit=true
+      on-timeout=${hypr-idle-marker}/bin/hypr-idle-marker mark hypridle-idle-2s
+      on-resume=${hypr-idle-marker}/bin/hypr-idle-marker unmark hypridle-idle-2s
+      timeout=2
+    }
+
+    listener {
+      ignore_inhibit=true
+      on-timeout=${hypr-idle-marker}/bin/hypr-idle-marker mark hyprlock-absence-idle
+      on-resume=${hypr-idle-marker}/bin/hypr-idle-marker unmark hyprlock-absence-idle
+      timeout=60
+    }
+  '';
 
   xdg.configFile."wl-kbptr/config".source = ../../../dotfiles/wl-kbptr/config;
 
@@ -303,6 +334,30 @@ in
     };
   };
 
+  systemd.user.services.hypridle.Service = {
+    ExecStartPre = "${hypr-idle-marker}/bin/hypr-idle-marker clear";
+    ExecStopPost = "${hypr-idle-marker}/bin/hypr-idle-marker clear";
+  };
+
+  systemd.user.services.hypridle-markers = {
+    Unit = {
+      Description = "hypridle input-idle marker listeners";
+      ConditionEnvironment = "WAYLAND_DISPLAY";
+      After = [ config.wayland.systemd.target ];
+      PartOf = [ config.wayland.systemd.target ];
+    };
+    Service = {
+      ExecStartPre = "${hypr-idle-marker}/bin/hypr-idle-marker clear";
+      ExecStart = "${config.services.hypridle.package}/bin/hypridle -c ${config.xdg.configHome}/hypr/hypridle-markers.conf";
+      ExecStopPost = "${hypr-idle-marker}/bin/hypr-idle-marker clear";
+      Restart = "always";
+      RestartSec = 10;
+    };
+    Install = {
+      WantedBy = [ config.wayland.systemd.target ];
+    };
+  };
+
   services.cliphist = {
     enable = true;
   };
@@ -356,6 +411,7 @@ in
     hypridle
     hyprlock
     hyprlock-session
+    hypr-idle-marker
     hypr-sleep-guard
     hypr-sleep-prepare
     hypr-resume-display
