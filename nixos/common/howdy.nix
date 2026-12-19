@@ -40,9 +40,15 @@
           control = "sufficient";
           modulePath = "${pkgs.howdy}/lib/security/pam_howdy.so";
         };
+        # Password first on the Hyprlock login screen: a typed password
+        # authenticates without opening the camera. Empty (Scan Face) or wrong
+        # passwords fall through to Howdy; other services keep Howdy first.
+        hyprlockHowdyRule = howdyRule // {
+          order = config.security.pam.services.hyprlock.rules.auth.unix.order + 10;
+        };
       in {
         hyprlock.rules.auth = {
-          howdy = lib.mkForce howdyRule;
+          howdy = lib.mkForce hyprlockHowdyRule;
         };
         i3lock.rules.auth = {
           howdy = lib.mkForce howdyRule;
