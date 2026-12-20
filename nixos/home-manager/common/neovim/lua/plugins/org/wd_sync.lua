@@ -15,6 +15,7 @@ local state = {
   timer = nil,
   resolve = {},
   last_status = nil,
+  applying = false,
 }
 
 local function notify(msg, level)
@@ -121,6 +122,14 @@ local function finish_job(output)
             vim.cmd("silent! edit")
           end)
         end
+      end
+    end
+    state.applying = true
+    vim.defer_fn(function() state.applying = false end, 150)
+    if not result or result.ok ~= true then
+      state.pending = false
+      if not (state.pending_resolve and #state.pending_resolve > 0) then
+        return
       end
     end
     if state.pending_resolve and #state.pending_resolve > 0 then
@@ -236,15 +245,23 @@ function M.setup()
     vim.fn.jobstart({ state.binary, "login", "--config", state.config_path }, { detach = false })
   end, {})
   command("WdLogout", function()
-    vim.fn.jobstart({ state.binary, "logout", "--config", state.config_path })
-    notify("signed out; account state cleared")
+    vim.fn.jobstart({ state.binary, "logout", "--config", state.config_path }, {
+      on_exit = function(_, code)
+        if code == 0 then
+          state.last_status = nil
+          notify("signed out; account state cleared")
+        else
+          notify("logout failed", vim.log.levels.ERROR)
+        end
+      end,
+    })
   end, {})
 
   local group = vim.api.nvim_create_augroup("WdSync", { clear = true })
   vim.api.nvim_create_autocmd({ "BufReadPost", "BufWritePost" }, {
     group = group,
     callback = function(ev)
-      if not is_configured_buffer(ev.buf) then
+      if state.applying or not is_configured_buffer(ev.buf) then
         return
       end
       if ev.event == "BufWritePost" then
