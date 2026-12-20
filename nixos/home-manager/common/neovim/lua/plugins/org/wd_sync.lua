@@ -87,6 +87,9 @@ local function buffer_bytes(buf)
   if vim.bo[buf].endofline then
     text = text .. sep
   end
+  if vim.bo[buf].bomb then
+    text = "\239\187\191" .. text
+  end
   return text
 end
 
@@ -166,6 +169,10 @@ local function send_to_bridge(job, msg)
 end
 
 local function split_file_content(content)
+  local bom = content:sub(1, 3) == "\239\187\191"
+  if bom then
+    content = content:sub(4)
+  end
   local crlf = content:find("\r\n", 1, true) ~= nil
   local line = crlf and "\r\n" or "\n"
   local ends_nl = #content >= #line and content:sub(-#line) == line
@@ -174,7 +181,7 @@ local function split_file_content(content)
   if ends_nl then
     table.remove(lines)
   end
-  return lines, ends_nl, crlf and "dos" or "unix"
+  return lines, ends_nl, crlf and "dos" or "unix", bom
 end
 
 local function handle_verify(job, msg)
@@ -241,7 +248,7 @@ local function handle_apply(job, msg)
   if buffer_hash(buf) ~= expected then
     reject("buffer differs from disk snapshot") return
   end
-  local lines, ends_nl, fmt = split_file_content(content)
+  local lines, ends_nl, fmt, bom = split_file_content(content)
   state.applying = true
   local ok, err = pcall(function()
     vim.api.nvim_buf_call(buf, function()
@@ -249,6 +256,10 @@ local function handle_apply(job, msg)
       vim.bo[buf].fileformat = fmt
       vim.bo[buf].fixendofline = false
       vim.bo[buf].endofline = ends_nl
+      if bom then
+        vim.bo[buf].fileencoding = "utf-8"
+      end
+      vim.bo[buf].bomb = bom
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       vim.cmd("silent noautocmd write")
     end)

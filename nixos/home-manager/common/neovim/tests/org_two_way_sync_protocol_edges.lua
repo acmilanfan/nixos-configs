@@ -6,7 +6,7 @@ vim.fn.mkdir(root .. "/config", "p")
 local log_path = root .. "/bridge.log"
 local org_file = root .. "/org/life/tasks.org"
 -- CRLF file with no trailing newline.
-local original = "* TODO Existing :weekenduo:\r\n:PROPERTIES:\r\n:ID: local-p\r\n:WD_ID: remote-p\r\n:END:\r\nBody line"
+local original = "\239\187\191* TODO Existing :weekenduo:\r\n:PROPERTIES:\r\n:ID: local-p\r\n:WD_ID: remote-p\r\n:END:\r\nBody line"
 local f = assert(io.open(org_file, "wb")); f:write(original); f:close()
 local script = root .. "/fake_bridge.py"
 vim.fn.writefile({
