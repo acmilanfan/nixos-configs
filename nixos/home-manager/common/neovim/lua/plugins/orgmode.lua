@@ -7,6 +7,14 @@ local core = require("plugins.org.core")
 local org_root = core.root()
 local org_dir = org_root .. "/life"
 local task_file = org_dir .. "/tasks/tasks.org"
+local function sync_inbox_path()
+  local path = vim.fn.expand("~/.config/wd-org-bridge/config.json")
+  if vim.fn.filereadable(path) ~= 1 then return nil end
+  local ok, cfg = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end)
+  if not ok or type(cfg) ~= "table" or type(cfg.orgRoot) ~= "string" or type(cfg.inbox) ~= "string" then return nil end
+  if cfg.inbox == "" then return nil end
+  return vim.fn.simplify(vim.fn.fnamemodify(cfg.orgRoot .. "/" .. cfg.inbox, ":p"))
+end
 local cwd = vim.fn.getcwd()
 local agenda_files = {}
 
@@ -14,6 +22,10 @@ if core.within(cwd, org_root .. "/consume") then
   agenda_files = { ("%s/**/*.org"):format(cwd) }
 elseif vim.fn.isdirectory(org_dir) == 1 then
   agenda_files = core.paths("execution")
+  local inbox = sync_inbox_path()
+  if inbox and not vim.tbl_contains(agenda_files, inbox) then
+    table.insert(agenda_files, inbox)
+  end
 else
   agenda_files = { ("%s/**/*.org"):format(cwd) }
 end
