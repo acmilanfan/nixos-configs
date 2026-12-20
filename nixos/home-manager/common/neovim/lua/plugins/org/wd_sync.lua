@@ -1,21 +1,26 @@
 local M = {}
 
 local uv = vim.uv or vim.loop
+local defaults = {
+  inbox = "life/weekenduo.org",
+}
+
 local state = {
   configured = false,
   config_path = vim.env.WD_ORG_BRIDGE_CONFIG or vim.fn.expand("~/.config/wd-org-bridge/config.json"),
   binary = vim.env.WD_ORG_BRIDGE_BIN or "wd-org-bridge",
+  timeout_ms = tonumber(vim.env.WD_ORG_SYNC_TIMEOUT_MS or "") or 10000,
   root = nil,
   files = {},
   file_set = {},
+  resolved_map = {},
   job = nil,
-  pending = false,
-  pending_resolve = nil,
   timer = nil,
-  resolve = {},
   last_status = nil,
+  pending = false,
+  pending_resolve = {},
   applying = false,
-  job_ctx = nil,
+  job_seq = 0,
 }
 
 local function notify(msg, level)
@@ -25,12 +30,24 @@ local function notify(msg, level)
 end
 
 local function clean_path(path)
-  local normalized = vim.fn.simplify(vim.fn.fnamemodify(path, ":p"))
-  local resolved = vim.fn.resolve(normalized)
+  return vim.fn.simplify(vim.fn.fnamemodify(path, ":p"))
+end
+
+local function resolved_path(path)
+  local resolved = vim.fn.resolve(clean_path(path))
   if resolved ~= "" then
     return vim.fn.simplify(resolved)
   end
-  return normalized
+  return clean_path(path)
+end
+
+local function configured_path(path)
+  local c = clean_path(path)
+  if state.file_set[c] then
+    return c
+  end
+  local r = resolved_path(c)
+  return state.resolved_map[r] or c
 end
 
 local function read_bytes(path)
@@ -50,10 +67,11 @@ local function disk_hash(path)
 end
 
 local function find_loaded_buf(path)
+  local target = resolved_path(path)
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) then
       local name = vim.api.nvim_buf_get_name(buf)
-      if name ~= "" and clean_path(name) == clean_path(path) then
+      if name ~= "" and resolved_path(name) == target then
         return buf
       end
     end
@@ -78,7 +96,7 @@ end
 
 local function load_config()
   state.configured = false
-  state.root, state.files, state.file_set = nil, {}, {}
+  state.root, state.files, state.file_set, state.resolved_map = nil, {}, {}, {}
   local path = state.config_path
   if vim.fn.filereadable(path) ~= 1 then
     return
@@ -91,17 +109,18 @@ local function load_config()
   end
   state.config = decoded
   state.root = clean_path(decoded.orgRoot)
-  state.files = {}
-  state.file_set = {}
   local all = vim.deepcopy(decoded.files or {})
-  if decoded.inbox and decoded.inbox ~= "" then
-    table.insert(all, decoded.inbox)
+  local inbox = decoded.inbox
+  if type(inbox) ~= "string" or inbox == "" then
+    inbox = defaults.inbox
   end
+  table.insert(all, inbox)
   for _, rel in ipairs(all) do
     if type(rel) == "string" and rel ~= "" then
       local abs = clean_path(state.root .. "/" .. rel)
       if not state.file_set[abs] then
         state.file_set[abs] = true
+        state.resolved_map[resolved_path(abs)] = abs
         table.insert(state.files, abs)
       end
     end
@@ -117,60 +136,91 @@ local function is_configured_buffer(buf)
   if name == "" then
     return false
   end
-  return state.file_set[clean_path(name)] == true
+  local c = clean_path(name)
+  if state.file_set[c] then
+    return true
+  end
+  return state.resolved_map[resolved_path(name)] ~= nil
 end
 
-local function send_to_bridge(msg)
-  if not state.job then
+local function send_to_bridge(job, msg)
+  if not job or not job.id or job.exited or job.aborted then
     return false
   end
-  local ok, sent = pcall(vim.fn.chansend, state.job, vim.json.encode(msg) .. "\n")
-  return ok and type(sent) == "number" and sent > 0
+  if job.watchdog then
+    job.watchdog:stop()
+    job.watchdog:start(state.timeout_ms, 0, vim.schedule_wrap(function()
+      if state.job == job and not job.exited and not job.aborted then
+        job.aborted = "bridge response timed out"
+        if job.id then pcall(vim.fn.jobstop, job.id) end
+      end
+    end))
+  end
+  local ok, sent = pcall(vim.fn.chansend, job.id, vim.json.encode(msg) .. "\n")
+  if not ok or type(sent) ~= "number" or sent <= 0 then
+    job.aborted = "failed to send acknowledgement to bridge"
+    if job.id then pcall(vim.fn.jobstop, job.id) end
+    return false
+  end
+  return true
 end
 
-local function split_file_lines(content)
-  local lines = vim.split(content, "\n", { plain = true })
-  local ends_nl = content:sub(-1) == "\n"
+local function split_file_content(content)
+  local crlf = content:find("\r\n", 1, true) ~= nil
+  local line = crlf and "\r\n" or "\n"
+  local ends_nl = #content >= #line and content:sub(-#line) == line
+  local normalized = crlf and content:gsub("\r\n", "\n") or content
+  local lines = vim.split(normalized, "\n", { plain = true })
   if ends_nl then
     table.remove(lines)
   end
-  return lines, ends_nl
+  return lines, ends_nl, crlf and "dos" or "unix"
 end
 
-local function handle_verify(msg)
-  local ctx = state.job_ctx
+local function handle_verify(job, msg)
   local changed = {}
   local ok = true
-  for _, f in ipairs(msg.files or {}) do
-    local path, expected = f.path, f.expectedHash or ""
-    local actual = disk_hash(path) or ""
-    if actual ~= expected then
-      ok = false
-      table.insert(changed, path)
-    end
-    local key = clean_path(path)
-    local buf = find_loaded_buf(path)
-    if buf then
-      local snap = ctx and ctx.buffers[key]
-      if not snap or vim.bo[buf].modified or vim.api.nvim_buf_get_changedtick(buf) ~= snap.tick
-        or buffer_hash(buf) ~= expected then
+  local files = type(msg.files) == "table" and msg.files or {}
+  for _, f in ipairs(files) do
+    local path = type(f) == "table" and f.path or nil
+    if type(path) == "string" then
+      local expected = f.expectedHash or ""
+      local actual = disk_hash(path) or ""
+      if actual ~= expected then
         ok = false
         table.insert(changed, path)
       end
+      local key = clean_path(path)
+      local buf = find_loaded_buf(path)
+      if buf then
+        local snap = job.ctx.buffers[key]
+        if not snap or vim.bo[buf].modified
+          or vim.api.nvim_buf_get_changedtick(buf) ~= snap.tick
+          or buffer_hash(buf) ~= expected then
+          ok = false
+          table.insert(changed, path)
+        end
+      end
+    else
+      ok = false
     end
   end
-  send_to_bridge({ type = "verify-ack", ok = ok, changed = changed })
+  send_to_bridge(job, { type = "verify-ack", ok = ok, changed = changed })
 end
 
-local function handle_apply(msg)
-  local ctx = state.job_ctx
+local function handle_apply(job, msg)
   local path = msg.path
+  if type(path) ~= "string" then
+    job.aborted = "invalid apply request"
+    if job.id then pcall(vim.fn.jobstop, job.id) end
+    return
+  end
   local key = clean_path(path)
   local expected = msg.expectedHash or ""
   local content = msg.content or ""
   local new_hash = vim.fn.sha256(content)
   local function reject(reason)
-    send_to_bridge({ type = "ack", path = path, applied = false, handling = "buffer", reason = reason })
+    send_to_bridge(job, { type = "ack", path = path, applied = false, handling = "buffer", reason = reason })
   end
   local actual = disk_hash(path)
   if expected == "" then
@@ -180,10 +230,10 @@ local function handle_apply(msg)
   end
   local buf = find_loaded_buf(path)
   if not buf then
-    send_to_bridge({ type = "ack", path = path, applied = true, handling = "unloaded" })
+    send_to_bridge(job, { type = "ack", path = path, applied = true, handling = "unloaded" })
     return
   end
-  local snap = ctx and ctx.buffers[key]
+  local snap = job.ctx.buffers[key]
   if not snap then reject("buffer opened during sync") return end
   if vim.bo[buf].modified or vim.api.nvim_buf_get_changedtick(buf) ~= snap.tick then
     reject("buffer modified") return
@@ -191,77 +241,160 @@ local function handle_apply(msg)
   if buffer_hash(buf) ~= expected then
     reject("buffer differs from disk snapshot") return
   end
-  local lines, ends_nl = split_file_lines(content)
+  local lines, ends_nl, fmt = split_file_content(content)
+  state.applying = true
   local ok, err = pcall(function()
     vim.api.nvim_buf_call(buf, function()
       vim.bo[buf].modifiable = true
-      vim.bo[buf].fileformat = "unix"
+      vim.bo[buf].fileformat = fmt
       vim.bo[buf].fixendofline = false
       vim.bo[buf].endofline = ends_nl
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       vim.cmd("silent noautocmd write")
     end)
   end)
+  state.applying = false
   if not ok then reject("write failed: " .. tostring(err)) return end
   local written = disk_hash(path)
   if written ~= new_hash then reject("written hash mismatch") return end
-  ctx.buffers[key] = { tick = vim.api.nvim_buf_get_changedtick(buf), hash = new_hash }
-  send_to_bridge({ type = "ack", path = path, applied = true, handling = "buffer", hash = new_hash })
+  job.ctx.buffers[key] = { tick = vim.api.nvim_buf_get_changedtick(buf), hash = new_hash }
+  job.applied[key] = true
+  send_to_bridge(job, { type = "ack", path = path, applied = true, handling = "buffer", hash = new_hash })
 end
 
 local handle_line
 local start_job
 
-local function finish_job()
+local function finalize_job(job)
+  if job.finalized then return end
+  job.finalized = true
+  if job.watchdog then
+    job.watchdog:stop()
+    if not job.watchdog:is_closing() then job.watchdog:close() end
+    job.watchdog = nil
+  end
+  job.exited = true
+  if state.job ~= job then
+    return
+  end
+  local result
+  if job.aborted then
+    result = { ok = false, error = job.aborted, followUp = true, notices = {} }
+  elseif job.done ~= nil then
+    result = job.done
+  else
+    result = { ok = false, error = "bridge exited without done", followUp = true, notices = {} }
+  end
+  state.last_status = result
+  local notices = result.notices
+  if type(notices) == "table" then
+    for _, n in ipairs(notices) do
+      if type(n) == "table" then
+        local kind = n.kind or "warning"
+        local level = (kind == "conflict" or kind == "warning") and vim.log.levels.WARN
+          or kind == "error" and vim.log.levels.ERROR
+          or vim.log.levels.INFO
+        notify(n.message or kind, level)
+      end
+    end
+  end
+  if result.ok ~= true then
+    notify(result.error or "sync failed", vim.log.levels.ERROR)
+  end
+  local was_applied = job.applied or {}
   state.job = nil
   state.job_ctx = nil
-  local result = state.last_status
-  if result ~= nil and result.ok == true then
-    if state.pending_resolve and #state.pending_resolve > 0 then
-      local paths = state.pending_resolve
-      state.pending_resolve = nil
-      start_job(paths)
-      return
-    elseif state.pending then
-      state.pending = false
-      M.sync()
-      return
+  if result.ok == true then
+    local agenda_wins = {}
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      local buf = vim.api.nvim_win_get_buf(win)
+      if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "orgagenda" then
+        table.insert(agenda_wins, win)
+      end
     end
-  else
+    if #agenda_wins > 0 then
+      local ok, org = pcall(require, "orgmode")
+      if ok and org then
+        for _, win in ipairs(agenda_wins) do
+          pcall(function()
+            vim.api.nvim_win_call(win, function() org.agenda:render() end)
+          end)
+        end
+      end
+    end
+    if state.configured then
+      for _, path in ipairs(state.files) do
+        local key = clean_path(path)
+        if not was_applied[key] then
+          local buf = find_loaded_buf(path)
+          if buf and not vim.bo[buf].modified then
+            local dh = disk_hash(path)
+            if dh and dh ~= buffer_hash(buf) then
+              pcall(function()
+                vim.api.nvim_buf_call(buf, function()
+                  vim.cmd("silent noautocmd edit!")
+                end)
+              end)
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local queued_paths = state.pending_resolve
+  local queued = state.pending
+  local status_ok = result.ok == true
+  local request_followup = result.followUp == true
+  state.pending = false
+  state.pending_resolve = {}
+  local should_followup = false
+  local follow_paths = nil
+  if queued or (queued_paths and #queued_paths > 0) then
+    should_followup = true
+    follow_paths = #(queued_paths or {}) > 0 and queued_paths or nil
+  elseif request_followup and not job.is_followup then
+    should_followup = true
+  end
+  if should_followup then
+    start_job(follow_paths, { auto = true })
+  elseif not status_ok or request_followup then
     state.pending = false
-    state.pending_resolve = nil
+    state.pending_resolve = {}
+  end
+  if status_ok then
+    M.status_snapshot = result
   end
 end
 
-handle_line = function(line)
+handle_line = function(job, line)
+  if job.finalized or job.aborted then return end
+  if job.watchdog then
+    job.watchdog:stop()
+    job.watchdog:start(state.timeout_ms, 0, vim.schedule_wrap(function()
+      if state.job == job and not job.exited and not job.aborted then
+        job.aborted = "bridge response timed out"
+        if job.id then pcall(vim.fn.jobstop, job.id) end
+      end
+    end))
+  end
   if line == "" then return end
   local ok, msg = pcall(vim.json.decode, line)
   if not ok or type(msg) ~= "table" then
-    state.last_status = { ok = false, error = "invalid bridge output" }
-    notify("bridge returned an invalid result", vim.log.levels.ERROR)
+    job.aborted = "invalid bridge output"
+    if job.id then pcall(vim.fn.jobstop, job.id) end
     return
   end
   if msg.type == "verify" then
-    handle_verify(msg)
+    handle_verify(job, msg)
   elseif msg.type == "apply" then
-    handle_apply(msg)
+    handle_apply(job, msg)
   elseif msg.type == "done" then
-    state.last_status = msg
-    for _, n in ipairs(msg.notices or {}) do
-      local kind = n.kind or "warning"
-      local level = (kind == "conflict" or kind == "warning") and vim.log.levels.WARN
-        or kind == "error" and vim.log.levels.ERROR
-        or vim.log.levels.INFO
-      notify(n.message or kind, level)
-    end
-    if not msg.ok then
-      notify(msg.error or "sync failed", vim.log.levels.ERROR)
-    end
-    finish_job()
+    job.done = msg
   end
 end
 
-local function launch_configured_blocks()
+local function launch_blocks()
   for _, path in ipairs(state.files) do
     local buf = find_loaded_buf(path)
     if buf then
@@ -270,86 +403,114 @@ local function launch_configured_blocks()
       end
       local dh = disk_hash(path)
       local bh = buffer_hash(buf)
-      if dh and dh ~= bh then
+      if dh == nil then
+        return path, "buffer has no file on disk"
+      end
+      if dh ~= bh then
         return path, "loaded buffer is stale; reload it first"
       end
     end
   end
-  return nil
 end
 
-start_job = function(resolve_paths)
-  if not state.configured then
-    return
-  end
-  if state.job then
-    if resolve_paths and #resolve_paths > 0 then
-      state.pending_resolve = vim.list_extend(state.pending_resolve or {}, resolve_paths)
-    else
-      state.pending = true
-    end
-    return
-  end
-  local blocked, reason = launch_configured_blocks()
+local function begin_job(resolve_paths, opts)
+  opts = opts or {}
+  local blocked, reason = launch_blocks()
   if blocked then
     notify("sync deferred: " .. blocked .. " (" .. reason .. ")", vim.log.levels.WARN)
     return
   end
+  state.job_seq = state.job_seq + 1
+  local job = {
+    seq = state.job_seq,
+    is_followup = opts.auto == true,
+    ctx = { buffers = {} },
+    applied = {},
+    pending_line = "",
+    done = nil,
+    exited = false,
+    aborted = nil,
+    watchdog = nil,
+  }
   local args = { state.binary, "sync", "--config", state.config_path, "--json", "--editor" }
   for _, path in ipairs(resolve_paths or {}) do
     table.insert(args, "--resolve")
     table.insert(args, path)
   end
-  local ctx = { buffers = {} }
   for _, path in ipairs(state.files) do
     local buf = find_loaded_buf(path)
     if buf then
-      ctx.buffers[path] = { tick = vim.api.nvim_buf_get_changedtick(buf), hash = buffer_hash(buf) }
+      job.ctx.buffers[clean_path(path)] = {
+        bufnr = buf,
+        tick = vim.api.nvim_buf_get_changedtick(buf),
+        hash = buffer_hash(buf),
+      }
     end
   end
-  state.job_ctx = ctx
-  local pending_line = ""
-  local got_done = false
-  local ok, job = pcall(vim.fn.jobstart, args, {
+  state.job = job
+  state.job_ctx = job.ctx
+  local ok, jobid = pcall(vim.fn.jobstart, args, {
     stdin = "pipe",
     stdout_buffered = false,
     stderr_buffered = true,
     on_stdout = function(_, data)
-      if not data or #data == 0 then return end
-      data[1] = pending_line .. (data[1] or "")
-      pending_line = data[#data] or ""
+      if not data or #data == 0 or job.finalized then return end
+      data[1] = (job.pending_line or "") .. (data[1] or "")
+      job.pending_line = data[#data] or ""
       for i = 1, #data - 1 do
         local line = data[i]
         if line and line:sub(-1) == "\r" then line = line:sub(1, -2) end
-        if line == "" then
-          -- empty line from partial chunk handling, ignore
-        elseif vim.startswith(line, '{"') then
-          handle_line(line)
-          if line:find('"type":"done"', 1, true) then got_done = true end
+        if line ~= "" then
+          handle_line(job, line)
         end
       end
     end,
-    on_exit = function()
-      if pending_line ~= "" then
-        handle_line(pending_line)
+    on_exit = function(_, code)
+      if job.pending_line and job.pending_line ~= "" and not job.aborted then
+        local line = job.pending_line
+        job.pending_line = ""
+        handle_line(job, line)
       end
-      if state.job then
-        if not got_done and state.last_status == nil then
-          state.last_status = { ok = false, error = "bridge exited without done" }
-          notify("bridge exited before completing", vim.log.levels.ERROR)
-        end
-        finish_job()
+      if job.done == nil and job.aborted == nil and code ~= 0 then
+        job.done = { ok = false, error = "bridge exited with status " .. tostring(code), followUp = true, notices = {} }
       end
+      finalize_job(job)
     end,
   })
-  if not ok or type(job) ~= "number" or job <= 0 then
+  if not ok or type(jobid) ~= "number" or jobid <= 0 then
     state.job = nil
     state.job_ctx = nil
     state.last_status = { ok = false, error = "could not start wd-org-bridge" }
     notify("could not start wd-org-bridge", vim.log.levels.ERROR)
     return
   end
-  state.job = job
+  job.id = jobid
+  job.watchdog = uv.new_timer()
+  job.watchdog:start(state.timeout_ms, 0, vim.schedule_wrap(function()
+    if state.job == job and not job.exited and not job.aborted then
+      job.aborted = "bridge response timed out"
+      if job.id then pcall(vim.fn.jobstop, job.id) end
+    end
+  end))
+end
+
+start_job = function(resolve_paths, opts)
+  if not state.configured then
+    return
+  end
+  if state.job then
+    if resolve_paths and #resolve_paths > 0 then
+      for _, p in ipairs(resolve_paths) do
+        if not vim.tbl_contains(state.pending_resolve, p) then
+          table.insert(state.pending_resolve, p)
+        end
+      end
+    else
+      state.pending = true
+    end
+    return
+  end
+  begin_job(resolve_paths, opts)
 end
 
 local function schedule_sync(delay, resolve_paths)
@@ -376,7 +537,7 @@ function M.sync(opts)
     if path == "" then
       path = vim.api.nvim_buf_get_name(0)
     end
-    path = clean_path(path)
+    path = configured_path(path)
     if state.file_set[path] then
       start_job({ path })
     else
@@ -442,6 +603,13 @@ function M.setup()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("FileType", {
+    group = group,
+    pattern = "orgagenda",
+    callback = function()
+      schedule_sync(50, nil)
+    end,
+  })
   vim.api.nvim_create_autocmd("User", {
     group = group,
     pattern = { "OrgAgendaOpened", "OrgAgendaRefreshed" },
@@ -449,6 +617,7 @@ function M.setup()
       schedule_sync(50, nil)
     end,
   })
+  return M
 end
 
 return M

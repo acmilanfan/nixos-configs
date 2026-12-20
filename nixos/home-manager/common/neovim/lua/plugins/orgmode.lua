@@ -8,12 +8,13 @@ local org_root = core.root()
 local org_dir = org_root .. "/life"
 local task_file = org_dir .. "/tasks/tasks.org"
 local function sync_inbox_path()
-  local path = vim.fn.expand("~/.config/wd-org-bridge/config.json")
+  local path = vim.env.WD_ORG_BRIDGE_CONFIG or vim.fn.expand("~/.config/wd-org-bridge/config.json")
   if vim.fn.filereadable(path) ~= 1 then return nil end
   local ok, cfg = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end)
-  if not ok or type(cfg) ~= "table" or type(cfg.orgRoot) ~= "string" or type(cfg.inbox) ~= "string" then return nil end
-  if cfg.inbox == "" then return nil end
-  return vim.fn.simplify(vim.fn.fnamemodify(cfg.orgRoot .. "/" .. cfg.inbox, ":p"))
+  if not ok or type(cfg) ~= "table" or type(cfg.orgRoot) ~= "string" then return nil end
+  local inbox = cfg.inbox
+  if type(inbox) ~= "string" or inbox == "" then inbox = "life/weekenduo.org" end
+  return vim.fn.simplify(vim.fn.fnamemodify(cfg.orgRoot .. "/" .. inbox, ":p"))
 end
 local cwd = vim.fn.getcwd()
 local agenda_files = {}
@@ -276,7 +277,6 @@ health.setup()
 notes.setup()
 preview.setup()
 require("plugins.org.week_pool").setup()
-require("plugins.org.wd_mirror").setup()
 require("plugins.org.wd_sync").setup()
 
 vim.api.nvim_create_autocmd("FileType", {
