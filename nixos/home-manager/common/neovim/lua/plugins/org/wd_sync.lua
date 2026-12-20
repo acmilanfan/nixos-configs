@@ -5,10 +5,24 @@ local defaults = {
   inbox = "life/weekenduo.org",
 }
 
+local function resolve_binary()
+  if vim.env.WD_ORG_BRIDGE_BIN and vim.env.WD_ORG_BRIDGE_BIN ~= "" then
+    return vim.env.WD_ORG_BRIDGE_BIN
+  end
+  if vim.fn.executable("wd-org-bridge") == 1 then
+    return "wd-org-bridge"
+  end
+  local local_bin = vim.fn.expand("~/.local/bin/wd-org-bridge")
+  if vim.fn.executable(local_bin) == 1 then
+    return local_bin
+  end
+  return "wd-org-bridge"
+end
+
 local state = {
   configured = false,
   config_path = vim.env.WD_ORG_BRIDGE_CONFIG or vim.fn.expand("~/.config/wd-org-bridge/config.json"),
-  binary = vim.env.WD_ORG_BRIDGE_BIN or "wd-org-bridge",
+  binary = resolve_binary(),
   timeout_ms = tonumber(vim.env.WD_ORG_SYNC_TIMEOUT_MS or "") or 10000,
   root = nil,
   files = {},
