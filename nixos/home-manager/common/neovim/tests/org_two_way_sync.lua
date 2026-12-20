@@ -7,7 +7,7 @@ local log_path = root .. "/bridge.log"
 local org_file = root .. "/org/life/tasks.org"
 vim.fn.writefile({ "* TODO Existing :weekenduo:", ":PROPERTIES:", ":ID: local-1", ":WD_ID: remote-1", ":END:" }, org_file)
 local fake = root .. "/fake-bridge.sh"
-vim.fn.writefile({ "#!/bin/sh", 'echo "$@" >> "$WD_SYNC_FAKE_LOG"', "echo '{\"ok\":true,\"notices\":[]}'" }, fake)
+vim.fn.writefile({ "#!/bin/sh", 'echo "$@" >> "$WD_SYNC_FAKE_LOG"', "echo '{\"type\":\"done\",\"ok\":true,\"notices\":[]}'" }, fake)
 vim.fn.system({ "chmod", "+x", fake })
 local config = root .. "/config/config.json"
 vim.fn.writefile({ vim.json.encode({ target = "fixture", account = "acc", orgRoot = root .. "/org", inbox = "life/weekenduo.org", files = { "life/tasks.org" }, timezone = "UTC" }) }, config)
