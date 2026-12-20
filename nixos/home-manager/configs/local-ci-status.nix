@@ -48,7 +48,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = [{ assertion = pkgs.stdenv.isDarwin; message = "localCiStatus requires the macOS desktop."; }];
+    assertions = [{ assertion = pkgs.stdenv.hostPlatform.isDarwin; message = "localCiStatus requires the macOS desktop."; }];
     home.packages = [ helper ];
     home.file = {
       ".config/local-ci-status/enabled".text = "1\n";

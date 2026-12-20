@@ -289,7 +289,7 @@ in
 lib.mkMerge [
   # Linux: full HM module — nix-built server via systemd, wrapped binary
   # carries VICINAE_OVERRIDES so it picks up `settings`.
-  (lib.mkIf pkgs.stdenv.isLinux {
+  (lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     programs.vicinae = {
       enable = true;
       settings = vicinaeSettings;
@@ -311,7 +311,7 @@ lib.mkMerge [
   #     prompts to "bash" instead of "Vicinae" (and store hashes change on
   #     every rebuild, silently dropping grants).
   # We run the cask app (darwin-startup) and only deploy config + extensions.
-  (lib.mkIf pkgs.stdenv.isDarwin {
+  (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     # Settings: the module would normally deliver these via VICINAE_OVERRIDES
     # baked into the nix binary; the cask app reads the overrides file
     # instead (exported via `launchctl setenv` in darwin-startup).

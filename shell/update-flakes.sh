@@ -3,7 +3,7 @@
 # revision the root flake.lock uses, so the shells share the system's store
 # paths instead of pulling a second nixpkgs.
 #
-# Every shell flake declares `nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05"`,
+# Every shell flake declares `nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11"`,
 # the same reference as the root flake, so the root's locked node can be copied
 # verbatim. Run after `up` (or any root nixpkgs bump) and commit the locks.
 #

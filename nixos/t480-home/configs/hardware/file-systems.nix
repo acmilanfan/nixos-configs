@@ -4,7 +4,6 @@
     root = {
       name = "root";
       device = "/dev/disk/by-uuid/5ad4d625-ad34-4c23-af31-720bcde93216";
-      preLVM = true;
       allowDiscards = true;
     };
   };
@@ -12,6 +11,10 @@
   fileSystems."/" = { 
     device = "/dev/disk/by-uuid/2c01476d-ce6a-4d85-b41c-ee8ad3a8178d";
     fsType = "ext4";
+    # The root filesystem is behind LUKS and may also sit on LVM. Keeping the
+    # filesystem UUID works for both layouts, but systemd stage 1 needs to wait
+    # through the passphrase prompt instead of timing out the root device.
+    options = [ "x-systemd.device-timeout=infinity" ];
   };
 
   fileSystems."/home" = { 

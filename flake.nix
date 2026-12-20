@@ -9,7 +9,7 @@
     # ./secrets/secrets.nix and secrets.yaml resolve without --impure.
     self.submodules = true;
 
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     unstable-nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     # The Linux builder VM is pinned by its own lock so `up`/`sup` never
     # rebuild it; `linux-builder-update` moves it explicitly.
@@ -17,7 +17,7 @@
     musnix.url = "github:musnix/musnix/master";
     musnix.inputs.nixpkgs.follows = "nixpkgs";
 
-    home-manager.url = "github:nix-community/home-manager/release-26.05";
+    home-manager.url = "github:nix-community/home-manager/release-26.11";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
 
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
@@ -29,7 +29,7 @@
     };
 
     nix-darwin = {
-      url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+      url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

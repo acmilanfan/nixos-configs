@@ -32,14 +32,14 @@ in {
     (pkgs.writeShellScriptBin "newsboat-sync"
       (builtins.replaceStrings [ "@flock@" ] [ "${pkgs.flock}/bin/flock" ]
         (builtins.readFile ./newsboat-sync.sh)))
-  ] ++ lib.optionals pkgs.stdenv.isDarwin [ pkgs.youtube-org ];
+  ] ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.youtube-org ];
 
 programs.newsboat = {
     enable = true;
 
     # Stock bookmark macros cannot observe save failure. Keep the read-state
     # update inside Newsboat, after confirmed noninteractive bookmark success.
-    package = if pkgs.stdenv.isDarwin then pkgs.newsboat.overrideAttrs (old: {
+    package = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.newsboat.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [ ../../common/pkgs/newsboat-bookmark-mark-read.patch ];
       doCheck = true;
     }) else pkgs.newsboat;
@@ -83,7 +83,7 @@ programs.newsboat = {
       bind-key l open
       bind-key h quit
       bind-key ^A open-all-unread-in-browser-and-mark-read
-    '' + lib.optionalString pkgs.stdenv.isDarwin ''
+    '' + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
 
       # Explicitly save only the selected YouTube video. No metadata prompts.
       bookmark-cmd "${youtubeSave}"

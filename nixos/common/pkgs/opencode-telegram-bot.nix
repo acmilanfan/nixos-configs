@@ -39,7 +39,10 @@ buildNpmPackage (finalAttrs: {
     runHook preCheck
     npm run typecheck
     npm run lint
-    npm test
+    # Vitest defaults to one worker per core and a 10s hook timeout. Cold
+    # workers importing the module graph during beforeEach can exceed that
+    # while other derivations build in parallel with `sup`.
+    npm test -- --maxWorkers=4 --hookTimeout=60000
     runHook postCheck
   '';
 

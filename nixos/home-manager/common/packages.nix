@@ -77,7 +77,7 @@
       sops
       age
       ssh-to-age
-    ] ++ lib.optionals pkgs.stdenv.isLinux [
+    ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       kitty # macOS uses the Homebrew cask (darwin/common.nix)
       (writeShellScriptBin "ssh-askpass" ''
         ${pkgs.zenity}/bin/zenity --password --title="SSH Password"
@@ -113,7 +113,7 @@
       lm_sensors
       zenity
       onboard
-    ] ++ lib.optionals pkgs.stdenv.isDarwin [
+    ] ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
       # Keyboard-input debugging / rescue tools. kb-taps is a lazy-compiled
       # Swift binary (CoreGraphics event tap enumeration); kb-rescue kills
       # processes holding active key-swallowing taps. See scripts/kb-rescue

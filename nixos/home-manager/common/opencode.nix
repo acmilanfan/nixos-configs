@@ -418,7 +418,7 @@ let
         "~/.local/state/opencode/service.json" = "deny";
         "~/.local/share/opencode/auth.json" = "deny";
         "~/.local/share/opencode/mcp-auth.json" = "deny";
-        "${if pkgs.stdenv.isDarwin then "~/Library/Application Support" else "~/.config"}/opencode-telegram-bot/**" = "deny";
+        "${if pkgs.stdenv.hostPlatform.isDarwin then "~/Library/Application Support" else "~/.config"}/opencode-telegram-bot/**" = "deny";
       };
       bash = {
         "npm *" = "deny";
@@ -1620,7 +1620,7 @@ EOF
     cbmRefresh
     # Binary only: MCP registration/indexing is opt-in per trial repository.
     unstable.codebase-memory-mcp
-  ] ++ lib.optionals pkgs.stdenv.isDarwin [
+  ] ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
     # serveQwen/serveGemma reference Darwin-only Nix-store packages
     # (unstable.mtplx, unstable.python312Packages.mlx-lm) — this file is
     # shared with Linux hosts, which must never force those derivations.

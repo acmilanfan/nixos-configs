@@ -3,10 +3,10 @@
     enable = true;
     settings = {
       window = {
-        decorations = if pkgs.stdenv.isDarwin then "Buttonless" else "Full";
+        decorations = if pkgs.stdenv.hostPlatform.isDarwin then "Buttonless" else "Full";
       };
       font = {
-        size = if pkgs.stdenv.isDarwin then 16 else 13;
+        size = if pkgs.stdenv.hostPlatform.isDarwin then 16 else 13;
         normal = {
           family = "RobotoMono Nerd Font";
           style = "Medium";

@@ -174,7 +174,7 @@ in
       # New window in the running Ghostty instead of another Ghostty process (one Dock tile).
       (pkgs.writeShellScriptBin "ghostty-window" (lib.readFile ./scripts/ghostty-window))
     ]
-    ++ lib.optionals pkgs.stdenv.isDarwin [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
       # Darwin-specific packages
     ];
 
@@ -500,5 +500,5 @@ in
     fi
   '';
 
-  home.stateVersion = "26.05";
+  home.stateVersion = "26.11";
 }

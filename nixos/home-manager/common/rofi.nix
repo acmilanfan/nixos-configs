@@ -10,14 +10,14 @@
   programs.rofi = {
     enable = true;
     theme = "purple";
-    font = "Roboto Medium 13";
-    terminal = "${pkgs.alacritty}/bin/alacritty";
     plugins = with pkgs; [
       rofi-calc
       rofi-emoji
       rofi-top
     ];
-    extraConfig = {
+    settings = {
+      font = "Roboto Medium 13";
+      terminal = "${pkgs.alacritty}/bin/alacritty";
       color-enabled = true;
       sidebar-mode = true;
       show-icons = true;

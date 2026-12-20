@@ -9,13 +9,13 @@
   programs.fzf = {
     enable = true;
     enableZshIntegration = true;
-    historyWidgetOptions = [
+    historyWidget.options = [
       "--sort"
       "--exact"
     ];
     # Use fd for better performance (falls back to find if fd not available)
-    changeDirWidgetCommand = "fd --type d --hidden --exclude .git";
-    changeDirWidgetOptions = [ "--preview" "'ls -la {}'" ];
+    changeDirWidget.command = "fd --type d --hidden --exclude .git";
+    changeDirWidget.options = [ "--preview" "'ls -la {}'" ];
   };
 
   programs.zsh = {
@@ -49,7 +49,7 @@
       go-shell = "nix develop ~/configs/nixos-configs/shell/go-node";
       python-shell = "nix develop ~/configs/nixos-configs/shell/python";
       fhs-shell = "nix develop ~/configs/nixos-configs/shell/fhs";
-    } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+    } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
       # Linux-specific aliases
       sup = "sudo --preserve-env=SSH_AUTH_SOCK nixos-rebuild switch --flake $HOME/configs/nixos-configs/#$NIX_SYSTEM && hypr-reload-desktop";
     };
@@ -167,12 +167,12 @@
   programs.ssh = {
     enable = true;
     enableDefaultConfig = false;
-    settings."github.com" = lib.mkIf pkgs.stdenv.isDarwin {
+    settings."github.com" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       User = "git";
       IdentityFile = "~/.ssh/id_ed25519";
       IdentitiesOnly = true;
     };
-    settings."*" = lib.mkIf pkgs.stdenv.isDarwin {
+    settings."*" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       addKeysToAgent = "yes";
       useKeychain = "yes";
     };

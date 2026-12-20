@@ -150,7 +150,7 @@ class HostIsolation(unittest.TestCase):
         self.assertEqual(config['WorkingDirectory'], '/Users/weekenduo-ci')
         self.assertEqual(config['StandardOutPath'], '/Users/weekenduo-ci/Library/Logs/gitlab-runner.log')
         self.assertEqual(config['StandardErrorPath'], '/Users/weekenduo-ci/Library/Logs/gitlab-runner.error.log')
-        self.assertEqual(config['ProcessType'], 'Background')
+        self.assertEqual(config['ProcessType'], 'Standard')
         self.assertEqual(config['ThrottleInterval'], 10)
         copy = value['configDaemon']
         self.assertIn('/run/secrets/rendered/gitlab-runner-config', copy['script'])

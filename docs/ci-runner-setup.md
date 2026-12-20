@@ -44,7 +44,7 @@ module. A minimal host module:
 {
   home.username = "gentooway";
   home.homeDirectory = "/Users/gentooway";
-  home.stateVersion = "26.05";
+  home.stateVersion = "26.11";
 }
 ```
 

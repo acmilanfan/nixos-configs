@@ -40,7 +40,7 @@ pkgs.mkShell {
       mariadb
     ]
     # Linux-only (macOS uses shell/java/darwin, but keep this evaluable there).
-    ++ lib.optionals stdenv.isLinux [
+    ++ lib.optionals stdenv.hostPlatform.isLinux [
       pam
       gdb
       libaio

@@ -277,7 +277,7 @@ let
     # PreToolUse fires on every tool call: only transitions notify
     [ -n "$pane" ] && [ "$prev" = "$STATE" ] && exit 0
 
-    ${lib.optionalString pkgs.stdenv.isDarwin ''
+    ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
       if pgrep -x "Hammerspoon" > /dev/null; then
         enc() { ${pkgs.jq}/bin/jq -rn --arg v "$1" '$v|@uri'; }
         # nanowm's URL handler, not `hs -c`: a backgrounded hs -c per state change could
@@ -285,7 +285,7 @@ let
         /usr/bin/open -g "hammerspoon://nanowm?cmd=agentState&state=$STATE&name=$AGENT&pane=$(enc "$pane")&where=$(enc "$where")&focused=$focused"
       fi
     ''}
-    ${lib.optionalString pkgs.stdenv.isLinux ''
+    ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
       notify-send() { ${pkgs.libnotify}/bin/notify-send "$@"; }
       if [ "$focused" != 1 ]; then
         label="$(printf '%s' "$AGENT" | sed 's/./\U&/')"
@@ -304,7 +304,7 @@ in
     enable = true;
     mouse = true;
     # Use system zsh on macOS (in /etc/shells) and nix zsh on Linux
-    shell = if pkgs.stdenv.isDarwin then "/bin/zsh" else "${pkgs.zsh}/bin/zsh";
+    shell = if pkgs.stdenv.hostPlatform.isDarwin then "/bin/zsh" else "${pkgs.zsh}/bin/zsh";
     terminal = "xterm-256color";
     clock24 = true;
     baseIndex = 1;
@@ -331,7 +331,7 @@ in
       # Pin exact agent conversations (claude/agy) into every resurrect save
       set -g @resurrect-hook-post-save-layout '${agentPinSessions}/bin/agent-pin-sessions'
 
-      ${lib.optionalString pkgs.stdenv.isDarwin ''
+      ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
         # Trigger sketchybar refresh on pane exit (catches agent exits without SessionEnd hooks, e.g. Claude)
         set-hook -g pane-exited "run-shell -b 'sketchybar --trigger ai_agent_update 2>/dev/null'"
       ''}
@@ -361,7 +361,7 @@ in
         plugin = sensible;
         extraConfig = ''
           ${lib.readFile ./tmux/before-plugins.conf}
-          ${lib.optionalString pkgs.stdenv.isDarwin ''
+          ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
             # Tmux Agent Indicator macOS integration
             # Hammerspoon is notified by the agent-state wrapper (with the pane)
             set -g @agent-indicator-notification-command "sketchybar --trigger ai_agent_update; case $AGENT_STATE in done|off) sleep 3 && sketchybar --trigger ai_agent_update;; esac"
@@ -401,7 +401,7 @@ in
   # Manager backs the file up). It does not restart the running service, so
   # the existing /tmp server survives until the next reboot; restarting it
   # would run ExecStop against the old server and kill its panes.
-  systemd.user.services.tmux = lib.mkIf pkgs.stdenv.isLinux {
+  systemd.user.services.tmux = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     Unit = {
       Description = "tmux default session (detached)";
       Documentation = [ "man:tmux(1)" ];

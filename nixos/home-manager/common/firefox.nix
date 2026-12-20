@@ -22,7 +22,7 @@ in {
     #        ]
     #      );
     #package = pkgs.firefox-wayland;
-    package = if pkgs.stdenv.isDarwin then null else pkgs.firefox;
+    package = if pkgs.stdenv.hostPlatform.isDarwin then null else pkgs.firefox;
     # package = pkgs.firefox-bin;
 
     # nixpkgs' firefox wrapper exports MOZ_LEGACY_PROFILES=1, so Firefox reads
@@ -31,12 +31,12 @@ in {
     # profile directory so the managed settings/userChrome actually apply.
     # On 2026-09-01 we migrated back to the original 'default' profile
     # (cookies/history richer); 'g68skjlx.default' is kept as a backup.
-    configPath = lib.mkIf pkgs.stdenv.isLinux ".mozilla/firefox";
+    configPath = lib.mkIf pkgs.stdenv.hostPlatform.isLinux ".mozilla/firefox";
 
     profiles = {
       default = {
         isDefault = true;
-        path = lib.mkIf pkgs.stdenv.isLinux "default";
+        path = lib.mkIf pkgs.stdenv.hostPlatform.isLinux "default";
         userChrome = ''
           @namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"); /* set default namespace to XUL */
           * {

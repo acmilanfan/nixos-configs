@@ -4,7 +4,9 @@ let
   evaluate = isDarwin:
     let
       pkgs = basePkgs // {
-        stdenv = basePkgs.stdenv // { inherit isDarwin; };
+        stdenv = basePkgs.stdenv // {
+          hostPlatform = basePkgs.stdenv.hostPlatform // { inherit isDarwin; };
+        };
         youtube-org = "${home}/nix-package";
         # Capture the generated script body without building unrelated packages.
         writeShellScript = name: text: builtins.toFile name (

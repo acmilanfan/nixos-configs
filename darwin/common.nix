@@ -609,7 +609,7 @@ in
       "mos"
       "hammerspoon"
       "crisp" # free HiDPI modes, presets and color profiles for the XREAL displays
-      "balenaetcher"
+      "etcher"
       "middleclick"
       "cursorcerer"
       "finetune"

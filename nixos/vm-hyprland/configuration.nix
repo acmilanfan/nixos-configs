@@ -18,6 +18,6 @@
     settings.trusted-users = [ username ];
   };
 
-  system.stateVersion = "26.05";
+  system.stateVersion = "26.11";
 
 }

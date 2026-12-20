@@ -13,7 +13,7 @@ pkgs.mkShell {
       python3.pkgs.requests
     ]
     # X11 automation; Linux-only (use_tech picks this shell on macOS too).
-    ++ lib.optionals stdenv.isLinux [ xdotool ];
+    ++ lib.optionals stdenv.hostPlatform.isLinux [ xdotool ];
   shellHook = ''
     export PIP_PREFIX=$(pwd)/_build/pip_packages
     export PYTHONPATH="$PIP_PREFIX/${pkgs.python3.sitePackages}:$PYTHONPATH"
