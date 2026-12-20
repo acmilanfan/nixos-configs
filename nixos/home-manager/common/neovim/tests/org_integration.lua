@@ -8,6 +8,8 @@ end
 require("telescope").load_extension("orgmode")
 local root = vim.fn.expand("~/ai/artifacts/nixos-configs/org-integration-") .. vim.fn.getpid()
 vim.g.org_root = root
+-- Never load the real bridge config or launch production sync from this test.
+vim.env.WD_ORG_BRIDGE_CONFIG = root .. "/disabled-bridge-config.json"
 -- Fixtures are disposable; remove them on success and failure alike.
 local ok, err = xpcall(function()
   local function fixture(relative, lines)
