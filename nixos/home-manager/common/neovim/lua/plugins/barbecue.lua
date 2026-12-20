@@ -2,18 +2,27 @@ require("barbecue").setup({
   create_autocmd = false, -- prevent barbecue from updating itself automatically
 })
 
+local function update()
+  require("barbecue.ui").update()
+end
+
+local updater = vim.api.nvim_create_augroup("barbecue.updater", {})
+
 vim.api.nvim_create_autocmd({
   "WinScrolled", -- or WinResized on NVIM-v0.9 and higher
   "WinResized",
   "BufWinEnter",
   "CursorHold",
   "InsertLeave",
-
-  -- include this if you have set `show_modified` to `true`
-  "BufModifiedSet",
 }, {
-  group = vim.api.nvim_create_augroup("barbecue.updater", {}),
-  callback = function()
-    require("barbecue.ui").update()
-  end,
+  group = updater,
+  callback = update,
+})
+
+-- BufModifiedSet was removed in Neovim 0.13; OptionSet with pattern
+-- "modified" is its replacement (upstream uses it when show_modified = true).
+vim.api.nvim_create_autocmd("OptionSet", {
+  group = updater,
+  pattern = "modified",
+  callback = update,
 })

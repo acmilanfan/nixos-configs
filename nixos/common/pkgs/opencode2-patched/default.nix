@@ -13,22 +13,24 @@
 # stream reconnect sends the session view back to the home screen).
 #
 # The llm-agents package installs the prebuilt npm binary, which cannot be
-# patched. This derivation compiles the CLI and embedded web UI instead. It is
-# intentionally restricted to aarch64-darwin: Linux keeps the pinned npm
-# binary until the fix reaches a release. The PR applies unmodified to 2.2.x;
+# patched. This derivation compiles the headless CLI instead (2.6.x's Rune web
+# UI build needs a dedicated Rust/wasm derivation, as upstream's Nix build
+# notes). It is intentionally restricted to aarch64-darwin: Linux keeps the
+# pinned npm binary until the fix reaches a release. The PR applies unmodified to 2.2.x;
 # 2.3.x added a `beforePublish` argument to createSessionRows(), so the port in
-# 59543.patch passes the new onError callback as the fourth argument. 2.4.x
+# 59543.patch passes the new onError callback as the next argument. 2.4.x
 # added a `data.job.sync()` call after `editor.reconnect()` in the session
-# sync effect; the port keeps it in the retried `.then()` branch.
+# sync effect; the port keeps it in the retried `.then()` branch. 2.6.x added
+# an `onRebuilt` argument before it, so onError is passed fifth.
 let
-  version = "2.4.5";
+  version = "2.6.5";
   bunVersion = "1.4.4";
 
   src = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
     tag = "v${version}";
-    hash = "sha256-PnQXm5mhKi014TBzIMDoiueihZO8Sk7FoP2S3Vlqk44=";
+    hash = "sha256-L2r5nwLyyIMMb2M4W5a0b11kJQflG7gr/rosnprJfbw=";
   };
 
   # The build script refuses to run on older Bun; nixpkgs has 1.4.2.
@@ -80,7 +82,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-jdEPub0QK69IUKmHseROJlNF0TwxAaYtUygJ3TsEBCU=";
+    outputHash = "sha256-ozVdendU1tMQccr8JYPCfEruutY1X26GS7Mm7PS9e98=";
   };
 in
 stdenv.mkDerivation {
@@ -111,7 +113,7 @@ stdenv.mkDerivation {
     export OPENCODE_VERSION=${version}
     (
       cd packages/cli
-      bun run build --single --skip-install
+      bun run build --single --skip-install --skip-web-ui --skip-ripgrep
     )
     runHook postBuild
   '';
@@ -127,7 +129,7 @@ stdenv.mkDerivation {
   dontStrip = true;
 
   meta = {
-    description = "OpenCode 2 CLI and web UI built from source with the session-read retry fix";
+    description = "OpenCode 2 CLI built from source with the session-read retry fix";
     homepage = "https://opencode.ai";
     license = lib.licenses.mit;
     mainProgram = "opencode2";

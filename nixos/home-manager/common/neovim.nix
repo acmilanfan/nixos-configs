@@ -143,7 +143,12 @@ in
       lualine-nvim
       orgmode
       nvim-cmp
-      nightfox-nvim
+      # nightfox's Vim-only lib/vim/init.lua overwrites Neovim 0.13's
+      # vim.log (dropping vim.log.new), which breaks nvim's autoread
+      # runtime plugin during the require-check. Neovim never loads it.
+      (nightfox-nvim.overrideAttrs (old: {
+        nvimSkipModules = (old.nvimSkipModules or [ ]) ++ [ "nightfox.lib.vim.init" ];
+      }))
       nvim-web-devicons
       hop-nvim
       indent-blankline-nvim

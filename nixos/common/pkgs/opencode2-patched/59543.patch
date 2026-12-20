@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index a8fae707..d438b912 100644
+index f4c32d7..816fc80 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -77,6 +77,8 @@ import { busyCounts, busyTab } from "./composer/tabs"
+@@ -87,6 +87,8 @@ import { busyCounts, busyTab } from "./composer/tabs"
  import { filetype } from "../../util/filetype"
  import parsers from "../../parsers-config"
  import { errorMessage } from "../../util/error"
@@ -11,15 +11,15 @@ index a8fae707..d438b912 100644
  import { useToast } from "../../ui/toast"
  import stripAnsi from "strip-ansi"
  import { usePromptRef } from "../../context/prompt"
-@@ -304,6 +306,7 @@ export function Session(props: {
+@@ -362,6 +364,7 @@ export function Session(props: {
+       setHiddenRows(window.start + shift)
+       if (window.end !== undefined) setVisibleRowsEnd(window.end + shift)
      },
-     // A scroll-triggered history load joins this boundary load instead of publishing its own page.
-     () => pinAbove(),
 +    (message) => toast.show({ title: "Failed to load session history", message, variant: "error", duration: 5000 }),
    )
    const boundaries = createMemo(() => messageBoundaryIDs(rows, messages()))
    const anchors = createTimelineAnchors()
-@@ -348,39 +351,30 @@ export function Session(props: {
+@@ -406,39 +409,30 @@ export function Session(props: {
      }),
    )
  
@@ -83,7 +83,7 @@ index a8fae707..d438b912 100644
    let seeded = false
    let sent = false
 diff --git a/packages/tui/src/routes/session/rows.ts b/packages/tui/src/routes/session/rows.ts
-index ed966402..6396def1 100644
+index 14f0e3d..31fa939 100644
 --- a/packages/tui/src/routes/session/rows.ts
 +++ b/packages/tui/src/routes/session/rows.ts
 @@ -4,6 +4,9 @@ import { createStore, produce, reconcile } from "solid-js/store"
@@ -96,15 +96,15 @@ index ed966402..6396def1 100644
  import {
    append,
    completePrevious,
-@@ -48,6 +51,7 @@ export function createSessionRows(
-   sessionID: Accessor<string>,
+@@ -49,6 +52,7 @@ export function createSessionRows(
    onSynced?: (sessionID: string) => void,
    beforePublish?: () => void,
+   onRebuilt?: (delta: number) => void,
 +  onError?: (message: string) => void,
  ) {
    const data = useData()
    const client = useClient()
-@@ -123,12 +127,13 @@ export function createSessionRows(
+@@ -131,12 +135,13 @@ export function createSessionRows(
    createEffect(
      on([sessionID, () => client.connection.status()], ([id, status]) => {
        if (status !== "connected") return
@@ -121,7 +121,7 @@ index ed966402..6396def1 100644
            rebuild()
            // Restoration waits for complete boundary groups so saved group IDs resolve.
            await completeGroupBoundary({
-@@ -136,11 +141,14 @@ export function createSessionRows(
+@@ -144,11 +149,14 @@ export function createSessionRows(
              messages: () => data.session.message.list(id).length,
              more: () => data.session.message.more(id),
              loadMore: () => data.session.message.loadMore(id, { beforePublish }),
@@ -141,7 +141,7 @@ index ed966402..6396def1 100644
  
 diff --git a/packages/tui/src/util/session-sync.ts b/packages/tui/src/util/session-sync.ts
 new file mode 100644
-index 00000000..8598fb3e
+index 0000000..8598fb3
 --- /dev/null
 +++ b/packages/tui/src/util/session-sync.ts
 @@ -0,0 +1,25 @@
@@ -171,7 +171,7 @@ index 00000000..8598fb3e
 +  })
 +}
 diff --git a/packages/util/src/retry.ts b/packages/util/src/retry.ts
-index 4766e88c..4f32e06a 100644
+index 4766e88..4f32e06 100644
 --- a/packages/util/src/retry.ts
 +++ b/packages/util/src/retry.ts
 @@ -4,6 +4,7 @@ export interface RetryOptions {
