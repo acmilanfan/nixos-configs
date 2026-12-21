@@ -49,6 +49,8 @@ final: prev: {
 
   tg2kobo = final.callPackage ./pkgs/tg2kobo.nix { };
 
+  wd-org-bridge = final.callPackage ./pkgs/wd-org-bridge.nix { src = inputs.wd-org-sync; };
+
   xreal-cli = final.callPackage ./pkgs/xreal-cli.nix { };
 
   yb-touchpad = final.callPackage ./pkgs/yb-touchpad.nix { };

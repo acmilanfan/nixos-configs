@@ -893,7 +893,8 @@
         "uv2nix": "uv2nix",
         "vicinae": "vicinae",
         "vicinae-extensions": "vicinae-extensions",
-        "vimmode-spoon": "vimmode-spoon"
+        "vimmode-spoon": "vimmode-spoon",
+        "wd-org-sync": "wd-org-sync"
       }
     },
     "sops-nix": {
@@ -1201,6 +1202,22 @@
       "original": {
         "owner": "dbalatero",
         "repo": "VimMode.spoon",
+        "type": "github"
+      }
+    },
+    "wd-org-sync": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797850184,
+        "narHash": "sha256-S8/2MSrLyw48+XeAJKGMOFdKrpZVSNMJVCZtUvxg3JA=",
+        "owner": "acmilanfan",
+        "repo": "wd-org-sync",
+        "rev": "f60a51079d42f1c68e6b763f8ce53fe248454909",
+        "type": "github"
+      },
+      "original": {
+        "owner": "acmilanfan",
+        "repo": "wd-org-sync",
         "type": "github"
       }
     }

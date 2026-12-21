@@ -69,6 +69,7 @@
       clinfo
       jq
       xreal-cli # XREAL glasses control (hardware profiles; host side is per-OS)
+      wd-org-bridge # Weekenduo Org sync bridge (source: github:acmilanfan/wd-org-sync)
       scrcpy
       pandoc
       btop

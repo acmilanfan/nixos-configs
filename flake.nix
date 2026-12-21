@@ -131,6 +131,9 @@
     # Only its common.js (getRegExpSites), to compile block patterns for the
     # managed-storage file (nixos/home-manager/common/firefox-managed-storage.nix).
     leechblockng = { url = "github:proginosko/LeechBlockNG/v1.8"; flake = false; };
+    # Org sync bridge source (nixos/common/pkgs/wd-org-bridge.nix).
+    # Update with `nix flake update wd-org-sync`.
+    wd-org-sync = { url = "github:acmilanfan/wd-org-sync"; flake = false; };
     # Skills + the opencode plugin the server imports
     # (nixos/home-manager/common/opencode.nix). Bump with `pins update superpowers`.
     superpowers = { url = "github:obra/superpowers"; flake = false; };
@@ -391,7 +394,7 @@
 
       packages = nixpkgs.lib.genAttrs [ linuxSystem macSystem vmSystem ] (system:
         {
-          inherit (pkgsFor system) opencode opencode-telegram-bot xreal-cli;
+          inherit (pkgsFor system) opencode opencode-telegram-bot wd-org-bridge xreal-cli;
         } // nixpkgs.lib.optionalAttrs (system == linuxSystem) {
           hypr-smooth-scroll = hyprSmoothScrollFor system;
         } // nixpkgs.lib.optionalAttrs (system == macSystem) {
