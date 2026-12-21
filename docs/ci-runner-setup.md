@@ -175,24 +175,51 @@ This file is intentionally manual: it pins the verified CI daemon ID. The
 runtime guard rejects a different daemon, wrong user, unsafe roots, or public
 listeners.
 
-The runner's `pre_build_script` also tracks the resolved current Colima wrapper
-path in `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime`. After a Nix
-profile update changes Colima or its bundled Lima host agent, the next job stops
-and restarts the dedicated VM once under `.colima-autostart.lock`, so the VM
-never keeps running an old host agent across rebuilds.
+The runner's `pre_build_script` also invokes `ci-colima-ensure`, which stores
+the resolved current Colima wrapper path in
+`/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime`. The stamp records the
+last **runner-managed, verified** start, not an arbitrary live process: after a
+profile update changes Colima or its bundled Lima host agent, the next job
+resolves the profile inside the lifecycle lock, confirms the VM is stopped,
+starts it once with that exact wrapper, verifies the Lima hostagent, `colima
+status` and Docker readiness, then atomically publishes the stamp. A failed
+stop, start, verification or profile change during recovery fails the job and
+records no stamp. If the stamped hostagent is running but its status check
+fails, the job fails closed rather than assuming `colima start` will replace
+it.
+
+The lifecycle lock is a kernel-held `flock` on
+`/Users/weekenduo-ci/.cache/weekenduo-ci/colima-autostart.lock` with a bounded
+180-second wait. It is released automatically if a job dies and does not block
+on an orphaned lock file. It serializes Colima start/stop operations only; it
+does **not** wait for active jobs. Before any rebuild that may change
+Colima/Lima, and before removing or invalidating the stamp, pause/drain **both**
+GitLab project runners (or confirm no job is running on either runner
+registration). Otherwise an active job's containers can be stopped by the next
+job's recovery. The same drain applies to first deployment and rollback: the
+first job with a missing stamp forces a managed start/restart, which takes a few
+minutes and interrupts any job already using the VM. An out-of-band
+`colima start` with a retained older wrapper is not detected while a matching
+stamp exists; after manual lifecycle changes or a rollback, drain both runners
+and remove the stamp so the next job performs a verified managed restart.
 
 ## 5. Enable and rebuild
 
 The module is enabled by `services.ciRunner.enable = true` on the new host.
-Rebuild:
+Before rebuilding, pause both GitLab runners or wait until both have no active
+jobs (the rebuild restarts the runner and a changed Colima/Lima runtime makes
+the next job stop and restart the shared VM). For the first deployment, leave
+both runners paused until activation completes, then resume them; the first job
+performs the fresh Colima start and publishes the stamp. Rebuild:
 
 ```sh
 sudo darwin-rebuild switch --flake "$HOME/configs/nixos-configs#ci-mini"
 ```
 
 This creates the hidden account, per-user toolchain profile, sops config copy
-daemon and runner LaunchDaemon. Do not rebuild while a CI job is active: the
-runner restart interrupts it.
+daemon and runner LaunchDaemon. If a rebuild or runner restart interrupts an
+active job, GitLab may keep it marked running until it times out; cancel/retry
+it after the maintenance window.
 
 ## 6. GitLab settings
 
@@ -309,10 +336,25 @@ Recommendations:
   same-lane E2E work, and backend `race-tests` takes both lane locks.
 - For a dedicated mini, keep it awake (energy settings/`pmset`), logged in is
   not required, and monitor disk space; Docker images and source artifacts grow.
-- Avoid rebuilding or restarting the runner during a job. A rebuild waits up to
-  `shutdown_timeout = 420` seconds; cancel/retry anything interrupted.
-- A cold Colima start is serialized by `.colima-autostart.lock`; do not remove
-  that file while a job is starting Docker.
+- Drain **both** runner registrations before rebuilding or restarting the
+  runner, and before changing Colima/Lima or invalidating the runtime stamp. A
+  rebuild waits up to `shutdown_timeout = 420` seconds for active jobs to
+  finish; do not rely on that grace period alone. If a job is interrupted,
+  cancel/retry it after maintenance.
+- `ci-colima-ensure` serializes Colima lifecycle operations with a kernel-held
+  `flock` on `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-autostart.lock`
+  (bounded to 180 seconds). A dead job cannot leave a blocking lock; a live
+  holder is never preempted. Do not delete the lock file while a job holds it.
+  The lock does not wait for ordinary jobs, so drain both runners before any
+  profile change that changes the stamp or bundled Lima host agent.
+- The runtime stamp
+  `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime` certifies only the
+  last verified runner-managed start. It is removed before recovery and
+  republished atomically only after confirmed stop/start, `colima status` and
+  `docker info` succeed. If recovery fails, the job fails with no stamp. After
+  a manual `colima start` with an older wrapper, an out-of-band shutdown, or a
+  rollback, drain both runners and remove the stamp so the next job restarts
+  the VM under the current profile.
 - E2E lane locks are under `~/ai/artifacts/wd-e2e/locks/lane-{1,2}.lock`. Remove
   one only when no E2E or `race-tests` job is active. A dead owner or a lock
   with no heartbeat is reclaimed automatically.

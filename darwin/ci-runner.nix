@@ -101,28 +101,12 @@ let
   '';
   powerGuardStart = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard start || exit 1; fi; ";
   powerGuardStop = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard stop || true; fi";
-  colimaEnsure = ''
-    colima="${profileBin}/colima"
-    state_dir="${ciHome}/.cache/weekenduo-ci"
-    stamp="$state_dir/colima-runtime"
-    lock="${ciHome}/.colima-autostart.lock"
-    /bin/mkdir -p "$state_dir"
-    runtime="$(/usr/bin/readlink -f "$colima")"
-    if ! "$colima" status >/dev/null 2>&1 || [ "$(/bin/cat "$stamp" 2>/dev/null || true)" != "$runtime" ]; then
-      while ! /bin/mkdir "$lock" 2>/dev/null; do /bin/sleep 1; done
-      trap '/bin/rmdir "$lock"' EXIT
-      if "$colima" status >/dev/null 2>&1 && [ "$(/bin/cat "$stamp" 2>/dev/null || true)" != "$runtime" ]; then
-        /bin/echo "weekenduo-ci: restarting Colima for updated runtime $runtime" >&2
-        "$colima" stop
-      fi
-      if ! "$colima" status >/dev/null 2>&1; then
-        "$colima" start --cpu 8 --memory 16 --disk 60 --activate=false
-        /bin/echo "$runtime" > "$stamp"
-      fi
-      /bin/rmdir "$lock"
-      trap - EXIT
-    fi
-  '';
+  # Resolve the current Colima wrapper inside a kernel-held lock, restart the
+  # dedicated VM when its runtime differs from the verified stamp, and publish
+  # a new stamp only after confirmed stop/start, status and Docker readiness.
+  # The lock serializes lifecycle operations only; drain both runners before
+  # changing Colima/Lima or invalidating the stamp (docs/ci-runner-setup.md).
+  colimaEnsure = pkgs.writeScriptBin "ci-colima-ensure" (builtins.readFile ./ci-colima-ensure.sh);
   runnerConfig = ''
     concurrent = 2
     check_interval = 3
@@ -142,7 +126,7 @@ let
         "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock",
         "WD_CI_STATUS_ENABLE=1"
       ]
-      pre_build_script = """${powerGuardStart}${colimaEnsure}DOCKER_HOST=unix://${ciHome}/.colima/default/docker.sock ${profileBin}/docker info >/dev/null"""
+      pre_build_script = """${powerGuardStart}${profileBin}/ci-colima-ensure"""
       post_build_script = '${powerGuardStop}'
       [runners.custom_build_dir]
         enabled = false
@@ -161,7 +145,7 @@ let
         "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock",
         "WD_CI_STATUS_ENABLE=1"
       ]
-      pre_build_script = """${powerGuardStart}${colimaEnsure}DOCKER_HOST=unix://${ciHome}/.colima/default/docker.sock ${profileBin}/docker info >/dev/null"""
+      pre_build_script = """${powerGuardStart}${profileBin}/ci-colima-ensure"""
       post_build_script = '${powerGuardStop}'
       [runners.custom_build_dir]
         enabled = false
@@ -220,7 +204,7 @@ in
           curl
           docker
           colima
-        ] ++ [ pkgs.gitlab-runner nightlyPowerGuard ];
+        ] ++ [ pkgs.gitlab-runner nightlyPowerGuard colimaEnsure ];
       };
     }
 

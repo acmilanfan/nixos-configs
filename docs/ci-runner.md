@@ -64,21 +64,29 @@ account.
    that key file. The host key can therefore decrypt the shared secrets file;
    a dedicated age key and separate CI sops file is the stricter alternative.
 
-4. No manual Colima start is needed. The runner's `pre_build_script` starts the
-   **dedicated** CI Colima VM on the first job:
+4. No manual Colima start is normally needed. The runner's `pre_build_script`
+   runs `/etc/profiles/per-user/weekenduo-ci/bin/ci-colima-ensure`, which starts
+   the **dedicated** CI Colima VM on demand with
+   `colima start --cpu 8 --memory 16 --disk 60 --activate=false`, verifies
+   `colima status` and the CI Docker socket, and fails the job closed if Docker
+   is unavailable. The VM stays running between jobs.
 
-   ```sh
-   /etc/profiles/per-user/weekenduo-ci/bin/colima status >/dev/null 2>&1 ||
-     /etc/profiles/per-user/weekenduo-ci/bin/colima start \
-       --cpu 8 --memory 16 --disk 60 --activate=false
-   ```
+   The guard records the resolved current Colima wrapper path in
+   `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime`. The stamp certifies
+   only the last **runner-managed** start: if a Nix rebuild updates Colima or
+   Lima, the next job resolves the profile inside the kernel-held
+   `ci-colima-ensure` lock, requires a confirmed old-VM stop, starts a fresh VM
+   with that exact wrapper, verifies hostagent/status/Docker, and atomically
+   publishes the new stamp. Failed recovery leaves no stamp and fails the job.
+   This does not detect a manually started older wrapper while the stamp still
+   matches, so after any out-of-band lifecycle change or rollback drain both
+   runners and remove the stamp before the next job.
 
-   It then checks the CI Docker socket. The VM stays running between jobs.
-   The pre-build guard records the resolved current Colima wrapper path in
-   `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime`. If a Nix rebuild
-   updates Colima or Lima, the next job restarts the VM under
-   `.colima-autostart.lock` so the running host agent always matches the
-   current profile; a stale Lima host agent cannot survive a rebuild.
+   The lifecycle lock does **not** wait for active jobs. Drain **both** runner
+   registrations before rebuilding or changing Colima/Lima, and before removing
+   or invalidating the stamp; otherwise the next job may stop a VM still used
+   by an active job. The first job with a missing stamp (first deployment or
+   after manual invalidation) also performs a managed start/restart.
    Do **not** point it at the personal `/Users/gentooway/.colima` socket; that
    would let CI jobs control personal containers/images. After the first job,
    record the CI daemon ID in
@@ -107,8 +115,10 @@ This installs:
   (owner/mode `weekenduo-ci` / `0600`) whenever a new secret generation appears,
   then restarts the runner. The config contains two runners, concurrency 2,
   a 420-second shutdown grace, CI builds/cache, Docker/Testcontainers/status
-  environment and an on-demand CI Colima `pre_build_script`. The Colima start
-  is guarded by `.colima-autostart.lock` so two jobs cannot race the same VM;
+  environment and an on-demand `ci-colima-ensure` `pre_build_script`. Colima
+  lifecycle operations use a kernel-held `flock` so two jobs cannot race the
+  same VM and a dead job cannot leave a blocking lock; drain both runners
+  before changing Colima/Lima or resetting the runtime stamp;
 - owned `~/ci-builds`, `~/ci-cache`, `~/ai/artifacts`, `~/Library/Logs` dirs.
 
 No Home Manager user or GUI LaunchAgent is involved. The runner starts at boot
@@ -175,8 +185,11 @@ home-directory deletion. Do not re-enable the GitLab merge gate.
 
 - A rebuild or runner restart interrupts an active job; GitLab may keep it
   marked running until it times out. The runner waits up to
-  `shutdown_timeout = 420` seconds for the job's own teardown. Cancel/retry it
-  after the rebuild.
+  `shutdown_timeout = 420` seconds for the job's own teardown. Drain both
+  runners before maintenance; cancel/retry interrupted jobs afterward.
+- The Colima lifecycle lock only serializes start/stop operations, not job
+  execution. Changing Colima/Lima or invalidating the runtime stamp while a job
+  is active lets the next job stop the shared VM underneath it.
 - `concurrent = 2` overlaps one E2E stack with host-side unit/build work.
   Automatic smoke runs one shared lane; the VM is 8 vCPU/16 GB for the nightly
   full's two parallel stacks and host-side headroom.
