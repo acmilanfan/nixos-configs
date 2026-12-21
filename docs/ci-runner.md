@@ -74,6 +74,11 @@ account.
    ```
 
    It then checks the CI Docker socket. The VM stays running between jobs.
+   The pre-build guard records the resolved current Colima wrapper path in
+   `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime`. If a Nix rebuild
+   updates Colima or Lima, the next job restarts the VM under
+   `.colima-autostart.lock` so the running host agent always matches the
+   current profile; a stale Lima host agent cannot survive a rebuild.
    Do **not** point it at the personal `/Users/gentooway/.colima` socket; that
    would let CI jobs control personal containers/images. After the first job,
    record the CI daemon ID in

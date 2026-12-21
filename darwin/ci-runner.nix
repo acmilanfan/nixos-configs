@@ -101,6 +101,28 @@ let
   '';
   powerGuardStart = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard start || exit 1; fi; ";
   powerGuardStop = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard stop || true; fi";
+  colimaEnsure = ''
+    colima="${profileBin}/colima"
+    state_dir="${ciHome}/.cache/weekenduo-ci"
+    stamp="$state_dir/colima-runtime"
+    lock="${ciHome}/.colima-autostart.lock"
+    /bin/mkdir -p "$state_dir"
+    runtime="$(/usr/bin/readlink -f "$colima")"
+    if ! "$colima" status >/dev/null 2>&1 || [ "$(/bin/cat "$stamp" 2>/dev/null || true)" != "$runtime" ]; then
+      while ! /bin/mkdir "$lock" 2>/dev/null; do /bin/sleep 1; done
+      trap '/bin/rmdir "$lock"' EXIT
+      if "$colima" status >/dev/null 2>&1 && [ "$(/bin/cat "$stamp" 2>/dev/null || true)" != "$runtime" ]; then
+        /bin/echo "weekenduo-ci: restarting Colima for updated runtime $runtime" >&2
+        "$colima" stop
+      fi
+      if ! "$colima" status >/dev/null 2>&1; then
+        "$colima" start --cpu 8 --memory 16 --disk 60 --activate=false
+        /bin/echo "$runtime" > "$stamp"
+      fi
+      /bin/rmdir "$lock"
+      trap - EXIT
+    fi
+  '';
   runnerConfig = ''
     concurrent = 2
     check_interval = 3
@@ -120,7 +142,7 @@ let
         "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock",
         "WD_CI_STATUS_ENABLE=1"
       ]
-      pre_build_script = '${powerGuardStart}if ! /etc/profiles/per-user/weekenduo-ci/bin/colima status >/dev/null 2>&1; then lock="/Users/weekenduo-ci/.colima-autostart.lock"; while ! /bin/mkdir "$lock" 2>/dev/null; do /bin/sleep 1; done; trap "/bin/rmdir \"$lock\"" EXIT; if ! /etc/profiles/per-user/weekenduo-ci/bin/colima status >/dev/null 2>&1; then /etc/profiles/per-user/weekenduo-ci/bin/colima start --cpu 8 --memory 16 --disk 60 --activate=false; fi; /bin/rmdir "$lock"; trap - EXIT; fi; DOCKER_HOST=unix:///Users/weekenduo-ci/.colima/default/docker.sock /etc/profiles/per-user/weekenduo-ci/bin/docker info >/dev/null'
+      pre_build_script = """${powerGuardStart}${colimaEnsure}DOCKER_HOST=unix://${ciHome}/.colima/default/docker.sock ${profileBin}/docker info >/dev/null"""
       post_build_script = '${powerGuardStop}'
       [runners.custom_build_dir]
         enabled = false
@@ -139,7 +161,7 @@ let
         "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock",
         "WD_CI_STATUS_ENABLE=1"
       ]
-      pre_build_script = '${powerGuardStart}if ! /etc/profiles/per-user/weekenduo-ci/bin/colima status >/dev/null 2>&1; then lock="/Users/weekenduo-ci/.colima-autostart.lock"; while ! /bin/mkdir "$lock" 2>/dev/null; do /bin/sleep 1; done; trap "/bin/rmdir \"$lock\"" EXIT; if ! /etc/profiles/per-user/weekenduo-ci/bin/colima status >/dev/null 2>&1; then /etc/profiles/per-user/weekenduo-ci/bin/colima start --cpu 8 --memory 16 --disk 60 --activate=false; fi; /bin/rmdir "$lock"; trap - EXIT; fi; DOCKER_HOST=unix:///Users/weekenduo-ci/.colima/default/docker.sock /etc/profiles/per-user/weekenduo-ci/bin/docker info >/dev/null'
+      pre_build_script = """${powerGuardStart}${colimaEnsure}DOCKER_HOST=unix://${ciHome}/.colima/default/docker.sock ${profileBin}/docker info >/dev/null"""
       post_build_script = '${powerGuardStop}'
       [runners.custom_build_dir]
         enabled = false

@@ -175,6 +175,12 @@ This file is intentionally manual: it pins the verified CI daemon ID. The
 runtime guard rejects a different daemon, wrong user, unsafe roots, or public
 listeners.
 
+The runner's `pre_build_script` also tracks the resolved current Colima wrapper
+path in `/Users/weekenduo-ci/.cache/weekenduo-ci/colima-runtime`. After a Nix
+profile update changes Colima or its bundled Lima host agent, the next job stops
+and restarts the dedicated VM once under `.colima-autostart.lock`, so the VM
+never keeps running an old host agent across rebuilds.
+
 ## 5. Enable and rebuild
 
 The module is enabled by `services.ciRunner.enable = true` on the new host.
