@@ -35,12 +35,147 @@ local state = {
   pending_resolve = {},
   applying = false,
   job_seq = 0,
+  seen_warnings = {},
+  report = { notices = {}, updated_at = nil, last_attempt_ok = nil, last_error = nil, last_attempt_at = nil },
 }
 
 local function notify(msg, level)
   vim.schedule(function()
     vim.notify("Org sync: " .. msg, level or vim.log.levels.INFO, { title = "Weekenduo" })
   end)
+end
+
+local function normalize_notices(value)
+  local out = {}
+  if type(value) ~= "table" then
+    return out
+  end
+  for _, n in ipairs(value) do
+    if type(n) == "table" then
+      out[#out + 1] = n
+    elseif n ~= nil then
+      out[#out + 1] = { kind = "warning", message = tostring(n) }
+    end
+  end
+  return out
+end
+
+local function notice_signature(n)
+  return table.concat({
+    tostring(n.kind or ""),
+    tostring(n.code or ""),
+    tostring(n.file or ""),
+    tostring(n.headingId or ""),
+    tostring(n.remoteId or ""),
+    tostring(n.field or ""),
+    tostring(n.title or ""),
+    tostring(n.message or ""),
+  }, "\0")
+end
+
+local function notice_detail(n)
+  local bits = {}
+  if type(n.title) == "string" and n.title ~= "" then
+    table.insert(bits, '"' .. n.title .. '"')
+  end
+  if type(n.remoteId) == "string" and n.remoteId ~= "" then
+    table.insert(bits, "remote=" .. n.remoteId)
+  end
+  if type(n.file) == "string" and n.file ~= "" then
+    table.insert(bits, "file=" .. vim.fn.fnamemodify(n.file, ":t"))
+  end
+  if type(n.headingId) == "string" and n.headingId ~= "" then
+    table.insert(bits, "heading=" .. n.headingId)
+  end
+  if type(n.field) == "string" and n.field ~= "" then
+    table.insert(bits, "field=" .. n.field)
+  end
+  if type(n.code) == "string" and n.code ~= "" then
+    table.insert(bits, "code=" .. n.code)
+  end
+  return table.concat(bits, " ")
+end
+
+local function grouped_notices(items)
+  local map, order = {}, {}
+  for _, n in ipairs(items) do
+    local key = tostring(n.code or "") .. "\0" .. tostring(n.message or "") .. "\0" .. tostring(n.field or "")
+    local g = map[key]
+    if not g then
+      g = { notice = n, items = {}, fresh = false }
+      map[key] = g
+      order[#order + 1] = key
+    end
+    g.items[#g.items + 1] = n
+    if not state.seen_warnings[notice_signature(n)] then
+      g.fresh = true
+    end
+  end
+  table.sort(order)
+  local out = {}
+  for _, key in ipairs(order) do
+    local g = map[key]
+    local details = {}
+    for i = 1, math.min(#g.items, 3) do
+      local d = notice_detail(g.items[i])
+      if d ~= "" then
+        details[#details + 1] = d
+      end
+    end
+    local msg = g.notice.message or g.notice.kind or "notice"
+    g.line = (#g.items > 1 and (tostring(#g.items) .. "× ") or "") .. msg
+    if #details > 0 then
+      g.line = g.line .. " [" .. table.concat(details, "; ") .. (#g.items > 3 and "; …" or "") .. "]"
+    end
+    out[#out + 1] = g
+  end
+  return out
+end
+
+local function display_notices(notices, complete)
+  local errors, conflicts = {}, {}
+  for _, n in ipairs(notices) do
+    local kind = n.kind or "warning"
+    if kind == "error" then
+      errors[#errors + 1] = n
+    elseif kind == "conflict" then
+      conflicts[#conflicts + 1] = n
+    end
+  end
+  for _, g in ipairs(grouped_notices(errors)) do
+    notify(g.line, vim.log.levels.ERROR)
+  end
+  for _, g in ipairs(grouped_notices(conflicts)) do
+    notify(g.line, vim.log.levels.WARN)
+  end
+  if not complete then
+    return
+  end
+  local active = {}
+  for _, n in ipairs(notices) do
+    if (n.kind or "warning") == "warning" then
+      active[notice_signature(n)] = true
+    end
+  end
+  for sig in pairs(state.seen_warnings) do
+    if not active[sig] then
+      state.seen_warnings[sig] = nil
+    end
+  end
+  local warnings = {}
+  for _, n in ipairs(notices) do
+    if (n.kind or "warning") == "warning" then
+      warnings[#warnings + 1] = n
+    end
+  end
+  for _, g in ipairs(grouped_notices(warnings)) do
+    if g.fresh then
+      notify(g.line, vim.log.levels.WARN)
+      for _, n in ipairs(g.items) do
+        state.seen_warnings[notice_signature(n)] = true
+      end
+    end
+  end
 end
 
 local function clean_path(path)
@@ -315,19 +450,23 @@ local function finalize_job(job)
     result = { ok = false, error = "bridge exited without done", followUp = true, notices = {} }
   end
   state.last_status = result
-  local notices = result.notices
-  if type(notices) == "table" then
-    for _, n in ipairs(notices) do
-      if type(n) == "table" then
-        local kind = n.kind or "warning"
-        local level = (kind == "conflict" or kind == "warning") and vim.log.levels.WARN
-          or kind == "error" and vim.log.levels.ERROR
-          or vim.log.levels.INFO
-        notify(n.message or kind, level)
-      end
-    end
+  local notices = normalize_notices(result.notices)
+  local complete = result.ok == true
+  if complete then
+    state.report.notices = vim.deepcopy(notices)
+    state.report.updated_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
+    state.report.last_attempt_ok = true
+    state.report.last_error = nil
+    state.report.last_attempt_at = state.report.updated_at
+  else
+    -- An aborted/failed/incomplete run must never erase unresolved report
+    -- state from the last completed synchronization.
+    state.report.last_attempt_ok = false
+    state.report.last_error = result.error or "sync failed"
+    state.report.last_attempt_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
   end
-  if result.ok ~= true then
+  display_notices(notices, complete)
+  if not complete then
     notify(result.error or "sync failed", vim.log.levels.ERROR)
   end
   local was_applied = job.applied or {}
@@ -598,6 +737,68 @@ function M.status()
   end
 end
 
+function M.report_lines()
+  local r = state.report or {}
+  local notices = normalize_notices(r.notices)
+  local errors, conflicts, warnings = {}, {}, {}
+  for _, n in ipairs(notices) do
+    local kind = n.kind or "warning"
+    if kind == "error" then
+      errors[#errors + 1] = n
+    elseif kind == "conflict" then
+      conflicts[#conflicts + 1] = n
+    else
+      warnings[#warnings + 1] = n
+    end
+  end
+  local lines = {
+    "Weekenduo Org sync report",
+    "configured: " .. tostring(state.configured and "yes" or "no"),
+    "last successful update: " .. tostring(r.updated_at or "never"),
+    "last attempt: "
+      .. (r.last_attempt_ok == false and ("failed: " .. tostring(r.last_error or "unknown"))
+        or (r.last_attempt_ok == true and "ok" or "none")),
+    string.format("unresolved: %d warning(s), %d conflict(s), %d error(s)", #warnings, #conflicts, #errors),
+  }
+  local function append_groups(items, heading)
+    for _, g in ipairs(grouped_notices(items)) do
+      local prefix = #g.items > 1 and (tostring(#g.items) .. "× ") or ""
+      lines[#lines + 1] = "- [" .. heading .. "] " .. prefix .. tostring(g.notice.message or "")
+      local d = notice_detail(g.notice)
+      if d ~= "" then
+        lines[#lines + 1] = "    " .. d
+      end
+      for i = 2, math.min(#g.items, 5) do
+        local extra = notice_detail(g.items[i])
+        if extra ~= "" then
+          lines[#lines + 1] = "    #" .. i .. " " .. extra
+        end
+      end
+      if #g.items > 5 then
+        lines[#lines + 1] = "    … " .. tostring(#g.items - 5) .. " more"
+      end
+    end
+  end
+  append_groups(warnings, "warning")
+  append_groups(conflicts, "conflict")
+  append_groups(errors, "error")
+  if #notices == 0 then
+    lines[#lines + 1] = "No unresolved notices from the last completed sync."
+  end
+  return lines
+end
+
+function M.report()
+  local lines = M.report_lines()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].filetype = "wd-report"
+  vim.cmd("botright split")
+  vim.api.nvim_win_set_buf(0, buf)
+end
+
 function M.setup()
   load_config()
   local command = vim.api.nvim_create_user_command
@@ -610,6 +811,9 @@ function M.setup()
   end, { nargs = "?" })
   command("WdStatus", function()
     M.status()
+  end, {})
+  command("WdReport", function()
+    M.report()
   end, {})
   command("WdLogin", function()
     vim.fn.jobstart({ state.binary, "login", "--config", state.config_path }, { detach = false })
