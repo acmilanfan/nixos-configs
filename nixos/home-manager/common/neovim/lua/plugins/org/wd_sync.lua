@@ -354,11 +354,15 @@ local function handle_verify(job, msg)
       local buf = find_loaded_buf(path)
       if buf then
         local snap = job.ctx.buffers[key]
-        if not snap or vim.bo[buf].modified
-          or vim.api.nvim_buf_get_changedtick(buf) ~= snap.tick
-          or buffer_hash(buf) ~= expected then
+        local tick = vim.api.nvim_buf_get_changedtick(buf)
+        local bh = buffer_hash(buf)
+        if vim.bo[buf].modified or bh ~= expected then
           ok = false
           table.insert(changed, path)
+        elseif not snap or tick ~= snap.tick or snap.hash ~= expected then
+          -- A clean buffer that matches the verified disk snapshot is safe to
+          -- use even if it was newly loaded or re-saved during earlier I/O.
+          job.ctx.buffers[key] = { bufnr = buf, tick = tick, hash = expected }
         end
       end
     else
@@ -428,6 +432,8 @@ end
 
 local handle_line
 local start_job
+local launch_blocks
+local schedule_sync
 
 local function finalize_job(job)
   if job.finalized then return end
@@ -450,6 +456,21 @@ local function finalize_job(job)
     result = { ok = false, error = "bridge exited without done", followUp = true, notices = {} }
   end
   state.last_status = result
+  if result.deferred == true or result.code == "snapshot_deferred" then
+    -- Files changed while remote state was being read. Never mutate or report
+    -- this as a failure; retry only when configured buffers are clean again.
+    state.job = nil
+    state.job_ctx = nil
+    local queued_paths = state.pending_resolve
+    local queued = state.pending
+    state.pending = false
+    state.pending_resolve = {}
+    if (queued or #queued_paths > 0) and not launch_blocks() then
+      local follow_paths = #queued_paths > 0 and queued_paths or nil
+      schedule_sync(100, follow_paths)
+    end
+    return
+  end
   local notices = normalize_notices(result.notices)
   local complete = result.ok == true
   if complete then
@@ -571,7 +592,7 @@ handle_line = function(job, line)
   end
 end
 
-local function launch_blocks()
+launch_blocks = function()
   for _, path in ipairs(state.files) do
     local buf = find_loaded_buf(path)
     if buf then
@@ -690,7 +711,7 @@ start_job = function(resolve_paths, opts)
   begin_job(resolve_paths, opts)
 end
 
-local function schedule_sync(delay, resolve_paths)
+schedule_sync = function(delay, resolve_paths)
   if not state.configured or state.applying then
     return
   end
