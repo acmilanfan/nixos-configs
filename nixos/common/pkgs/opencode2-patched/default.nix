@@ -65,6 +65,12 @@ let
       export HOME=$TMPDIR
       export BUN_INSTALL_CACHE_DIR=$TMPDIR/bun-cache
       bun install --frozen-lockfile
+      # Bun 1.4.4's isolated linker races on fallback and peer-bin symlinks
+      # (e.g. .bin/browserslist in update-browserslist-db), so the same
+      # lockfile can produce different node_modules trees. Normalize them
+      # before hashing; these are the scripts upstream opencode uses.
+      bun --bun ./nix/scripts/canonicalize-node-modules.ts
+      bun --bun ./nix/scripts/normalize-bun-binaries.ts
       runHook postBuild
     '';
     installPhase = ''
@@ -82,7 +88,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-X76qJuGW6Ujjg2yg9L8HFwiQxwe+olzrSWDAhpkVZPo=";
+    outputHash = "sha256-TfIVV9nEW/fVF9hNxL6t0WzhcTKSvG3fIIiOwzPJCME=";
   };
 in
 stdenv.mkDerivation {
