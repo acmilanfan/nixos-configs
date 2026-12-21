@@ -132,6 +132,10 @@ local function load_config()
     inbox = defaults.inbox
   end
   table.insert(all, inbox)
+  local history = decoded.history
+  if type(history) == "string" and history ~= "" then
+    table.insert(all, history)
+  end
   for _, rel in ipairs(all) do
     if type(rel) == "string" and rel ~= "" then
       local abs = clean_path(state.root .. "/" .. rel)
@@ -330,38 +334,47 @@ local function finalize_job(job)
   state.job = nil
   state.job_ctx = nil
   if result.ok == true then
-    local agenda_wins = {}
-    for _, win in ipairs(vim.api.nvim_list_wins()) do
-      local buf = vim.api.nvim_win_get_buf(win)
-      if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "orgagenda" then
-        table.insert(agenda_wins, win)
-      end
-    end
-    if #agenda_wins > 0 then
-      local ok, org = pcall(require, "orgmode")
-      if ok and org then
-        for _, win in ipairs(agenda_wins) do
-          pcall(function()
-            vim.api.nvim_win_call(win, function() org.agenda:render() end)
-          end)
-        end
+    local files_changed = false
+    for _, applied in pairs(was_applied) do
+      if applied then
+        files_changed = true
+        break
       end
     end
     if state.configured then
       for _, path in ipairs(state.files) do
-        local key = clean_path(path)
-        if not was_applied[key] then
-          local buf = find_loaded_buf(path)
-          if buf and not vim.bo[buf].modified then
-            local dh = disk_hash(path)
-            if dh and dh ~= buffer_hash(buf) then
-              pcall(function()
-                vim.api.nvim_buf_call(buf, function()
-                  vim.cmd("silent noautocmd edit!")
-                end)
+        local buf = find_loaded_buf(path)
+        if buf and not vim.bo[buf].modified then
+          local dh = disk_hash(path)
+          if dh and dh ~= buffer_hash(buf) then
+            files_changed = true
+            pcall(function()
+              vim.api.nvim_buf_call(buf, function()
+                vim.cmd("silent noautocmd edit!")
               end)
-            end
+            end)
           end
+        end
+      end
+    end
+    if files_changed then
+      local agenda_wins = {}
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        local buf = vim.api.nvim_win_get_buf(win)
+        if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "orgagenda" then
+          table.insert(agenda_wins, win)
+        end
+      end
+      if #agenda_wins > 0 then
+        local ok, org = pcall(require, "orgmode")
+        if ok and org then
+          state.applying = true
+          for _, win in ipairs(agenda_wins) do
+            pcall(function()
+              vim.api.nvim_win_call(win, function() org.agenda:render() end)
+            end)
+          end
+          state.applying = false
         end
       end
     end
@@ -539,7 +552,7 @@ start_job = function(resolve_paths, opts)
 end
 
 local function schedule_sync(delay, resolve_paths)
-  if not state.configured then
+  if not state.configured or state.applying then
     return
   end
   if state.timer then
