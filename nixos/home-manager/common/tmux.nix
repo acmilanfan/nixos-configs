@@ -88,6 +88,14 @@ let
     fi
     shift
 
+    # @agent_state is a pane option that resurrect does not save, and only
+    # agent hooks set it, so a resumed agent would show its window name
+    # (".claude-wrapped") instead of its title and be skipped by pr-watch
+    # until its first prompt. Mark the pane as a known, idle agent.
+    if [ -n "''${TMUX_PANE:-}" ]; then
+      tmux set -p -t "$TMUX_PANE" @agent_state idle 2>/dev/null || true
+    fi
+
     # an explicit session/conversation id wins; --continue does not, since it
     # is exactly the ambiguous fallback we are trying to replace
     explicit=""
