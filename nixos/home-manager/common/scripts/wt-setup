@@ -15,12 +15,15 @@
 #      ~/.config/wt-setup/<repo-name>       personal, trusted; takes precedence
 #                                           over a repository hook
 #      <worktree>/.wt-setup                 repository hook (committed)
-#    with WT_ROOT (main checkout), WT_PATH and WT_BRANCH set. Repository hooks
-#    require explicit approval of their exact content before they run;
-#    approvals are stored by content hash under ~/.config/wt-setup/approved/
-#    and must be renewed when the hook changes. Without a terminal an
-#    unapproved repository hook is skipped safely and the rest of setup runs.
-#    Personal hooks never need approval. With --tmux the chosen hook runs in a
+#    with WT_ROOT (main checkout), WT_PATH and WT_BRANCH set. Hooks must be
+#    regular, non-symlink executable files and are run from a private temporary
+#    snapshot copy, so $0 is that temporary path (removed afterwards) rather
+#    than the original hook path. Repository hooks require explicit approval
+#    of their exact content before they run: inspect the file, then approval
+#    persists for that content under ~/.config/wt-setup/approved/ and must be
+#    renewed when the hook changes. Without a terminal an unapproved
+#    repository hook is skipped safely and the rest of setup runs. Personal
+#    hooks never need approval. With --tmux the chosen hook runs in a
 #    background "setup" window of that session, so the agent can start right
 #    away; the window stays open only if the script fails.
 set -euo pipefail
@@ -73,13 +76,30 @@ approval_file() { # <content-hash>
 selected_script=""
 selected_hash=""
 selected_kind=""
+snapshot_dir=""
+
+cleanup_snapshot() {
+  if [ -n "${snapshot_dir:-}" ]; then
+    rm -rf "$snapshot_dir" 2>/dev/null || true
+    snapshot_dir=""
+  fi
+}
+trap cleanup_snapshot EXIT
 
 select_script() { # [unattended]
-  local unattended="${1:-}" hash marker answer
+  local unattended="${1:-}" hash marker answer current
   selected_script="" selected_hash="" selected_kind=""
+  if [ -L "$personal_script" ] || { [ -e "$personal_script" ] && [ ! -f "$personal_script" ]; }; then
+    echo "wt-setup: refusing non-regular personal hook path $personal_script" >&2
+    return 0
+  fi
   if [ -x "$personal_script" ]; then
     selected_script="$personal_script"
     selected_kind="personal"
+    return 0
+  fi
+  if [ -L "$repo_script" ] || { [ -e "$repo_script" ] && [ ! -f "$repo_script" ]; }; then
+    echo "wt-setup: refusing non-regular repository hook path $repo_script" >&2
     return 0
   fi
   [ -x "$repo_script" ] || return 0
@@ -100,11 +120,21 @@ select_script() { # [unattended]
   if [ -z "$unattended" ] && [ -t 0 ]; then
     printf 'wt-setup: repository hook %s has content %s (not yet approved).\n' \
       "$repo_script" "$hash" >&2
+    printf 'Inspect %s before approving; approval persists for this exact content.\n' \
+      "$repo_script" >&2
     if ! read -r -p "Run this repository hook? [y/N] " answer; then
       answer=""
     fi
     case "$answer" in
       y|Y|yes|YES)
+        if [ -L "$repo_script" ] || { [ -e "$repo_script" ] && [ ! -f "$repo_script" ]; }; then
+          echo "wt-setup: refusing non-regular repository hook path $repo_script" >&2
+          return 0
+        fi
+        if ! current="$(content_hash "$repo_script" 2>/dev/null)" || [ "$current" != "$hash" ]; then
+          echo "wt-setup: repository hook changed during approval; skipping it" >&2
+          return 0
+        fi
         if ! mkdir -p "$(dirname "$marker")" || ! : > "$marker"; then
           echo "wt-setup: could not record approval for $repo_script; skipping it" >&2
           return 0
@@ -131,24 +161,38 @@ verify_passed_script() {
     select_script unattended
     return 0
   fi
-  if [ "$want" = "$personal_script" ] && [ -x "$personal_script" ]; then
-    selected_script="$personal_script"
-    selected_kind="personal"
+  if [ "$want" = "$personal_script" ]; then
+    if [ -L "$personal_script" ] || { [ -e "$personal_script" ] && [ ! -f "$personal_script" ]; }; then
+      echo "wt-setup: refusing non-regular personal hook path $personal_script" >&2
+      return 0
+    fi
+    if [ -x "$personal_script" ]; then
+      selected_script="$personal_script"
+      selected_kind="personal"
+      return 0
+    fi
+    echo "wt-setup: personal hook is missing or not executable; skipping it" >&2
     return 0
   fi
-  if [ "$want" = "$repo_script" ] && [ -x "$repo_script" ] && [ -n "$hash" ]; then
-    if ! current="$(content_hash "$repo_script" 2>/dev/null)" || [ "$current" != "$hash" ]; then
-      echo "wt-setup: repository hook content changed after approval; skipping it" >&2
+  if [ "$want" = "$repo_script" ]; then
+    if [ -L "$repo_script" ] || { [ -e "$repo_script" ] && [ ! -f "$repo_script" ]; }; then
+      echo "wt-setup: refusing non-regular repository hook path $repo_script" >&2
       return 0
     fi
-    if ! marker="$(approval_file "$hash" 2>/dev/null)" || [ ! -f "$marker" ]; then
-      echo "wt-setup: repository hook is no longer approved; skipping it" >&2
+    if [ -x "$repo_script" ] && [ -n "$hash" ]; then
+      if ! current="$(content_hash "$repo_script" 2>/dev/null)" || [ "$current" != "$hash" ]; then
+        echo "wt-setup: repository hook content changed after approval; skipping it" >&2
+        return 0
+      fi
+      if ! marker="$(approval_file "$hash" 2>/dev/null)" || [ ! -f "$marker" ]; then
+        echo "wt-setup: repository hook is no longer approved; skipping it" >&2
+        return 0
+      fi
+      selected_script="$repo_script"
+      selected_hash="$hash"
+      selected_kind="repo"
       return 0
     fi
-    selected_script="$repo_script"
-    selected_hash="$hash"
-    selected_kind="repo"
-    return 0
   fi
   echo "wt-setup: refusing unexpected setup script $want" >&2
   return 0
@@ -156,9 +200,52 @@ verify_passed_script() {
 
 run_selected_script() {
   [ -n "$selected_script" ] || return 0
-  echo "wt-setup: running $selected_script"
+  local source="$selected_script" snapshot current marker branch
+  if [ -L "$source" ] || { [ -e "$source" ] && [ ! -f "$source" ]; }; then
+    echo "wt-setup: refusing non-regular hook path $source" >&2
+    return 0
+  fi
+  if [ ! -f "$source" ]; then
+    echo "wt-setup: setup hook disappeared: $source; skipping it" >&2
+    return 0
+  fi
+  if [ "$selected_kind" = repo ]; then
+    if [ -z "$selected_hash" ] ||
+      ! marker="$(approval_file "$selected_hash" 2>/dev/null)" || [ ! -f "$marker" ]; then
+      echo "wt-setup: repository hook is no longer approved; skipping it" >&2
+      return 0
+    fi
+  fi
+  if ! snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/wt-setup-hook.XXXXXX")"; then
+    snapshot_dir=""
+    echo "wt-setup: could not create a private hook snapshot directory; skipping $source" >&2
+    return 0
+  fi
+  if ! chmod 700 "$snapshot_dir"; then
+    echo "wt-setup: could not secure the hook snapshot directory; skipping $source" >&2
+    return 0
+  fi
+  snapshot="$snapshot_dir/hook"
+  if ! cp "$source" "$snapshot" 2>/dev/null; then
+    echo "wt-setup: could not snapshot hook $source; skipping it" >&2
+    return 0
+  fi
+  if ! current="$(content_hash "$snapshot" 2>/dev/null)"; then
+    echo "wt-setup: could not hash the hook snapshot for $source; skipping it" >&2
+    return 0
+  fi
+  if [ "$selected_kind" = repo ] && [ "$current" != "$selected_hash" ]; then
+    echo "wt-setup: repository hook changed before execution; skipping it" >&2
+    return 0
+  fi
+  if ! chmod 700 "$snapshot"; then
+    echo "wt-setup: could not make the hook snapshot executable; skipping $source" >&2
+    return 0
+  fi
+  echo "wt-setup: running $source"
+  branch="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
   cd "$wt"
-  WT_ROOT="$root" WT_PATH="$wt" WT_BRANCH="$(git -C "$wt" branch --show-current)" "$selected_script"
+  WT_ROOT="$root" WT_PATH="$wt" WT_BRANCH="$branch" "$snapshot"
 }
 
 if [ -n "$run_only" ]; then
@@ -214,11 +301,12 @@ case "$wt" in
 esac
 
 # Keep the files made above out of `git status`: otherwise the worktree never
-# looks clean, so wt-prune keeps it and `git add -A` would pick them up. Only
-# our own files are excluded (links whose actual target is the main checkout's
-# file, a generated `use_tech` .envrc); a real .env written in the worktree
-# still counts as a change, so `git worktree remove` won't delete it.
-# info/exclude is shared by all of the repo's worktrees.
+# looks clean and `git add -A` would pick them up. info/exclude is shared by
+# all of the repo's worktrees, and its entries are path patterns, not file
+# identities: once `/.env` is listed, a real `.env` written in any worktree of
+# this repo is also ignored by git, not just wt-setup's links. wt-setup only
+# adds an entry when the current file is our verified link or generated
+# `use_tech` .envrc, and wt-prune re-checks actual file identity/content.
 exclude="$common/info/exclude"
 exclude_own() {
   local rel="$1" path="$wt/$1"

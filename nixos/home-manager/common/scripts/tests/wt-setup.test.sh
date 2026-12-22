@@ -10,6 +10,7 @@ set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SCRIPT="$SCRIPT_DIR/wt-setup"
+REAL_GIT=$(command -v git)
 WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/wt-setup-test.XXXXXX")" && pwd -P)
 SHIM="$WORK/shim"
 mkdir -p "$SHIM" "$WORK/home"
@@ -46,9 +47,10 @@ chmod +x "$SHIM/direnv" "$SHIM/tmux"
 # Python pty helper for the interactive hook-approval prompt. Avoid naming it
 # pty.py, which would shadow the standard library module.
 cat > "$WORK/pty_run.py" <<'PY'
-import os, pty, select, sys, time
+import os, pty, select, subprocess, sys, time
 
 script, wt, response = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+mutate = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
 master, slave = pty.openpty()
 pid = os.fork()
 if pid == 0:
@@ -84,6 +86,8 @@ while True:
             break
         out += data
         if not sent and b"[y/N]" in out:
+            if mutate:
+                subprocess.run([mutate], check=True)
             os.write(master, response)
             sent = True
 status = 0
@@ -241,7 +245,8 @@ WT="$WORK/hooks/repo-feat"
 make_repo "$REPO"
 cat > "$REPO/.wt-setup" <<HOOK
 #!/usr/bin/env bash
-printf 'repo %s %s %s\n' "\$WT_ROOT" "\$WT_PATH" "\$WT_BRANCH" >> "$WORK/hook-log"
+# UNTRUSTED_HOOK_BODY_MARKER
+printf 'repo %s %s %s %s\n' "\$WT_ROOT" "\$WT_PATH" "\$WT_BRANCH" "\$0" >> "$WORK/hook-log"
 HOOK
 chmod +x "$REPO/.wt-setup"
 git -C "$REPO" add .wt-setup
@@ -276,8 +281,8 @@ check "wt-new --yes completes on a terminal" test $? -eq 0
 check "wt-new --yes skips unapproved hooks without prompting" \
   bash -c 'grep -q "skipping repository hook" "$1" && ! grep -q "\[y/N\]" "$1"' _ "$WORK/new.out"
 
-run_setup_pty() { # <response>
-  PATH="$SHIM:$PATH" python3 "$WORK/pty_run.py" "$SCRIPT" "$WT" "$1" \
+run_setup_pty() { # <response> [mutation-command]
+  PATH="$SHIM:$PATH" python3 "$WORK/pty_run.py" "$SCRIPT" "$WT" "$1" "${2:-}" \
     > "$WORK/pty.out" 2> "$WORK/pty.err"
   PTY_EXIT=$?
 }
@@ -287,7 +292,14 @@ run_setup_pty $'y\n'
 check "interactive approval exits 0" test "$PTY_EXIT" -eq 0
 check "interactive approval prompts with the hook and content" \
   bash -c 'grep -q "repository hook" "$1" && grep -q "\[y/N\]" "$1"' _ "$WORK/pty.out"
+check "interactive prompt directs inspection of the hook path without dumping content" \
+  bash -c 'grep -q "Inspect $1" "$2" && ! grep -q "UNTRUSTED_HOOK_BODY_MARKER" "$2"' _ "$WT" "$WORK/pty.out"
+check "interactive prompt says approval persists" \
+  bash -c 'grep -qi "approval persists" "$1"' _ "$WORK/pty.out"
 check "explicitly approved repo hook runs" test -s "$WORK/hook-log"
+hook0=$(awk 'NR==1{print $5}' "$WORK/hook-log")
+check "approved hook runs from a cleaned-up temporary snapshot" \
+  bash -c '[[ -n "$1" && "$1" != "$2" && ! -e "$1" ]]' _ "$hook0" "$WT/.wt-setup"
 check "approval is stored under user config" \
   bash -c 'find "$1/.config/wt-setup/approved" -type f 2>/dev/null | grep -q .' _ "$HOME"
 
@@ -317,7 +329,95 @@ check "declining records no extra approval" \
 run_setup_pty $'y\n'
 check "approving changed content runs the new hook" test -s "$WORK/hook-log"
 
+echo "== hook mutation during approval =="
+REPO="$WORK/race/race-repo"
+WT="$WORK/race/race-repo-feat"
+make_repo "$REPO"
+cat > "$REPO/.wt-setup" <<HOOK
+#!/usr/bin/env bash
+printf 'original\n' >> "$WORK/race/mutation-log"
+HOOK
+chmod +x "$REPO/.wt-setup"
+git -C "$REPO" add .wt-setup
+git -C "$REPO" commit -qm hook
+git -C "$REPO" worktree add -q -b feat "$WT"
+cat > "$WORK/race/mutate-hook.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' '#!/usr/bin/env bash' 'printf "mutated\\n" >> "$WORK/race/mutation-log"' > "$WT/.wt-setup"
+chmod +x "$WT/.wt-setup"
+SH
+chmod +x "$WORK/race/mutate-hook.sh"
+rm -f "$WORK/race/mutation-log"
+approvals_before=$(find "$HOME/.config/wt-setup/approved" -type f 2>/dev/null | wc -l | tr -d ' ')
+run_setup_pty $'y\n' "$WORK/race/mutate-hook.sh"
+check "mutating hook at approval exits 0" test "$PTY_EXIT" -eq 0
+check "mutating hook at approval shows the prompt first" \
+  bash -c 'grep -q "\[y/N\]" "$1"' _ "$WORK/pty.out"
+check "hook changed during approval is not run" test ! -e "$WORK/race/mutation-log"
+check "hook change during approval is explained as skipped" \
+  bash -c '[[ "$1" == *"changed"* && "$1" == *"skip"* ]]' _ "$(cat "$WORK/pty.out" "$WORK/pty.err")"
+approvals_after=$(find "$HOME/.config/wt-setup/approved" -type f 2>/dev/null | wc -l | tr -d ' ')
+check "hook change during approval records no approval" test "$approvals_after" = "$approvals_before"
+
+echo "== hook changed after verification is not run =="
+REPO="$WORK/hooks/repo"
+WT="$WORK/hooks/repo-feat"
+mkdir -p "$WORK/hooks/shim-git-mutate"
+cat > "$WORK/hooks/shim-git-mutate/git" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = hash-object ]; then
+  for last; do :; done
+  if [ "\$last" = "$WT/.wt-setup" ]; then
+    out="\$("$REAL_GIT" "\$@")" || exit \$?
+    printf '%s\n' "\$out"
+    "$WORK/hooks/mutate-hook.sh"
+    exit 0
+  fi
+fi
+exec "$REAL_GIT" "\$@"
+SH
+chmod +x "$WORK/hooks/shim-git-mutate/git"
+cat > "$WORK/hooks/mutate-hook.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' '#!/usr/bin/env bash' 'printf "mutated-after-hash\\n" >> "$WORK/hooks/mutation-log"' > "$WT/.wt-setup"
+chmod +x "$WT/.wt-setup"
+SH
+chmod +x "$WORK/hooks/mutate-hook.sh"
+rm -f "$WORK/hooks/mutation-log"
+PATH="$WORK/hooks/shim-git-mutate:$SHIM:$PATH" bash "$SCRIPT" "$WT" < /dev/null \
+  > "$WORK/setup.out" 2> "$WORK/setup.err"
+setup_rc=$?
+check "hook changed after verification exits 0" test "$setup_rc" -eq 0
+check "hook changed after verification does not run" test ! -e "$WORK/hooks/mutation-log"
+check "changed snapshot skip is explained" \
+  bash -c '[[ "$1" == *"changed"* && "$1" == *"skip"* ]]' _ "$(cat "$WORK/setup.err")"
+
+echo "== non-regular hook paths are refused =="
+REPO="$WORK/nonregular/nonregular-repo"
+WT="$WORK/nonregular/nonregular-repo-feat"
+make_repo "$REPO"
+cat > "$WORK/nonregular/outside-hook" <<HOOK
+#!/usr/bin/env bash
+printf 'outside\n' >> "$WORK/nonregular/outside-log"
+HOOK
+chmod +x "$WORK/nonregular/outside-hook"
+git -C "$REPO" worktree add -q -b feat "$WT"
+ln -s "$WORK/nonregular/outside-hook" "$WT/.wt-setup"
+run_setup_pty $'y\n'
+check "symlinked repository hook is refused without prompting" \
+  bash -c '[[ "$1" == *"refusing non-regular"* && "$1" != *"[y/N]"* ]]' _ \
+  "$(cat "$WORK/pty.out" "$WORK/pty.err")"
+check "symlinked repository hook is not run" test ! -e "$WORK/nonregular/outside-log"
+rm "$WT/.wt-setup"
+mkdir "$WT/.wt-setup"
+chmod +x "$WT/.wt-setup"
+run_setup
+check "directory repository hook is refused unattended" \
+  bash -c '[[ "$1" == *"refusing non-regular"* ]]' _ "$(cat "$WORK/setup.err")"
+
 # A personal hook is trusted and overrides the repository hook.
+REPO="$WORK/hooks/repo"
+WT="$WORK/hooks/repo-feat"
 mkdir -p "$HOME/.config/wt-setup"
 cat > "$HOME/.config/wt-setup/repo" <<HOOK
 #!/usr/bin/env bash
@@ -345,11 +445,89 @@ help_rc=$?
 check "--help exits 0" test "$help_rc" -eq 0
 check "help documents repo hook approval and personal override" \
   bash -c '[[ "$1" == *"wt-setup"* && "$1" == *"approv"* && "$1" == *"personal"* ]]' _ "$help_out"
+check "help documents the temporary snapshot and \$0" \
+  bash -c '[[ "$1" == *"temporary"* && "$1" == *"\$0"* ]]' _ "$help_out"
 
 REPO_ROOT=$(cd "$SCRIPT_DIR/../../../.." && pwd -P)
 check "direnv activation does not sweep existing .envrc files" \
   bash -c '! grep -Eq "direnvTrustExisting|-name \\.envrc" "$1"' _ \
   "$REPO_ROOT/nixos/home-manager/common/direnv.nix"
+
+echo "== tmux re-entry verifies and snapshots the approved hook =="
+REPO="$WORK/tmux/tmux-repo"
+WT="$WORK/tmux/tmux-repo-feat"
+make_repo "$REPO"
+cat > "$REPO/.wt-setup" <<HOOK
+#!/usr/bin/env bash
+printf 'tmuxrepo %s %s %s %s\n' "\$WT_ROOT" "\$WT_PATH" "\$WT_BRANCH" "\$0" >> "$WORK/tmux/hook-log"
+HOOK
+chmod +x "$REPO/.wt-setup"
+git -C "$REPO" add .wt-setup
+git -C "$REPO" commit -qm hook
+git -C "$REPO" worktree add -q -b feat "$WT"
+rm -f "$WORK/tmux/hook-log"
+run_setup_pty $'y\n'
+check "tmux fixture hook approved interactively" test -s "$WORK/tmux/hook-log"
+mkdir -p "$WORK/tmux/shim"
+cat > "$WORK/tmux/shim/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${TMUX_CALLS:?}"
+if [ "${1:-}" = new-window ]; then
+  for last; do :; done
+  if [ -n "${CHILD_PATH_PREFIX:-}" ]; then
+    PATH="$CHILD_PATH_PREFIX:$PATH" bash -c "$last"
+  else
+    bash -c "$last"
+  fi
+fi
+exit 0
+SH
+cat > "$WORK/tmux/shim/wt-setup" <<SH
+#!/usr/bin/env bash
+exec bash "$SCRIPT" "\$@"
+SH
+chmod +x "$WORK/tmux/shim/tmux" "$WORK/tmux/shim/wt-setup"
+: > "$WORK/tmux/hook-log"
+TMUX_CALLS="$WORK/tmux/calls" PATH="$WORK/tmux/shim:$SHIM:$PATH" \
+  bash "$SCRIPT" --tmux test-session "$WT" > "$WORK/setup.out" 2> "$WORK/setup.err"
+tmux_rc=$?
+check "tmux launch exits 0" test "$tmux_rc" -eq 0
+check "tmux launch creates a setup window" grep -q 'new-window' "$WORK/tmux/calls"
+check "tmux re-entry runs the approved hook" grep -q '^tmuxrepo ' "$WORK/tmux/hook-log"
+tmux_hook0=$(awk 'NR==1{print $5}' "$WORK/tmux/hook-log")
+check "tmux re-entry runs a temporary snapshot and cleans it up" \
+  bash -c '[[ -n "$1" && "$1" != "$2" && ! -e "$1" ]]' _ "$tmux_hook0" "$WT/.wt-setup"
+
+cat > "$WORK/tmux/mutate-hook.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' '#!/usr/bin/env bash' 'printf "tmux-mutated\\n" >> "$WORK/tmux/hook-log"' > "$WT/.wt-setup"
+chmod +x "$WT/.wt-setup"
+SH
+chmod +x "$WORK/tmux/mutate-hook.sh"
+mkdir -p "$WORK/tmux/shim-git"
+cat > "$WORK/tmux/shim-git/git" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = hash-object ]; then
+  for last; do :; done
+  if [ "\$last" = "$WT/.wt-setup" ]; then
+    out="\$("$REAL_GIT" "\$@")" || exit \$?
+    printf '%s\n' "\$out"
+    "$WORK/tmux/mutate-hook.sh"
+    exit 0
+  fi
+fi
+exec "$REAL_GIT" "\$@"
+SH
+chmod +x "$WORK/tmux/shim-git/git"
+: > "$WORK/tmux/hook-log"
+TMUX_CALLS="$WORK/tmux/calls-race" CHILD_PATH_PREFIX="$WORK/tmux/shim-git" \
+  PATH="$WORK/tmux/shim:$SHIM:$PATH" \
+  bash "$SCRIPT" --tmux test-session "$WT" > "$WORK/setup.out" 2> "$WORK/setup.err"
+tmux_race_rc=$?
+check "tmux launch exits 0 when the hook changes during re-entry" test "$tmux_race_rc" -eq 0
+check "tmux re-entry skips a hook changed after verification" test ! -s "$WORK/tmux/hook-log"
+check "tmux re-entry change is explained as skipped" \
+  bash -c '[[ "$1" == *"changed"* && "$1" == *"skip"* ]]' _ "$(cat "$WORK/setup.out" "$WORK/setup.err")"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if (( fail > 0 )); then
