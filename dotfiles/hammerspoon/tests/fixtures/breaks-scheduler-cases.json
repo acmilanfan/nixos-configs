@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "long call then input must not reset",
+      "config": {
+        "thresholds": { "eye": 20, "stretch": 30, "long": 40 },
+        "durations": { "eye": 10, "stretch": 20, "long": 30 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "tick", "mono": 5, "wall": 1005, "dt": 5, "snapshot": { "idle_seconds": 5, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 5, "snapshot": { "idle_seconds": 305, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 310, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 20, "wall": 1020, "dt": 5, "snapshot": { "idle_seconds": 315, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 25, "wall": 1025, "dt": 5, "snapshot": { "idle_seconds": 320, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 30, "wall": 1030, "dt": 5, "snapshot": { "idle_seconds": 325, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 35, "wall": 1035, "dt": 5, "snapshot": { "idle_seconds": 330 }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 5, "snapshot": { "idle_seconds": 335 }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 0, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] }
+      ],
+      "expect": {
+        "counters": { "eye": 30, "stretch": 30, "long": 30 },
+        "today": { "exposure": 30, "natural": 0 }
+      }
+    },
+    {
+      "name": "clean idle rest credits all on input return",
+      "config": {
+        "thresholds": { "eye": 1000, "stretch": 1000, "long": 1000 },
+        "idle": { "clean_rest": 30, "reading_grace": 15 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "tick", "mono": 5, "wall": 1005, "dt": 5, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 5, "snapshot": { "idle_seconds": 5 }, "expect_actions": [] },
+        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 10 }, "expect_actions": [] },
+        { "op": "tick", "mono": 20, "wall": 1020, "dt": 5, "snapshot": { "idle_seconds": 15 }, "expect_actions": [] },
+        { "op": "tick", "mono": 25, "wall": 1025, "dt": 5, "snapshot": { "idle_seconds": 20 }, "expect_actions": [] },
+        { "op": "tick", "mono": 30, "wall": 1030, "dt": 5, "snapshot": { "idle_seconds": 25 }, "expect_actions": [] },
+        { "op": "tick", "mono": 35, "wall": 1035, "dt": 5, "snapshot": { "idle_seconds": 30 }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 5, "snapshot": { "idle_seconds": 35 }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 0, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] }
+      ],
+      "expect": {
+        "counters": { "eye": 0, "stretch": 0, "long": 0 },
+        "today": { "exposure": 15, "natural": 1 }
+      }
+    },
+    {
+      "name": "short passive assertion taints idle",
+      "config": {
+        "thresholds": { "eye": 1000, "stretch": 1000, "long": 1000 },
+        "idle": { "clean_rest": 30, "reading_grace": 15 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "tick", "mono": 5, "wall": 1005, "dt": 5, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 5, "snapshot": { "idle_seconds": 5, "passive_assertion": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 10 }, "expect_actions": [] },
+        { "op": "tick", "mono": 20, "wall": 1020, "dt": 5, "snapshot": { "idle_seconds": 15 }, "expect_actions": [] },
+        { "op": "tick", "mono": 25, "wall": 1025, "dt": 5, "snapshot": { "idle_seconds": 20 }, "expect_actions": [] },
+        { "op": "tick", "mono": 30, "wall": 1030, "dt": 5, "snapshot": { "idle_seconds": 25 }, "expect_actions": [] },
+        { "op": "tick", "mono": 35, "wall": 1035, "dt": 5, "snapshot": { "idle_seconds": 30 }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 5, "snapshot": { "idle_seconds": 35 }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 0, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] }
+      ],
+      "expect": {
+        "counters": { "eye": 15, "stretch": 15, "long": 15 },
+        "today": { "exposure": 15, "natural": 0 }
+      }
+    },
+    {
+      "name": "deadline cancellation beats completion",
+      "config": {
+        "thresholds": { "eye": 10, "stretch": 1000, "long": 2000 },
+        "durations": { "eye": 10, "stretch": 20, "long": 30 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 10, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 8 }, "expect_actions": ["show_break:eye"] },
+        { "op": "tick", "mono": 25, "wall": 1025, "dt": 10, "snapshot": { "idle_seconds": 9, "call_active": true }, "expect_actions": ["close_break:canceled"] }
+      ],
+      "expect": {
+        "counters": { "eye": 15, "stretch": 15, "long": 15 },
+        "today": { "completed": { "eye": 0, "stretch": 0, "long": 0 }, "natural": 0 }
+      }
+    },
+    {
+      "name": "manual break bypasses conditions present at creation",
+      "config": {
+        "thresholds": { "eye": 10, "stretch": 1000, "long": 2000 },
+        "durations": { "eye": 10, "stretch": 20, "long": 30 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "dispatch", "mono": 0, "wall": 1000, "event": { "kind": "presenting", "on": true }, "expect_actions": [] },
+        { "op": "dispatch", "mono": 0, "wall": 1000, "event": { "kind": "start", "break_type": "eye" }, "snapshot": { "idle_seconds": 8 }, "expect_actions": ["show_break:eye"] },
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 10, "snapshot": { "idle_seconds": 8, "call_active": false }, "expect_actions": ["close_break:completed"] }
+      ],
+      "expect": {
+        "counters": { "eye": 0, "stretch": 0, "long": 0 },
+        "today": { "completed": { "eye": 1, "stretch": 0, "long": 0 }, "exposure": 0, "natural": 0 }
+      }
+    },
+    {
+      "name": "deferred priority attributes once",
+      "config": {
+        "thresholds": { "eye": 10, "stretch": 1000, "long": 2000 },
+        "durations": { "eye": 10, "stretch": 20, "long": 30 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 10, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "dispatch", "mono": 10, "wall": 1010, "event": { "kind": "presenting", "on": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 8, "call_active": true, "protected_fullscreen": true, "agent_grace_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 20, "wall": 1020, "dt": 5, "snapshot": { "idle_seconds": 13, "protected_fullscreen": true, "agent_grace_active": true }, "expect_actions": [] },
+        { "op": "dispatch", "mono": 20, "wall": 1020, "event": { "kind": "presenting", "on": false }, "expect_actions": [] },
+        { "op": "tick", "mono": 25, "wall": 1025, "dt": 5, "snapshot": { "idle_seconds": 18, "protected_fullscreen": true, "agent_grace_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 30, "wall": 1030, "dt": 5, "snapshot": { "idle_seconds": 23, "agent_grace_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 35, "wall": 1035, "dt": 5, "snapshot": { "idle_seconds": 2 }, "expect_actions": [] }
+      ],
+      "expect": {
+        "today": { "deferred": { "call": 5, "presenting": 5, "fullscreen": 5, "agent": 5, "typing": 5 } }
+      }
+    },
+    {
+      "name": "restore gap does not add exposure or rest",
+      "config": {
+        "thresholds": { "eye": 1000, "stretch": 1000, "long": 1000 }
+      },
+      "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
+      "steps": [
+        { "op": "tick", "mono": 20, "wall": 1020, "dt": 20, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "restore", "mono": 20, "wall": 4620, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "tick", "mono": 25, "wall": 4625, "dt": 5, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] }
+      ],
+      "expect": {
+        "counters": { "eye": 25, "stretch": 25, "long": 25 },
+        "today": { "exposure": 25, "natural": 0 }
+      }
+    }
+  ]
+}
