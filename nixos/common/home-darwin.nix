@@ -402,6 +402,10 @@ in
       executable = true;
       source = ../../dotfiles/sketchybar/plugins/nanowm_timer.sh;
     };
+    ".config/sketchybar/plugins/breaks.sh" = {
+      executable = true;
+      source = ../../dotfiles/sketchybar/plugins/breaks.sh;
+    };
     ".config/sketchybar/plugins/nanowm_layout.sh" = {
       executable = true;
       source = ../../dotfiles/sketchybar/plugins/nanowm_layout.sh;

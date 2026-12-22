@@ -16,6 +16,7 @@ sketchybar --add event kanata_changed
 sketchybar --add event clock_tick
 sketchybar --add event system_info_update
 sketchybar --add event caps_lock_update
+sketchybar --add event breaks_update
 
 # ═══════════════════════════════════════════════════════════════════════════
 # LEFT SIDE - Workspaces, Timer & App
@@ -165,6 +166,19 @@ sketchybar --add item sep_timer left \
                  drawing=off \
                  script="$CONFIG_DIR/plugins/sep_timer.sh" \
            --subscribe sep_timer nanowm_update
+
+# --- Break reminders (Hammerspoon breaks module) ---
+sketchybar --add item breaks left \
+           --set breaks \
+                 background.color=$ITEM_BG_COLOR \
+                 background.drawing=on \
+                 icon.color=$ACCENT_SECONDARY \
+                 label.color=$WHITE \
+                 label="--" \
+                 update_freq=0 \
+                 script="$CONFIG_DIR/plugins/breaks.sh" \
+                 click_script="/usr/bin/open -g 'hammerspoon://breaks?cmd=menu'" \
+           --subscribe breaks breaks_update
 
 # --- Caffeinate ---
 sketchybar --add item caffeinate left \
