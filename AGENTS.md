@@ -165,7 +165,9 @@ Pinned definitions are not exact installed-state rollback: Homebrew does not aut
 
 ### GitHub authentication for Nix
 
-`nixos/home-manager/common/sops.nix` renders `github/personal_token` into a mode-0600 `nix-github.conf` at runtime. This personal-account credential is separate from the work credential at `github/token`, the only one with `wkda` access. `GITHUB_PERSONAL_ACCESS_TOKEN` in `ai-env.sh` (the Claude Code GitHub plugin's and opencode's MCP header) and Antigravity's GitHub MCP header use `github/token` on `mac-work` and `github/personal_token` on every other host. Home Manager's `~/.config/nix/nix.conf` includes it via `!include`, so user-level Nix commands such as `up` authenticate GitHub requests. The generated Nix-store config contains only the include path, not the token. The token is read from the file on each invocation; no shell restart is required after activation.
+`nixos/home-manager/common/sops.nix` renders `github/personal_token` into a mode-0600 `nix-github.conf` at runtime. Home Manager's `~/.config/nix/nix.conf` includes it via `!include`, so user-level Nix commands such as `up` authenticate GitHub requests. The generated Nix-store config contains only the include path. Nix reads the token on each invocation; no shell restart is required after activation.
+
+The GitHub MCP servers use `github/token` on `mac-work` (the only credential with `wkda` access) and `github/personal_token` on personal hosts. Claude Code's plugin reads `GITHUB_PERSONAL_ACCESS_TOKEN` from `ai-env.sh`. OpenCode uses a `{file:…}` header referencing the selected sops file. Antigravity reads the file during activation.
 
 After applying this configuration with `sup`, use `up --refresh` to retry inputs that fell back to cached revisions because of GitHub rate limits. A successful update with `using cached version` warnings does not establish that all inputs are current. This authentication is user-level; root's Nix commands do not read the user's config.
 
