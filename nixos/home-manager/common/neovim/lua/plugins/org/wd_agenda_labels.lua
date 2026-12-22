@@ -387,6 +387,9 @@ function M.decorate(agenda)
 end
 
 function M.refresh()
+  if not hooks_registered then
+    M.setup()
+  end
   local loaded = package.loaded["orgmode"]
   if type(loaded) ~= "table" or type(loaded.setup) ~= "function" then
     return
@@ -450,6 +453,9 @@ function M.setup()
       end
     end
     hooks_registered = true
+    vim.schedule(function()
+      M.refresh()
+    end)
   elseif not retry_registered then
     retry_registered = true
     local retry_group = vim.api.nvim_create_augroup("WdAgendaLabelsLate", { clear = true })

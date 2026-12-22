@@ -65,6 +65,7 @@ write_cache({
 
 local labels = require("plugins.org.wd_agenda_labels")
 labels.setup()
+vim.wait(20, function() return false end, 5)
 local ok, orgmode = pcall(require, "orgmode")
 assert(ok, "orgmode did not load: " .. tostring(orgmode))
 orgmode.setup({
@@ -73,6 +74,7 @@ orgmode.setup({
   org_todo_keywords = { "TODO(t)", "DONE(d)" },
   org_agenda_skip_scheduled_if_done = true,
 })
+vim.cmd("edit " .. vim.fn.fnameescape(inbox))
 vim.wait(50, function() return false end, 5)
 require("orgmode.api.agenda").agenda({ from = today, span = "day" })
 
