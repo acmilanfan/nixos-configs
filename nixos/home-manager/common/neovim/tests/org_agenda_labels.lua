@@ -27,23 +27,30 @@ vim.fn.writefile({
   ":END:",
 }, inbox)
 local cfg_path = root .. "/config.json"
-vim.fn.writefile({ vim.json.encode({
+local cfg = {
   target = "fixture",
   account = "acc",
   orgRoot = root,
   inbox = "life/weekenduo.org",
   files = {},
   timezone = "UTC",
-}) }, cfg_path)
+}
+local function write_config(c)
+  vim.fn.writefile({ vim.json.encode(c) }, cfg_path)
+end
+write_config(cfg)
 vim.env.WD_ORG_BRIDGE_CONFIG = cfg_path
 local cache_path = root .. "/.wd-org-sync/labels.json"
+local function write_cache_obj(obj)
+  vim.fn.writefile({ vim.json.encode(obj) }, cache_path)
+end
 local function write_cache(labels)
-  vim.fn.writefile({ vim.json.encode({
+  write_cache_obj({
     version = 1,
     account = "acc",
     target = "fixture",
     items = { ["remote-1"] = labels },
-  }) }, cache_path)
+  })
 end
 write_cache({
   { id = "lab-home", name = "Home", color = "#112233" },
@@ -69,38 +76,34 @@ local function agenda_buffer()
     end
   end
 end
-assert(vim.wait(5000, function()
+local function buffer_has(text)
   local buf = agenda_buffer()
   if not buf then
     return false
   end
   for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    if line:find("Labeled task", 1, true) then
+    if line:find(text, 1, true) then
       return true
     end
   end
   return false
-end, 20), "agenda did not render labeled heading")
-
-local buf = agenda_buffer()
-local ns = assert(vim.api.nvim_get_namespaces()["WdAgendaLabels"], "WdAgendaLabels namespace missing")
-local function labeled_row()
+end
+local function wait_for(text)
+  assert(vim.wait(5000, function()
+    return buffer_has(text)
+  end, 20), "agenda did not render " .. text)
+end
+local function row_of(text)
+  local buf = assert(agenda_buffer())
   for i, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    if line:find("Labeled task", 1, true) then
+    if line:find(text, 1, true) then
       return i - 1
     end
   end
 end
-local function unlabelled_row()
-  for i, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    if line:find("Unlabelled task", 1, true) then
-      return i - 1
-    end
-  end
-end
-local row = assert(labeled_row())
-local unrow = assert(unlabelled_row())
 local function marks_at(target_row)
+  local buf = assert(agenda_buffer())
+  local ns = assert(vim.api.nvim_get_namespaces()["WdAgendaLabels"], "WdAgendaLabels namespace missing")
   local found = {}
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
     if mark[2] == target_row then
@@ -109,36 +112,140 @@ local function marks_at(target_row)
   end
   return found
 end
+local function chunks_of(mark)
+  local text, groups, width = {}, {}, 0
+  for _, chunk in ipairs(mark.virt_text or {}) do
+    text[#text + 1] = chunk[1]
+    width = width + vim.fn.strdisplaywidth(chunk[1])
+    if type(chunk[2]) == "string" then
+      groups[chunk[2]] = true
+    end
+  end
+  return table.concat(text), groups, width
+end
+local function find_view_line(line_nr)
+  local view = orgmode.agenda.views[1]
+  for _, line in ipairs(view:get_lines()) do
+    if line.line_nr == line_nr then
+      return line
+    end
+  end
+end
+local function switch_view(open, text)
+  local previous = orgmode.agenda.views and orgmode.agenda.views[1]
+  open()
+  assert(vim.wait(5000, function()
+    local view = orgmode.agenda.views and orgmode.agenda.views[1]
+    return view ~= previous and view and view.view ~= nil and buffer_has(text)
+  end, 20), "view did not render " .. text)
+end
+local function check_inline_replacement(label_row, unlabelled_row)
+  local line = find_view_line(label_row + 1)
+  assert(line and line.headline, "missing view line for inline replacement")
+  local view = orgmode.agenda.views[1]
+  view:rerender_agenda_line(line, line.headline)
+  assert(#marks_at(label_row) == 1, "inline replacement lost the label on its own row")
+  assert(#marks_at(unlabelled_row) == 0, "inline replacement moved label to following row")
+end
+
+wait_for("Labeled task")
+local buf = assert(agenda_buffer())
+local row = assert(row_of("Labeled task"))
+local unrow = assert(row_of("Unlabelled task"))
+assert(unrow == row + 1, "test rows must be adjacent")
 local marks = marks_at(row)
 assert(#marks == 1, "expected one label decoration on labeled row, got " .. #marks)
 assert(#marks_at(unrow) == 0, "unlabelled row must not be decorated")
-local details = marks[1]
-local text, groups = {}, {}
-for _, chunk in ipairs(details.virt_text or {}) do
-  text[#text + 1] = chunk[1]
-  if type(chunk[2]) == "string" then
-    groups[chunk[2]] = true
-  end
-end
-assert(table.concat(text) == "  ● Home  ● Work", "unexpected decoration text: " .. table.concat(text))
+local text, groups = chunks_of(marks[1])
+assert(text == "  ● Home  ● Work", "unexpected decoration text: " .. text)
 assert(groups["WdAgendaLabelDot_112233"], "Home dot highlight missing")
 assert(groups["WdAgendaLabelDot_445566"], "Work dot highlight missing")
 local hl = vim.api.nvim_get_hl(0, { name = "WdAgendaLabelDot_112233" })
 assert(hl.fg == tonumber("112233", 16), "Home dot color not applied")
 
+-- Inline replacement in the dated agenda must not leave a shifted extmark.
+check_inline_replacement(row, unrow)
+
+-- The same inline lifecycle must work in the TODO view.
+switch_view(function()
+  orgmode.agenda:todos({})
+end, "Labeled task")
+local todo_row = assert(row_of("Labeled task"))
+local todo_unrow = assert(row_of("Unlabelled task"))
+assert(todo_unrow == todo_row + 1, "TODO view rows must be adjacent")
+check_inline_replacement(todo_row, todo_unrow)
+
+-- Return to dated agenda for refresh/cursor, stale cache, identity checks and width bounds.
+switch_view(function()
+  require("orgmode.api.agenda").agenda({ from = today, span = "day" })
+end, "Labeled task")
+buf = assert(agenda_buffer())
+row = assert(row_of("Labeled task"))
+local win = assert(vim.fn.bufwinid(buf))
+vim.api.nvim_set_current_win(win)
+vim.api.nvim_win_set_cursor(win, { row + 1, 3 })
+local cursor_before = vim.api.nvim_win_get_cursor(win)
 write_cache({ { id = "lab-home", name = "Home renamed", color = "#aabbcc" } })
-orgmode.agenda:render()
-marks = marks_at(labeled_row())
+labels.refresh()
+assert(vim.deep_equal(vim.api.nvim_win_get_cursor(win), cursor_before), "label refresh must not move the cursor")
+marks = marks_at(row)
 assert(#marks == 1, "decoration count after cache refresh changed")
-text, groups = {}, {}
-for _, chunk in ipairs(marks[1].virt_text or {}) do
-  text[#text + 1] = chunk[1]
-  if type(chunk[2]) == "string" then
-    groups[chunk[2]] = true
-  end
-end
-assert(table.concat(text) == "  ● Home renamed", "decoration did not refresh from cache: " .. table.concat(text))
+text, groups = chunks_of(marks[1])
+assert(text == "  ● Home renamed", "decoration did not refresh from cache: " .. text)
 assert(groups["WdAgendaLabelDot_aabbcc"], "renamed label color highlight missing")
 assert(not groups["WdAgendaLabelDot_112233"], "old label color highlight still attached")
-assert(vim.fn.exists("+termguicolors") == 1)
+
+-- Clear/logout removes already-rendered private labels.
+labels.clear()
+assert(#marks_at(row) == 0, "clear must remove agenda label decorations")
+
+-- Invalid cache identity must not render anything.
+write_cache_obj({
+  version = 1,
+  target = "fixture",
+  items = { ["remote-1"] = { { id = "lab-home", name = "Home", color = "#112233" } } },
+})
+labels.clear()
+labels.refresh()
+assert(#marks_at(row) == 0, "cache missing account must be rejected")
+
+write_cache({ { id = "lab-home", name = "Home", color = "#112233" } })
+local cfg_missing_account = vim.deepcopy(cfg)
+cfg_missing_account.account = nil
+write_config(cfg_missing_account)
+labels.clear()
+labels.refresh()
+assert(#marks_at(row) == 0, "config missing account must reject cache")
+write_config(cfg)
+labels.clear()
+labels.refresh()
+assert(#marks_at(row) == 1, "valid cache should render again")
+
+-- Long labels must be truncated before right-aligned tags at narrow widths.
+vim.o.columns = 66
+assert(vim.api.nvim_win_get_width(win) == 66, "window did not resize for narrow width test")
+write_cache({
+  { id = "lab-home", name = "Home is where the heart is", color = "#112233" },
+  { id = "lab-work", name = "Work", color = "#445566" },
+})
+labels.refresh()
+marks = marks_at(row)
+assert(#marks == 1, "expected truncated label mark")
+local virt_width
+text, groups, virt_width = chunks_of(marks[1])
+assert(text:find("…", 1, true) or not text:find("Work", 1, true), "long labels were not truncated: " .. text)
+local buf_line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+local tag_width = 0
+local line = find_view_line(row + 1)
+if line and type(line.tokens) == "table" then
+  for _, token in ipairs(line.tokens) do
+    if token.virt_text_pos == "right_align" and type(token.content) == "string" then
+      tag_width = math.max(tag_width, vim.fn.strdisplaywidth(token.content))
+    end
+  end
+end
+assert(
+  virt_width <= vim.api.nvim_win_get_width(win) - vim.fn.strdisplaywidth(buf_line) - tag_width - 2,
+  string.format("labels overlap right-aligned tags: virt=%d line=%d tags=%d text=%q text=%q", virt_width, vim.fn.strdisplaywidth(buf_line), tag_width, text, buf_line)
+)
 print("PASS org_agenda_labels")

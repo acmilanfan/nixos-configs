@@ -517,7 +517,7 @@ local function finalize_job(job)
         end
       end
     end
-    if files_changed or result.labelsChanged == true then
+    if files_changed then
       local agenda_wins = {}
       for _, win in ipairs(vim.api.nvim_list_wins()) do
         local buf = vim.api.nvim_win_get_buf(win)
@@ -537,6 +537,11 @@ local function finalize_job(job)
           state.applying = false
         end
       end
+    end
+    if state.configured and not files_changed then
+      pcall(function()
+        require("plugins.org.wd_agenda_labels").refresh()
+      end)
     end
   end
 
@@ -837,6 +842,9 @@ function M.setup()
     M.report()
   end, {})
   command("WdLogin", function()
+    pcall(function()
+      require("plugins.org.wd_agenda_labels").clear()
+    end)
     vim.fn.jobstart({ state.binary, "login", "--config", state.config_path }, { detach = false })
   end, {})
   command("WdLogout", function()
@@ -844,6 +852,9 @@ function M.setup()
       on_exit = function(_, code)
         if code == 0 then
           state.last_status = nil
+          pcall(function()
+            require("plugins.org.wd_agenda_labels").clear()
+          end)
           notify("signed out; account state cleared")
         else
           notify("logout failed", vim.log.levels.ERROR)

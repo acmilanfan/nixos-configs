@@ -3,9 +3,21 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace("WdAgendaLabels")
 local hl_groups = {}
 local configured = false
+local cache_memo = nil
 
 local function clean_path(path)
   return vim.fn.simplify(vim.fn.fnamemodify(path, ":p"))
+end
+
+local function valid_identity(value)
+  return type(value) == "string" and value ~= ""
+end
+
+local function valid_root(value)
+  if type(value) ~= "string" or value == "" then
+    return false
+  end
+  return value:sub(1, 1) == "/" or value:match("^%a:[/\\]") ~= nil
 end
 
 local function config_path()
@@ -20,7 +32,13 @@ local function load_config()
   local ok, decoded = pcall(function()
     return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   end)
-  if not ok or type(decoded) ~= "table" or type(decoded.orgRoot) ~= "string" then
+  if
+    not ok
+    or type(decoded) ~= "table"
+    or not valid_root(decoded.orgRoot)
+    or not valid_identity(decoded.account)
+    or not valid_identity(decoded.target)
+  then
     return nil
   end
   return decoded
@@ -63,37 +81,67 @@ local function ensure_highlight(color)
   return group
 end
 
+local function empty_cache()
+  return { items = {}, colors = {} }
+end
+
 local function read_cache()
   local cfg = load_config()
   if not cfg then
-    return { items = {}, colors = {} }
+    cache_memo = nil
+    return empty_cache()
   end
   local root = clean_path(cfg.orgRoot)
   local path = root .. "/.wd-org-sync/labels.json"
-  if vim.fn.filereadable(path) ~= 1 then
-    return { items = {}, colors = {} }
+  local uv = vim.uv or vim.loop
+  local stat = uv.fs_stat(path)
+  if not stat or stat.type ~= "file" or not stat.size or stat.size > 2 * 1024 * 1024 then
+    cache_memo = nil
+    return empty_cache()
   end
+  local mtime = stat.mtime or {}
+  local key = table.concat({
+    path,
+    tostring(stat.size),
+    tostring(mtime.sec or 0),
+    tostring(mtime.nsec or 0),
+    cfg.account,
+    cfg.target,
+  }, "\0")
+  if cache_memo and cache_memo.key == key then
+    return cache_memo.value
+  end
+  local empty = empty_cache()
   local ok, cache = pcall(function()
     return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   end)
-  if not ok or type(cache) ~= "table" or cache.version ~= 1 then
-    return { items = {}, colors = {} }
+  if
+    not ok
+    or type(cache) ~= "table"
+    or cache.version ~= 1
+    or not valid_identity(cache.account)
+    or not valid_identity(cache.target)
+    or cache.account ~= cfg.account
+    or cache.target ~= cfg.target
+    or type(cache.items) ~= "table"
+  then
+    cache_memo = { key = key, value = empty }
+    return empty
   end
-  if type(cache.account) == "string" and type(cfg.account) == "string" and cache.account ~= cfg.account then
-    return { items = {}, colors = {} }
-  end
-  if type(cache.target) == "string" and type(cfg.target) == "string" and cache.target ~= cfg.target then
-    return { items = {}, colors = {} }
-  end
-  local result = { items = {}, colors = {} }
-  if type(cache.items) ~= "table" then
-    return result
-  end
+  local result = empty_cache()
   for remote_id, labels in pairs(cache.items) do
     if type(remote_id) == "string" and remote_id ~= "" and type(labels) == "table" then
       local normalized = {}
       for _, label in ipairs(labels) do
-        if type(label) == "table" and type(label.id) == "string" and label.id ~= "" then
+        if #normalized >= 16 then
+          break
+        end
+        if
+          type(label) == "table"
+          and type(label.id) == "string"
+          and label.id ~= ""
+          and #label.id <= 128
+        then
           local name = sanitize_text(label.name)
           if name then
             local color = normalize_color(label.color)
@@ -109,21 +157,95 @@ local function read_cache()
       end
     end
   end
+  cache_memo = { key = key, value = result }
   return result
 end
 
-local function build_chunks(labels)
-  if type(labels) ~= "table" or #labels == 0 then
+local function display_width(text)
+  return vim.fn.strdisplaywidth(text)
+end
+
+local function truncate_display(text, max_cells)
+  if max_cells <= 0 then
+    return ""
+  end
+  if display_width(text) <= max_cells then
+    return text
+  end
+  local ellipsis = "…"
+  local available = max_cells - display_width(ellipsis)
+  if available <= 0 then
+    return ""
+  end
+  local lo, hi = 0, vim.fn.strchars(text)
+  while lo < hi do
+    local mid = math.ceil((lo + hi) / 2)
+    if display_width(vim.fn.strcharpart(text, 0, mid)) <= available then
+      lo = mid
+    else
+      hi = mid - 1
+    end
+  end
+  if lo <= 0 then
+    return ""
+  end
+  return vim.fn.strcharpart(text, 0, lo) .. ellipsis
+end
+
+local function build_chunks(labels, max_width)
+  if type(labels) ~= "table" or #labels == 0 or type(max_width) ~= "number" or max_width < 4 then
     return nil
   end
-  local chunks = { { "  ", "Normal" } }
-  for i, label in ipairs(labels) do
-    if i > 1 then
-      table.insert(chunks, { "  ", "Normal" })
+  local chunks = {}
+  local used = 0
+  local function append(text, group)
+    local width = display_width(text)
+    if used + width > max_width then
+      return false
     end
-    local group = label.color and ensure_highlight(label.color) or "Comment"
-    table.insert(chunks, { "●", group })
-    table.insert(chunks, { " " .. label.name, "Normal" })
+    chunks[#chunks + 1] = { text, group }
+    used = used + width
+    return true
+  end
+  for i, label in ipairs(labels) do
+    local separator = "  "
+    local dot_group = label.color and ensure_highlight(label.color) or "Comment"
+    local prefix = separator .. "● "
+    local prefix_width = display_width(prefix)
+    if used + prefix_width + 1 > max_width then
+      if i > 1 and max_width - used >= display_width(" …") then
+        append(" …", "Normal")
+      end
+      break
+    end
+    local name_width = display_width(label.name)
+    if used + prefix_width + name_width <= max_width then
+      append(separator, "Normal")
+      append("●", dot_group)
+      append(" " .. label.name, "Normal")
+    else
+      local name = truncate_display(label.name, max_width - used - prefix_width)
+      if name == "" then
+        break
+      end
+      append(separator, "Normal")
+      append("●", dot_group)
+      append(" " .. name, "Normal")
+      local remaining = #labels - i
+      if remaining > 0 then
+        local tail = " +" .. tostring(remaining)
+        if max_width - used < display_width(tail) then
+          tail = " …"
+        end
+        if max_width - used >= display_width(tail) then
+          append(tail, "Normal")
+        end
+      end
+      break
+    end
+  end
+  if #chunks == 0 then
+    return nil
   end
   return chunks
 end
@@ -139,17 +261,56 @@ local function headline_property(headline, name)
   return nil
 end
 
+local function find_window(bufnr)
+  if vim.api.nvim_get_current_buf() == bufnr then
+    return vim.api.nvim_get_current_win()
+  end
+  local ok, win = pcall(vim.fn.bufwinid, bufnr)
+  if ok and type(win) == "number" and win > 0 then
+    return win
+  end
+  return nil
+end
+
+local function line_widths(bufnr, line, win)
+  local text = ""
+  local row = tonumber(line.line_nr)
+  if row and row >= 1 then
+    local ok, lines = pcall(vim.api.nvim_buf_get_lines, bufnr, row - 1, row, false)
+    if ok and type(lines) == "table" and type(lines[1]) == "string" then
+      text = lines[1]
+    end
+  end
+  local tags_width = 0
+  if type(line.tokens) == "table" then
+    for _, token in ipairs(line.tokens) do
+      if
+        type(token) == "table"
+        and token.virt_text_pos == "right_align"
+        and type(token.content) == "string"
+      then
+        tags_width = math.max(tags_width, display_width(token.content))
+      end
+    end
+  end
+  local window_width = win and vim.api.nvim_win_get_width(win) or vim.o.columns
+  return display_width(text), tags_width, window_width
+end
+
 local function decorate_lines(bufnr, lines, cache)
   if not vim.api.nvim_buf_is_valid(bufnr) or type(lines) ~= "table" then
     return
   end
+  local win = find_window(bufnr)
   for _, line in ipairs(lines) do
     local row = tonumber(line.line_nr)
     local headline = line.headline
     if row and headline then
       local wd_id = headline_property(headline, "WD_ID")
       if wd_id then
-        local chunks = build_chunks(cache.items[wd_id])
+        local content_width, tags_width, window_width = line_widths(bufnr, line, win)
+        local available = window_width - content_width - tags_width - 2
+        local chunks = build_chunks(cache.items[wd_id], available)
         if chunks then
           pcall(vim.api.nvim_buf_set_extmark, bufnr, namespace, row - 1, 0, {
             virt_text = chunks,
@@ -187,16 +348,44 @@ local function decorate_agenda(agenda)
   end
 end
 
+local function clear_row(bufnr, row)
+  if type(bufnr) == "number" and vim.api.nvim_buf_is_valid(bufnr) and tonumber(row) then
+    pcall(vim.api.nvim_buf_clear_namespace, bufnr, namespace, row - 1, row)
+  end
+end
+
 local function decorate_line(bufnr, line)
   if not vim.api.nvim_buf_is_valid(bufnr) or type(line) ~= "table" or not tonumber(line.line_nr) then
     return
   end
-  vim.api.nvim_buf_clear_namespace(bufnr, namespace, line.line_nr - 1, line.line_nr)
+  clear_row(bufnr, line.line_nr)
   decorate_lines(bufnr, { line }, read_cache())
 end
 
 function M.decorate(agenda)
   pcall(decorate_agenda, agenda)
+end
+
+function M.refresh()
+  local loaded = package.loaded["orgmode"]
+  if type(loaded) ~= "table" or type(loaded.setup) ~= "function" then
+    return
+  end
+  local ok, agenda = pcall(function()
+    return loaded.agenda
+  end)
+  if ok and type(agenda) == "table" then
+    pcall(decorate_agenda, agenda)
+  end
+end
+
+function M.clear()
+  cache_memo = nil
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_clear_namespace, buf, namespace, 0, -1)
+    end
+  end
 end
 
 function M.refresh_highlights()
@@ -211,27 +400,34 @@ function M.setup()
     return M
   end
   configured = true
-  local ok, Agenda = pcall(require, "orgmode.agenda")
-  if ok and type(Agenda) == "table" and not Agenda._wd_agenda_labels_patched then
-    Agenda._wd_agenda_labels_patched = true
-    local original_render = Agenda.render
-    if type(original_render) == "function" then
-      Agenda.render = function(self, ...)
-        local result = original_render(self, ...)
-        pcall(decorate_agenda, self)
-        return result
+  local loaded = package.loaded["orgmode"]
+  if type(loaded) == "table" and type(loaded.setup) == "function" then
+    local ok, Agenda = pcall(require, "orgmode.agenda")
+    if ok and type(Agenda) == "table" and not Agenda._wd_agenda_labels_patched then
+      Agenda._wd_agenda_labels_patched = true
+      local original_render = Agenda.render
+      if type(original_render) == "function" then
+        Agenda.render = function(self, ...)
+          local result = original_render(self, ...)
+          pcall(decorate_agenda, self)
+          return result
+        end
       end
     end
-  end
-  local ok_view, AgendaView = pcall(require, "orgmode.agenda.view")
-  if ok_view and type(AgendaView) == "table" and not AgendaView._wd_agenda_labels_patched then
-    AgendaView._wd_agenda_labels_patched = true
-    local original_replace = AgendaView.replace_line
-    if type(original_replace) == "function" then
-      AgendaView.replace_line = function(self, old_line, new_line)
-        local result = original_replace(self, old_line, new_line)
-        pcall(decorate_line, self.bufnr, new_line)
-        return result
+    for _, module_name in ipairs({ "orgmode.agenda.view.init", "orgmode.agenda.view" }) do
+      local ok_view, AgendaView = pcall(require, module_name)
+      if ok_view and type(AgendaView) == "table" and not AgendaView._wd_agenda_labels_patched then
+        AgendaView._wd_agenda_labels_patched = true
+        local original_replace = AgendaView.replace_line
+        if type(original_replace) == "function" then
+          AgendaView.replace_line = function(self, old_line, new_line)
+            local old_row = type(old_line) == "table" and old_line.line_nr or nil
+            clear_row(self.bufnr, old_row)
+            local result = original_replace(self, old_line, new_line)
+            pcall(decorate_line, self.bufnr, new_line)
+            return result
+          end
+        end
       end
     end
   end
