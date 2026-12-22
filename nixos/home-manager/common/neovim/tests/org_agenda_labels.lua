@@ -45,11 +45,17 @@ local function write_cache_obj(obj)
   vim.fn.writefile({ vim.json.encode(obj) }, cache_path)
 end
 local function write_cache(labels)
+  local catalog, ids = {}, {}
+  for _, label in ipairs(labels) do
+    catalog[label.id] = { name = label.name, color = label.color }
+    ids[#ids + 1] = label.id
+  end
   write_cache_obj({
-    version = 1,
+    version = 2,
     account = "acc",
     target = "fixture",
-    items = { ["remote-1"] = labels },
+    labels = catalog,
+    items = { ["remote-1"] = ids },
   })
 end
 write_cache({
@@ -57,6 +63,8 @@ write_cache({
   { id = "lab-work", name = "Work", color = "#445566" },
 })
 
+local labels = require("plugins.org.wd_agenda_labels")
+labels.setup()
 local ok, orgmode = pcall(require, "orgmode")
 assert(ok, "orgmode did not load: " .. tostring(orgmode))
 orgmode.setup({
@@ -65,8 +73,7 @@ orgmode.setup({
   org_todo_keywords = { "TODO(t)", "DONE(d)" },
   org_agenda_skip_scheduled_if_done = true,
 })
-local labels = require("plugins.org.wd_agenda_labels")
-labels.setup()
+vim.wait(50, function() return false end, 5)
 require("orgmode.api.agenda").agenda({ from = today, span = "day" })
 
 local function agenda_buffer()
@@ -201,9 +208,10 @@ assert(#marks_at(row) == 0, "clear must remove agenda label decorations")
 
 -- Invalid cache identity must not render anything.
 write_cache_obj({
-  version = 1,
+  version = 2,
   target = "fixture",
-  items = { ["remote-1"] = { { id = "lab-home", name = "Home", color = "#112233" } } },
+  labels = { ["lab-home"] = { name = "Home", color = "#112233" } },
+  items = { ["remote-1"] = { "lab-home" } },
 })
 labels.clear()
 labels.refresh()
@@ -221,9 +229,31 @@ labels.clear()
 labels.refresh()
 assert(#marks_at(row) == 1, "valid cache should render again")
 
--- Long labels must be truncated before right-aligned tags at narrow widths.
-vim.o.columns = 66
-assert(vim.api.nvim_win_get_width(win) == 66, "window did not resize for narrow width test")
+-- Atomic same-size replacement must invalidate memoized cache metadata.
+local alt = {
+  version = 2,
+  account = "acc",
+  target = "fixture",
+  labels = { ["lab-home"] = { name = "Work", color = "#112233" } },
+  items = { ["remote-1"] = { "lab-home" } },
+}
+local tmp_cache = cache_path .. ".tmp"
+vim.fn.writefile({ vim.json.encode(alt) }, tmp_cache)
+assert(vim.fn.rename(tmp_cache, cache_path) == 0, "atomic cache rename failed")
+labels.refresh()
+marks = marks_at(row)
+assert(#marks == 1, "expected mark after atomic cache replacement")
+text = chunks_of(marks[1])
+assert(text == "  ● Work", "atomic cache replacement left stale memoized label: " .. text)
+
+-- Long labels must be truncated before right-aligned tags at narrow widths,
+-- respecting production line-number gutters and window resizes.
+vim.wo[win].number = true
+vim.wo[win].relativenumber = true
+vim.wo[win].numberwidth = 4
+vim.wo[win].signcolumn = "no"
+vim.o.columns = 72
+assert(vim.api.nvim_win_get_width(win) == 72, "window did not resize for narrow width test")
 write_cache({
   { id = "lab-home", name = "Home is where the heart is", color = "#112233" },
   { id = "lab-work", name = "Work", color = "#445566" },
@@ -234,18 +264,35 @@ assert(#marks == 1, "expected truncated label mark")
 local virt_width
 text, groups, virt_width = chunks_of(marks[1])
 assert(text:find("…", 1, true) or not text:find("Work", 1, true), "long labels were not truncated: " .. text)
-local buf_line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
-local tag_width = 0
-local line = find_view_line(row + 1)
-if line and type(line.tokens) == "table" then
-  for _, token in ipairs(line.tokens) do
-    if token.virt_text_pos == "right_align" and type(token.content) == "string" then
-      tag_width = math.max(tag_width, vim.fn.strdisplaywidth(token.content))
+local function assert_no_tag_overlap(mark)
+  local mtext, _, mwidth = chunks_of(mark)
+  local buf_line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+  local tag_width = 0
+  local line = find_view_line(row + 1)
+  if line and type(line.tokens) == "table" then
+    for _, token in ipairs(line.tokens) do
+      if token.virt_text_pos == "right_align" and type(token.content) == "string" then
+        tag_width = math.max(tag_width, vim.fn.strdisplaywidth(token.content))
+      end
     end
   end
+  local textoff = vim.fn.getwininfo(win)[1].textoff
+  local available = vim.api.nvim_win_get_width(win) - textoff - vim.fn.strdisplaywidth(buf_line) - tag_width - 2
+  assert(mwidth <= available, string.format("labels overlap tags: virt=%d avail=%d textoff=%d text=%q line=%q", mwidth, available, textoff, mtext, buf_line))
 end
-assert(
-  virt_width <= vim.api.nvim_win_get_width(win) - vim.fn.strdisplaywidth(buf_line) - tag_width - 2,
-  string.format("labels overlap right-aligned tags: virt=%d line=%d tags=%d text=%q text=%q", virt_width, vim.fn.strdisplaywidth(buf_line), tag_width, text, buf_line)
-)
+assert_no_tag_overlap(marks[1])
+-- Shrinking an already rendered window must refresh truncation automatically.
+vim.o.columns = 60
+assert(vim.wait(500, function()
+  local shrunk = marks_at(row)
+  if #shrunk == 0 then
+    return true
+  end
+  local _, _, width_now = chunks_of(shrunk[1])
+  return width_now <= 2
+end, 20), "window shrink did not clear or shrink label overlap")
+local shrunk_marks = marks_at(row)
+if #shrunk_marks > 0 then
+  assert_no_tag_overlap(shrunk_marks[1])
+end
 print("PASS org_agenda_labels")

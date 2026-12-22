@@ -2,8 +2,10 @@ local M = {}
 
 local namespace = vim.api.nvim_create_namespace("WdAgendaLabels")
 local hl_groups = {}
-local configured = false
+local hooks_registered = false
+local retry_registered = false
 local cache_memo = nil
+local MAX_CACHE_BYTES = 8 * 1024 * 1024
 
 local function clean_path(path)
   return vim.fn.simplify(vim.fn.fnamemodify(path, ":p"))
@@ -95,16 +97,20 @@ local function read_cache()
   local path = root .. "/.wd-org-sync/labels.json"
   local uv = vim.uv or vim.loop
   local stat = uv.fs_stat(path)
-  if not stat or stat.type ~= "file" or not stat.size or stat.size > 2 * 1024 * 1024 then
+  if not stat or stat.type ~= "file" or not stat.size or stat.size > MAX_CACHE_BYTES then
     cache_memo = nil
     return empty_cache()
   end
   local mtime = stat.mtime or {}
+  local ctime = stat.ctime or {}
   local key = table.concat({
     path,
     tostring(stat.size),
+    tostring(stat.ino or 0),
     tostring(mtime.sec or 0),
     tostring(mtime.nsec or 0),
+    tostring(ctime.sec or 0),
+    tostring(ctime.nsec or 0),
     cfg.account,
     cfg.target,
   }, "\0")
@@ -118,38 +124,45 @@ local function read_cache()
   if
     not ok
     or type(cache) ~= "table"
-    or cache.version ~= 1
+    or cache.version ~= 2
     or not valid_identity(cache.account)
     or not valid_identity(cache.target)
     or cache.account ~= cfg.account
     or cache.target ~= cfg.target
+    or type(cache.labels) ~= "table"
     or type(cache.items) ~= "table"
   then
     cache_memo = { key = key, value = empty }
     return empty
   end
+  local catalog = {}
+  for label_id, entry in pairs(cache.labels) do
+    if
+      type(label_id) == "string"
+      and label_id ~= ""
+      and #label_id <= 128
+      and type(entry) == "table"
+    then
+      local name = sanitize_text(entry.name)
+      if name then
+        catalog[label_id] = { id = label_id, name = name, color = normalize_color(entry.color) }
+      end
+    end
+  end
   local result = empty_cache()
-  for remote_id, labels in pairs(cache.items) do
-    if type(remote_id) == "string" and remote_id ~= "" and type(labels) == "table" then
+  for remote_id, label_ids in pairs(cache.items) do
+    if type(remote_id) == "string" and remote_id ~= "" and type(label_ids) == "table" then
       local normalized = {}
-      for _, label in ipairs(labels) do
+      for _, label_id in ipairs(label_ids) do
         if #normalized >= 16 then
           break
         end
-        if
-          type(label) == "table"
-          and type(label.id) == "string"
-          and label.id ~= ""
-          and #label.id <= 128
-        then
-          local name = sanitize_text(label.name)
-          if name then
-            local color = normalize_color(label.color)
-            if color then
-              result.colors[color] = true
-            end
-            normalized[#normalized + 1] = { id = label.id, name = name, color = color }
+        local label = type(label_id) == "string" and catalog[label_id] or nil
+        if label then
+          if label.color then
+            result.colors[label.color] = true
           end
+          normalized[#normalized + 1] = label
         end
       end
       if #normalized > 0 then
@@ -294,7 +307,14 @@ local function line_widths(bufnr, line, win)
     end
   end
   local window_width = win and vim.api.nvim_win_get_width(win) or vim.o.columns
-  return display_width(text), tags_width, window_width
+  local textoff = 0
+  if win then
+    local info = vim.fn.getwininfo(win)
+    if type(info) == "table" and type(info[1]) == "table" and type(info[1].textoff) == "number" then
+      textoff = info[1].textoff
+    end
+  end
+  return display_width(text), tags_width, math.max(0, window_width - textoff)
 end
 
 local function decorate_lines(bufnr, lines, cache)
@@ -396,10 +416,9 @@ function M.refresh_highlights()
 end
 
 function M.setup()
-  if configured then
+  if hooks_registered then
     return M
   end
-  configured = true
   local loaded = package.loaded["orgmode"]
   if type(loaded) == "table" and type(loaded.setup) == "function" then
     local ok, Agenda = pcall(require, "orgmode.agenda")
@@ -430,6 +449,23 @@ function M.setup()
         end
       end
     end
+    hooks_registered = true
+  elseif not retry_registered then
+    retry_registered = true
+    local retry_group = vim.api.nvim_create_augroup("WdAgendaLabelsLate", { clear = true })
+    vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "FileType" }, {
+      group = retry_group,
+      callback = function()
+        if not hooks_registered then
+          M.setup()
+        end
+      end,
+    })
+    vim.schedule(function()
+      if not hooks_registered then
+        M.setup()
+      end
+    end)
   end
   local group = vim.api.nvim_create_augroup("WdAgendaLabels", { clear = true })
   vim.api.nvim_create_autocmd("ColorScheme", {
@@ -439,6 +475,22 @@ function M.setup()
       M.refresh_highlights()
     end,
   })
+  if pcall(vim.api.nvim_create_autocmd, "WinResized", {
+    group = group,
+    callback = function()
+      M.refresh()
+    end,
+  }) then
+    -- Registered to refresh truncation when the agenda window narrows.
+  end
+  if pcall(vim.api.nvim_create_autocmd, "VimResized", {
+    group = group,
+    callback = function()
+      M.refresh()
+    end,
+  }) then
+    -- Terminal resize fallback.
+  end
   return M
 end
 

@@ -488,7 +488,17 @@ local function finalize_job(job)
   end
   display_notices(notices, complete)
   if not complete then
-    notify(result.error or "sync failed", vim.log.levels.ERROR)
+    local error_text = result.error or "sync failed"
+    local already_notified = false
+    for _, n in ipairs(notices) do
+      if (n.kind or "warning") == "error" and n.message == error_text then
+        already_notified = true
+        break
+      end
+    end
+    if not already_notified then
+      notify(error_text, vim.log.levels.ERROR)
+    end
   end
   local was_applied = job.applied or {}
   state.job = nil
