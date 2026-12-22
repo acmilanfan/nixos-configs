@@ -55,15 +55,17 @@ if ! /bin/mv -fh "$stage" "$dest"; then
 fi
 trap - EXIT
 
-if [ -L "$dest" ] || [ ! -f "$dest" ]; then
+# 10 = published; 11 = published but verification failed. In both cases
+# the daemon must remember that the runner may have stale configuration.
+if [ -L "$dest" ] || [ ! -f "$dest" ] || [ ! -r "$dest" ]; then
   echo "published config is not a regular file" >&2
-  exit 1
+  exit 11
 fi
 ftype="$(/usr/bin/stat -f '%HT' "$dest" 2>/dev/null || true)"
 owner="$(/usr/bin/stat -f '%u' "$dest" 2>/dev/null || true)"
 mode="$(/usr/bin/stat -f '%Lp' "$dest" 2>/dev/null || true)"
 if [ "$ftype" != "Regular File" ] || [ "$owner" != "$uid" ] || [ "$mode" != "600" ]; then
   echo "published config metadata is invalid" >&2
-  exit 1
+  exit 11
 fi
 exit 10

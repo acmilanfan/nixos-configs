@@ -14,7 +14,7 @@ log() {
 }
 
 process_start() {
-  /bin/ps -p "$1" -o lstart= 2>/dev/null | /usr/bin/sed 's/^ *//; s/ *$//'
+  LC_ALL=C /bin/ps -p "$1" -o lstart= 2>/dev/null | /usr/bin/sed 's/^ *//; s/ *$//'
 }
 
 is_owned_assertion() {
@@ -27,8 +27,10 @@ is_owned_assertion() {
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   /bin/kill -0 "$pid" 2>/dev/null || return 1
   current_start="$(process_start "$pid")"
+  [ -n "$current_start" ] || return 2
   [ "$current_start" = "$start" ] || return 1
-  args="$(/bin/ps -ww -p "$pid" -o args= 2>/dev/null)" || return 1
+  args="$(/bin/ps -ww -p "$pid" -o args= 2>/dev/null)" || return 2
+  [ -n "$args" ] || return 2
   case "$args" in
     *" $token /usr/bin/caffeinate") return 0 ;;
     *) return 1 ;;
@@ -96,6 +98,9 @@ case "$1" in
       if is_owned_assertion "$pid" "$start" "$token"; then
         log "already running pid=$pid job=$CI_JOB_ID"
         exit 0
+      elif [ "$?" -eq 2 ]; then
+        log "cannot inspect pid=$pid job=$CI_JOB_ID; keeping record"
+        exit 1
       fi
       log "removing stale assertion record job=$CI_JOB_ID pid=${pid:-unknown}"
       /bin/rm -f "$pid_file"
@@ -156,6 +161,9 @@ case "$1" in
         exit 1
       fi
       log "stopped caffeinate pid=$pid job=$CI_JOB_ID"
+    elif [ "$?" -eq 2 ]; then
+      log "cannot inspect pid=$pid job=$CI_JOB_ID; keeping record"
+      exit 1
     else
       if [ -n "${pid:-}" ] && /bin/kill -0 "$pid" 2>/dev/null; then
         log "pid $pid is not owned by job=$CI_JOB_ID; not killing it"

@@ -120,8 +120,10 @@ This installs:
   config directory even when the bytes match, without root writing through
   user-controlled links. A valid unchanged file is left untouched and does not
   restart the runner; a changed or repaired file restarts it once. A failed
-  copy keeps the old file and can be retried; a failed runner restart leaves a
-  pending marker so the next invocation retries the restart. The
+  copy keeps the old file. A failed post-publish check or restart leaves a
+  pending marker so the next invocation retries the restart. After fixing the
+  cause, run `sudo launchctl kickstart system/org.nixos.local.weekenduo-ci-config`
+  or wait for the next secrets generation or boot. The
   config contains two runners, concurrency 2,
   a 420-second shutdown grace, CI builds/cache, Docker/Testcontainers/status
   environment and an on-demand `ci-colima-ensure` `pre_build_script`. Colima

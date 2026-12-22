@@ -16,7 +16,8 @@ let
   configPublisher = pkgs.writeShellScript "ci-runner-config-publisher"
     (builtins.readFile ./ci-runner-config-publisher.sh);
   powerGuardStart = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard start || exit 1; fi; ";
-  powerGuardStop = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard stop || true; fi";
+  stopAssertion = "${nightlyPowerGuard}/bin/nightly-power-guard stop";
+  powerGuardStop = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${stopAssertion} || ${stopAssertion} || echo \"WARNING: could not stop the bounded power assertion for job $CI_JOB_ID\" >&2; fi";
   # Resolve the current Colima wrapper inside a kernel-held lock, restart the
   # dedicated VM when its runtime differs from the verified stamp, and publish
   # a new stamp only after confirmed stop/start, status and Docker readiness.
@@ -187,7 +188,10 @@ in
 
           rc=0
           /usr/bin/sudo -u ${ciUser} -H "$helper" ${ciHome}/.gitlab-runner/config.toml < "$secret" || rc=$?
-          if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
+          if [ "$rc" -eq 11 ]; then
+            echo "Runner config verification failed after publish; restart pending" >&2
+            exit 1
+          elif [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
             if [ "$had_pending" -eq 0 ]; then
               /bin/rm -f "$pending" || exit 1
             fi
@@ -195,9 +199,10 @@ in
           fi
 
           if [ "$rc" -eq 10 ] || [ "$had_pending" -eq 1 ]; then
-            if /bin/launchctl kickstart -k system/org.nixos.local.weekenduo-ci-runner 2>/dev/null; then
+            if /bin/launchctl kickstart -k system/org.nixos.local.weekenduo-ci-runner; then
               /bin/rm -f "$pending" || exit 1
             else
+              echo "Runner restart failed; retry the config daemon after resolving the error" >&2
               exit 1
             fi
           else

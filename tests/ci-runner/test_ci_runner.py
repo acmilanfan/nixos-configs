@@ -463,6 +463,18 @@ class ConfigPublisherBehavior(unittest.TestCase):
             self.assertNotEqual(h.config.stat().st_ino, first_inode)
             self.assertEqual(len(h.kickstarts()), 2)
 
+    def test_post_publish_validation_failure_keeps_pending_restart(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('first config\n')
+            h.fake_mv.write_text('#!/bin/bash\n/bin/mv "$@" || exit 1\n/bin/chmod 644 "$3"\n')
+            self.assertNotEqual(h.run().returncode, 0)
+            self.assertTrue(h.pending.exists())
+            self.assertEqual(h.kickstarts(), [])
+            h.config.chmod(0o600)
+            self.assertEqual(h.run().returncode, 0)
+            self.assertEqual(len(h.kickstarts()), 1)
+            self.assertFalse(h.pending.exists())
+
     def test_failed_service_restart_is_retried_on_next_run(self):
         with ConfigPublisherHarness() as h:
             h.secret.write_text('first config\n')
@@ -1183,6 +1195,22 @@ class PowerGuardHarness:
 
 
 class NightlyPowerGuardBehavior(unittest.TestCase):
+    def test_failed_inspection_preserves_assertion_for_retry(self):
+        with PowerGuardHarness() as h:
+            self.assertEqual(h.run('start', job_id='101').returncode, 0)
+            calls = h.wait_caffeinate_calls(1)
+            self.assertEqual(len(calls), 1)
+            script = h.script_file.read_text()
+            h.script_file.write_text(script.replace('/bin/ps ', '/usr/bin/false '))
+            self.assertNotEqual(h.run('stop', job_id='101').returncode, 0)
+            self.assertTrue(h.pid_path('101').exists())
+            self.assertTrue(h.alive(calls[0][0]))
+            self.assertNotEqual(h.run('start', job_id='101').returncode, 0)
+            h.script_file.write_text(script)
+            self.assertEqual(h.run('stop', job_id='101').returncode, 0)
+            self.assertFalse(h.alive(calls[0][0]))
+            self.assertFalse(h.pid_path('101').exists())
+
     def test_copied_pid_record_does_not_authorize_another_job_to_stop_it(self):
         with PowerGuardHarness() as h:
             result = h.run('start', job_id='101')
@@ -1397,3 +1425,6 @@ class RunnerScriptBehavior(unittest.TestCase):
                 result, output = run_script(post, 'schedule', 'full')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output, ['guard stop'])
+                result, output = run_script(post, 'schedule', 'full', {'GUARD_RC': '1', 'CI_JOB_ID': '102'})
+                self.assertEqual(output, ['guard stop', 'guard stop'])
+                self.assertIn('WARNING', result.stderr)

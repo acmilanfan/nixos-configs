@@ -288,7 +288,7 @@ sudo -u weekenduo-ci -H /etc/profiles/per-user/weekenduo-ci/bin/docker info \
 
 Expected:
 
-- runner and config daemon running;
+- runner running; config daemon loaded with a successful last exit (it runs once per trigger);
 - config is a regular `weekenduo-ci` `-rw-------` file (not a `/run/secrets`
   symlink; the service-user publisher repairs stale links and incorrect
   metadata even when the content matches);
