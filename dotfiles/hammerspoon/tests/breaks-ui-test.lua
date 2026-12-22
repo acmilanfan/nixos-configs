@@ -19,12 +19,18 @@ local function new_harness(opts)
         failTask = false,
         failTaskStart = false,
     }
+    local canvas_mt = {
+        __eq = function(a, b)
+            return type(a) == "table" and type(b) == "table"
+                and a._native_id ~= nil and a._native_id == b._native_id
+        end,
+    }
     local function make_canvas(rect)
         local idx = #f.canvases + 1
         if f.failCanvasAt and idx == f.failCanvasAt then
             return nil, "simulated canvas failure"
         end
-        local c = { rect = rect, deleted = false, shown = false, elements = nil, attrs = {}, options = {} }
+        local c = setmetatable({ _native_id = idx, rect = rect, deleted = false, shown = false, elements = nil, attrs = {}, options = {} }, canvas_mt)
         function c:level(v) self.options.level = v; return self end
         function c:behaviorAsLabels(v) self.options.behavior = v; return self end
         function c:clickActivating(v) self.options.clickActivating = v; return self end
@@ -173,7 +179,11 @@ test("format_indicator covers mode priority and labels", function()
     ind = ui.format_indicator(normal_status({ observe = true, pending = pending }), config)
     eq(ind.mode, "observe", "observe over pending")
     eq(ind.icon, ui.ICONS.observe, "observe icon")
-    assert(ind.label:sub(1, 8) == "observe ", "observe label prefix: " .. tostring(ind.label))
+    eq(ind.label, "observe due call", "observe exposes underlying blocker")
+    eq(ui.format_indicator(normal_status({ observe = true, pending = { break_type = "eye", reason = "ready" } }), config).label,
+        "observe due", "observe exposes ready")
+    eq(ui.format_indicator(normal_status({ observe = true }), config).label,
+        "observe 13m", "observe without pending shows next")
     ind = ui.format_indicator(normal_status({ active_break = { id = 2, break_type = "eye", remaining = 5 }, paused = true }), config)
     eq(ind.mode, "break", "break beats paused")
 end)
@@ -245,6 +255,41 @@ test("button clicks call on_action once with current break id and ignore stale g
     cb9(c9, "mouseDown", "postpone", 1, 1)
     eq(#f.calls, 2, "closed break callback ignored")
     eq(c9.deleted, true, "closed canvas deleted")
+end)
+
+test("canvas callbacks accept equivalent wrappers and reject foreign or rebuilt canvases", function()
+    local f = new_harness()
+    local ok, err = f.inst:show_break({ id = 7, break_type = "eye", text = "Look far", duration = 20, remaining = 20 })
+    assert(ok, err)
+    local c = f.canvases[1]
+    local wrapper = setmetatable({ _native_id = c._native_id }, getmetatable(c))
+    truthy(wrapper == c, "wrapper compares equal to canvas")
+    truthy(not rawequal(wrapper, c), "wrapper is a distinct Lua table")
+    c.mouseCallback(wrapper, "mouseDown", "postpone", 1, 1)
+    eq(#f.calls, 1, "equivalent wrapper dispatches")
+    eq(f.calls[1].id, 7, "wrapper break id")
+    eq(f.calls[1].action, "postpone", "wrapper action")
+
+    local f2 = new_harness()
+    ok, err = f2.inst:show_break({ id = 7, break_type = "eye", text = "Look far", duration = 20, remaining = 20 })
+    assert(ok, err)
+    local old = f2.canvases[1]
+    local old_cb = old.mouseCallback
+    local foreign = setmetatable({ _native_id = 99999 }, getmetatable(old))
+    old_cb(foreign, "mouseDown", "postpone", 1, 1)
+    eq(#f2.calls, 0, "foreign wrapper ignored")
+
+    ok, err = f2.inst:rebuild_break({ id = 7, break_type = "eye", text = "again", duration = 20, remaining = 20 })
+    assert(ok, err)
+    local old_wrapper = setmetatable({ _native_id = old._native_id }, getmetatable(old))
+    old_cb(old_wrapper, "mouseDown", "rested", 1, 1)
+    eq(#f2.calls, 0, "old wrapper ignored after same-id rebuild")
+    local new_canvas = f2.canvases[#f2.canvases]
+    local new_wrapper = setmetatable({ _native_id = new_canvas._native_id }, getmetatable(new_canvas))
+    new_canvas.mouseCallback(new_wrapper, "mouseDown", "rested", 1, 1)
+    eq(#f2.calls, 1, "new wrapper dispatches")
+    eq(f2.calls[1].id, 7, "same break id after rebuild")
+    eq(f2.calls[1].action, "rested", "new wrapper action")
 end)
 
 test("rebuild and show failures clean up every canvas", function()

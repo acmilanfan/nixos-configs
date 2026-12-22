@@ -192,6 +192,7 @@ local function new_harness(opts)
             sessionDidResignActive = "sessionDidResignActive",
             sessionDidBecomeActive = "sessionDidBecomeActive",
             new = function(cb)
+                if opts.failCaffeinateWatcher then error("caffeinate watcher boom") end
                 local w = { callback = cb, started = false, stopped = false }
                 function w:start() self.started = true end
                 function w:stop() self.started = false; self.stopped = true end
@@ -274,7 +275,12 @@ local function new_harness(opts)
     fakeHs.processInfo = { processID = 4242 }
     fakeHs.shutdownCallback = function() f.prev_shutdown = f.prev_shutdown + 1 end
 
-    local sched = new_fake_scheduler()
+    local sched
+    if opts.real_scheduler then
+        sched = assert(loadfile(root .. "/breaks/scheduler.lua"))()
+    else
+        sched = new_fake_scheduler()
+    end
     local ui = new_fake_ui()
     local env = setmetatable({
         hs = fakeHs,
@@ -920,12 +926,114 @@ test("summary formatting and status labels are deterministic", function()
         "Breaks: presenting · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "presenting summary")
     eq(summary({ observe = true }),
         "Breaks: observing · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "observing summary")
+    eq(summary({ observe = true, pending = { break_type = "eye", reason = "call" } }),
+        "Breaks: observing (due, call) · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "observing blocker summary")
+    eq(summary({ observe = true, pending = { break_type = "eye", reason = "ready" } }),
+        "Breaks: observing (would show eye) · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "observing would-show summary")
     eq(summary({ active_break = { break_type = "eye", remaining = 18 } }),
         "Breaks: break eye 0:18 · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "break summary")
     eq(summary({ pending = { break_type = "eye", reason = "call" } }),
         "Breaks: due (call) · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "due summary")
     eq(summary({ next_type = "stretch", next_remaining = 120 }),
         "Breaks: next stretch in 2m · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "next summary")
+    f.instance:destroy()
+end)
+
+test("lock/session watcher flags fail closed and reconcile with properties", function()
+    local f = new_harness()
+    local const = f.hs.caffeinate.watcher
+    local function last_avail()
+        return f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability
+    end
+    f.sessionProps = { kCGSSessionOnConsoleKey = true } -- stale unlocked while locking
+    f.caffeinateWatcher.callback(const.screensDidLock)
+    eq(last_avail(), "unavailable", "lock event unavailable despite stale unlocked props")
+    f.caffeinateWatcher.callback(const.screensDidUnlock)
+    eq(last_avail(), "available", "unlock releases with positive unlocked props")
+
+    local locked_props = { CGSSessionScreenIsLocked = true, kCGSSessionOnConsoleKey = true }
+    local unlocked_props = { kCGSSessionOnConsoleKey = true }
+    f.sessionProps = locked_props
+    f.caffeinateWatcher.callback(const.screensDidLock)
+    f.caffeinateWatcher.callback(const.screensDidUnlock)
+    eq(last_avail(), "unavailable", "unlock event still held closed by locked props")
+    f.sessionProps = unlocked_props
+    f:advance(5)
+    f.main_timer.fn()
+    eq(last_avail(), "available", "properties reconcile unlock")
+
+    f.caffeinateWatcher.callback(const.sessionDidResignActive)
+    eq(last_avail(), "unavailable", "session resign unavailable despite stale props")
+    f.caffeinateWatcher.callback(const.sessionDidBecomeActive)
+    eq(last_avail(), "available", "session active releases")
+
+    f.caffeinateWatcher.callback(const.screensDidLock)
+    f.caffeinateWatcher.callback(const.screensDidSleep)
+    f.caffeinateWatcher.callback(const.systemWillSleep)
+    eq(last_avail(), "unavailable", "overlapping sleep and lock unavailable")
+    f.sessionProps = locked_props
+    f.caffeinateWatcher.callback(const.systemDidWake)
+    eq(last_avail(), "unavailable", "system wake before unlock stays unavailable")
+    f.caffeinateWatcher.callback(const.screensDidWake)
+    eq(last_avail(), "unavailable", "display wake before unlock stays unavailable")
+    f.caffeinateWatcher.callback(const.screensDidUnlock)
+    eq(last_avail(), "unavailable", "unlock while props still locked stays unavailable")
+    f.sessionProps = unlocked_props
+    f:advance(5)
+    f.main_timer.fn()
+    eq(last_avail(), "available", "overlapping sleep/lock fully released")
+    f.instance:destroy()
+end)
+
+test("lock event at break deadline cancels before completion with real scheduler", function()
+    local f = new_harness({
+        real_scheduler = true,
+        config_overrides = {
+            thresholds = { eye = 10, stretch = 1000, long = 2000 },
+            durations = { eye = 10, stretch = 20, long = 30 },
+        },
+    })
+    f.instance:dispatch({ kind = "start", break_type = "eye" })
+    local st = f.instance:status()
+    truthy(st.active_break ~= nil, "manual break active")
+    f:advance(10) -- reaches deadline, props still stale unlocked
+    f.caffeinateWatcher.callback(f.hs.caffeinate.watcher.screensDidLock)
+    st = f.instance:status()
+    eq(st.active_break, nil, "active break canceled by lock event")
+    eq(st.today.completed.eye, 0, "lock event does not award completion credit")
+    f.instance:destroy()
+end)
+
+test("display sleep interval is not billed as exposure on wake with real scheduler", function()
+    local f = new_harness({ real_scheduler = true })
+    local const = f.hs.caffeinate.watcher
+    f.caffeinateWatcher.callback(const.screensDidSleep)
+    f:advance(1800)
+    f.caffeinateWatcher.callback(const.screensDidWake)
+    local st = f.instance:status()
+    eq(st.today.exposure, 0, "display sleep interval not billed as exposure")
+    eq(st.counters.eye, 0, "display sleep interval not billed to counters")
+    eq(st.today.natural, 1, "long display sleep credits one natural rest")
+    f.instance:destroy()
+end)
+
+test("malformed version-1 saved JSON falls back safely with real scheduler", function()
+    local f = new_harness({
+        real_scheduler = true,
+        state_content = '{"version":1,"counters":42,"rotation":{"eye":"bad"}}',
+    })
+    local st = f.instance:status()
+    truthy(st ~= nil, "status available after malformed state")
+    eq(st.counters.eye, 0, "fresh counters after malformed state")
+    eq(st.today.natural, 0, "fresh day after malformed state")
+    f.instance:destroy()
+end)
+
+test("caffeinate watcher startup failure is conservative and module still initializes", function()
+    local f
+    quiet(function() f = new_harness({ failCaffeinateWatcher = true }) end)
+    eq(f.fs.tick_calls[1].ctx.snapshot.availability, "unknown", "missing display monitor yields unknown availability")
+    truthy(f.fs.tick_calls[1] ~= nil, "scheduler still ticked")
     f.instance:destroy()
 end)
 

@@ -39,7 +39,16 @@ local function summarize_status(status, config)
     elseif status.presenting then
         label = "presenting"
     elseif status.observe then
-        label = "observing"
+        if type(status.pending) == "table" then
+            local pending = status.pending
+            if pending.reason == nil or pending.reason == "ready" then
+                label = string.format("observing (would show %s)", tostring(pending.break_type or "break"))
+            else
+                label = string.format("observing (due, %s)", tostring(pending.reason))
+            end
+        else
+            label = "observing"
+        end
     elseif type(status.active_break) == "table" then
         label = string.format("break %s %s",
             tostring(status.active_break.break_type or "eye"),
@@ -80,8 +89,15 @@ function M.setup()
     local ui = nil
     local last_break_spec = nil
     local closed = false
-    local flags = { system_asleep = false, display_asleep = false }
+    local flags = {
+        system_asleep = false,
+        display_asleep = false,
+        screen_locked = false,
+        session_inactive = false,
+        monitor_failed = false,
+    }
     local last_mono = nil
+    local last_tick_availability = nil
     local main_timer = nil
     local ui_timer = nil
     local ui_running = false
@@ -109,7 +125,10 @@ function M.setup()
     end
 
     local function availability()
-        if flags.system_asleep or flags.display_asleep then return "unavailable" end
+        if flags.system_asleep or flags.display_asleep
+            or flags.screen_locked or flags.session_inactive then
+            return "unavailable"
+        end
         local ok, props = pcall(function() return hs.caffeinate.sessionProperties() end)
         if not ok or type(props) ~= "table" then return "unknown" end
         local locked_key = props.CGSSessionScreenIsLocked
@@ -120,6 +139,7 @@ function M.setup()
         -- On an unlocked Mac sessionProperties() usually omits CGSSessionScreenIsLocked
         -- and only reports kCGSSessionOnConsoleKey = true.
         if locked_key == false or locked_key == 0 or on_console == true then
+            if flags.monitor_failed then return "unknown" end
             return "available"
         end
         return "unknown"
@@ -265,9 +285,14 @@ function M.setup()
             end
         end
         if saved ~= nil then
-            return scheduler.restore(config, saved, ctx)
+            local ok_r, restored = pcall(scheduler.restore, config, saved, ctx)
+            if ok_r and type(restored) == "table" then return restored end
+            log_error("state restore failed", restored)
         end
-        return scheduler.new(config, ctx)
+        local ok_n, fresh = pcall(scheduler.new, config, ctx)
+        if ok_n and type(fresh) == "table" then return fresh end
+        log_error("state init failed", fresh)
+        return {}
     end
 
     local function save_state()
@@ -384,7 +409,15 @@ function M.setup()
                 agent_grace_active = false,
             }
         end
-        local ctx = { mono = mono, wall = wall, date = date, dt = dt, snapshot = snapshot }
+        local current_availability = snapshot.availability or "unknown"
+        local effective_dt = dt
+        if last_tick_availability ~= nil and last_tick_availability ~= "available"
+            and current_availability == "available" then
+            -- The elapsed delta includes unavailable/unknown time; don't bill it.
+            effective_dt = 0
+        end
+        local ctx = { mono = mono, wall = wall, date = date, dt = effective_dt, snapshot = snapshot }
+        last_tick_availability = current_availability
         local ok, actions = pcall(scheduler.tick, state, config, ctx)
         if not ok then
             log_error("tick failed", actions)
@@ -440,6 +473,15 @@ function M.setup()
                 flags.display_asleep = true
             elseif event == cw.screensDidWake then
                 flags.display_asleep = false
+            elseif event == cw.screensDidLock then
+                flags.screen_locked = true
+            elseif event == cw.screensDidUnlock then
+                flags.screen_locked = false
+                flags.display_asleep = false
+            elseif event == cw.sessionDidResignActive then
+                flags.session_inactive = true
+            elseif event == cw.sessionDidBecomeActive then
+                flags.session_inactive = false
             end
             perform_tick(nil)
         end, debug.traceback)
@@ -641,9 +683,15 @@ function M.setup()
 
     local ok_cw, cw = pcall(function() return hs.caffeinate.watcher.new(wrapped_caffeinate) end)
     if ok_cw and cw then
-        caffeinate_watcher = cw
-        pcall(cw.start, cw)
+        local ok_cws, cws_err = pcall(cw.start, cw)
+        if ok_cws then
+            caffeinate_watcher = cw
+        else
+            flags.monitor_failed = true
+            log_error("caffeinate watcher start failed", cws_err)
+        end
     else
+        flags.monitor_failed = true
         log_error("caffeinate watcher init failed", cw)
     end
     local ok_sw, sw = pcall(function() return hs.screen.watcher.new(wrapped_screen_change) end)

@@ -563,17 +563,21 @@ test("observe mode suppresses automatic and manual breaks without deferred secon
     local c = C({ thresholds = { eye = 10, stretch = 1000, long = 2000 }, durations = { eye = 10, stretch = 20, long = 30 }, observe = true })
     local d = driver(c)
     d:expose(10)
-    sig_eq(d:tick(5, snap({ idle_seconds = 8 })), {}, "no start in observe")
-    local st = d:status(snap({ idle_seconds = 8 }))
+    sig_eq(d:tick(5, snap({ idle_seconds = 8, call_active = true })), {}, "no start in observe during call")
+    local st = d:status(snap({ idle_seconds = 8, call_active = true }))
     eq(st.observe, true, "observe true")
     eq(st.active_break, nil, "no active break")
-    eq(st.pending.reason, "observe", "pending observe")
+    eq(st.pending.reason, "call", "underlying call reason exposed while observing")
     eq(st.today.deferred.call, 0, "no deferred stats in observe")
     eq(st.today.deferred.typing, 0, "no deferred typing in observe")
+    sig_eq(d:tick(5, snap({ idle_seconds = 13 })), {}, "no start when would be ready in observe")
+    st = d:status(snap({ idle_seconds = 13 }))
+    eq(st.pending.reason, "ready", "underlying ready reason exposed while observing")
+    eq(st.today.deferred.call, 0, "still no deferred call in observe")
     sig_eq(d:dispatch({ kind = "start", break_type = "eye" }, snap({ idle_seconds = 8 })), {}, "manual start ignored in observe")
     sig_eq(d:dispatch({ kind = "observe", on = false }), {}, "session override off")
     eq(d:status(snap({ idle_seconds = 8 })).observe, false, "observe off")
-    sig_eq(d:tick(5, snap({ idle_seconds = 9 })), { "show_break:eye" }, "auto start after observe off")
+    sig_eq(d:tick(5, snap({ idle_seconds = 14 })), { "show_break:eye" }, "auto start after observe off")
 end)
 
 test("pause freezes accounting and presenting expires and rolls over", function()
@@ -759,6 +763,7 @@ test("restore sanitises state, clears transients, clamps expiries, and ignores r
     eq(ro.day.exposure, 0, "new day starts at zero")
     eq(ro.history["2026-12-21"].exposure, 42, "previous saved day moved to history")
     eq(ro.counters.eye, 12, "counters preserved across rollover")
+    eq(ro.control.presenting_until, 0, "presenting cleared at date rollover on restore")
 
     local fr = scheduler.restore(c, nil, ctx(0, 0, snap(), 1000, DATE))
     eq(fr.counters.eye, 0, "nil saved gives fresh")
@@ -867,6 +872,99 @@ test("confirmed away ignores negative and absurd wall-clock deltas", function()
     st = status(s2, c)
     eq(st.today.natural, 0, "absurd away delta earns no credit")
     eq(st.counters.eye, 10, "absurd away keeps counters plus return tick")
+end)
+
+test("clean idle rest rejects repeated low idle and slow-growing idle samples", function()
+    local c = C()
+    local function run_idle_gen(idle_fn)
+        local s = scheduler.new(c, ctx(0, 0, snap(), 1000, DATE))
+        local m, w = 0, 1000
+        local function t(dt, sn)
+            m = m + dt
+            w = w + dt
+            return tick(s, c, m, dt, sn, w, DATE)
+        end
+        t(5, snap({ idle_seconds = 0 }))
+        for i = 1, 70 do t(5, snap({ idle_seconds = idle_fn(i) })) end
+        t(0, snap({ idle_seconds = 0 }))
+        return s
+    end
+    local constant = run_idle_gen(function() return 2.15 end)
+    eq(status(constant, c).today.natural, 0, "constant low idle never credits rest")
+    assert(status(constant, c).counters.eye > 0, "constant low idle keeps counters")
+    local slow = run_idle_gen(function(i) return 2 + i * 3 end)
+    eq(status(slow, c).today.natural, 0, "slow-growing idle never credits rest")
+    assert(status(slow, c).counters.eye > 0, "slow-growing idle keeps counters")
+end)
+
+test("Pause prevents confirmed-away rest credit and resume while away starts fresh", function()
+    local c = C({ thresholds = { eye = 1000, stretch = 1000, long = 1000 } })
+    -- Pause before confirmed away
+    local s = scheduler.new(c, ctx(0, 0, snap(), 1000, DATE))
+    tick(s, c, 5, 5, snap({ idle_seconds = 0 }), 1005, DATE)
+    scheduler.dispatch(s, c, ctx(5, 0, snap(), 1005, DATE), { kind = "pause" })
+    tick(s, c, 10, 5, snap({ availability = "unavailable" }), 1010, DATE)
+    tick(s, c, 310, 0, snap({ availability = "unavailable" }), 1310, DATE)
+    tick(s, c, 315, 5, snap({ idle_seconds = 0 }), 1315, DATE)
+    local st = status(s, c)
+    eq(st.today.natural, 0, "paused away earns no natural rest (pause before away)")
+    eq(st.counters.eye, 5, "paused away does not reset counters")
+    eq(st.paused, true, "still paused")
+
+    -- Pause during confirmed away
+    local s2 = scheduler.new(c, ctx(0, 0, snap(), 1000, DATE))
+    tick(s2, c, 5, 5, snap({ idle_seconds = 0 }), 1005, DATE)
+    tick(s2, c, 10, 5, snap({ availability = "unavailable" }), 1010, DATE)
+    scheduler.dispatch(s2, c, ctx(10, 0, snap({ availability = "unavailable" }), 1015, DATE), { kind = "pause" })
+    tick(s2, c, 15, 5, snap({ idle_seconds = 0 }), 1320, DATE)
+    st = status(s2, c)
+    eq(st.today.natural, 0, "paused away earns no natural rest (pause during away)")
+    eq(st.counters.eye, 5, "pause during away clears away credit")
+
+    -- Resume while still unavailable starts a fresh away interval from resume.
+    local s3 = scheduler.new(c, ctx(0, 0, snap(), 1000, DATE))
+    tick(s3, c, 5, 5, snap({ idle_seconds = 0 }), 1005, DATE)
+    scheduler.dispatch(s3, c, ctx(5, 0, snap(), 1005, DATE), { kind = "pause" })
+    tick(s3, c, 10, 5, snap({ availability = "unavailable" }), 1010, DATE)
+    scheduler.dispatch(s3, c, ctx(10, 0, snap({ availability = "unavailable" }), 1100, DATE), { kind = "resume" })
+    tick(s3, c, 15, 5, snap({ availability = "unavailable" }), 1105, DATE)
+    tick(s3, c, 410, 5, snap({ idle_seconds = 0 }), 1410, DATE)
+    st = status(s3, c)
+    eq(st.today.natural, 1, "resume while unavailable counts away after resume")
+    eq(st.counters.eye, 5, "away after resume resets then return tick counts exposure")
+end)
+
+test("restore tolerates structurally malformed version-1 state", function()
+    local c = C()
+    local saved = {
+        version = 1,
+        counters = 42,
+        rotation = { eye = "bad", stretch = math.huge, long = -5 },
+        next_break_id = "x",
+        control = { paused = true, snooze_until = math.huge, presenting_until = "bad" },
+        day = { date = DATE, exposure = math.huge, completed = true, natural = math.huge,
+            manual_rest = "x", postpones = -3, deferred = 42 },
+        history = {
+            ["2026-12-21"] = { date = "2026-12-21", completed = true, deferred = 7 },
+            ["2026-12-20"] = "not a table",
+        },
+    }
+    local ok, r = pcall(scheduler.restore, c, saved, ctx(0, 0, snap(), 1000, DATE))
+    assert(ok, "restore does not throw: " .. tostring(r))
+    eq(r.counters.eye, 0, "malformed counters sanitize to zero")
+    eq(r.rotation.eye, 0, "malformed rotation sanitize to zero")
+    eq(r.rotation.stretch, 0, "infinite rotation sanitize to zero")
+    eq(r.next_break_id, 0, "malformed next id sanitize to zero")
+    eq(r.control.paused, true, "paused boolean preserved")
+    eq(r.control.snooze_until, 0, "infinite snooze sanitizes to zero")
+    eq(r.control.presenting_until, 0, "non-number presenting sanitizes to zero")
+    eq(r.day.exposure, 0, "infinite day exposure sanitizes")
+    eq(r.day.completed.eye, 0, "malformed completed sanitizes")
+    eq(r.day.natural, 0, "infinite natural sanitizes")
+    eq(r.day.manual_rest, 0, "malformed manual rest sanitizes")
+    eq(r.day.deferred.call, 0, "malformed deferred sanitizes")
+    local ok_json = pcall(hs.json.encode, r)
+    assert(ok_json, "sanitized restored state is JSON-encodable")
 end)
 
 local function read_text(path)

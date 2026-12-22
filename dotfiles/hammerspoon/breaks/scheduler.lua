@@ -6,6 +6,7 @@ local TYPES = { "eye", "stretch", "long" }
 local TYPE_PRIORITY = { "long", "stretch", "eye" }
 local DEFER_KEYS = { "call", "presenting", "fullscreen", "agent", "typing" }
 local MAX_AWAY_CREDIT = 30 * 24 * 60 * 60
+local IDLE_GROWTH_TOLERANCE = 1.5 -- covers HS1 2^30 ns truncation (~1.07 s)
 
 local function copy(v)
     if type(v) ~= "table" then return v end
@@ -16,7 +17,7 @@ end
 
 local function num(v, default)
     v = tonumber(v)
-    if v == nil or v ~= v then return default or 0 end
+    if v == nil or v ~= v or v == math.huge or v == -math.huge then return default or 0 end
     return v
 end
 
@@ -24,6 +25,10 @@ local function nonneg(v)
     v = num(v, 0)
     if v < 0 then return 0 end
     return v
+end
+
+local function finite_int(v)
+    return math.floor(nonneg(v))
 end
 
 local function new_day(date)
@@ -144,7 +149,6 @@ local function pending_reason(state, config, ctx, due)
     if state.control.paused then return "pause" end
     if presenting_now(state, wall) then return "presenting" end
     if snooze_now(state, wall) then return "snooze" end
-    if effective_observe(state, config) then return "observe" end
     if (snap.availability or "unknown") ~= "available" then return "unavailable" end
     if snap.call_active then return "call" end
     if snap.protected_fullscreen then return "fullscreen" end
@@ -268,7 +272,16 @@ local function update_idle_and_exposure(state, config, ctx, dt, wall)
     local prev_idle = state.idle.prev_idle
     local input_observed = false
     if idle_num ~= nil then
-        input_observed = idle_num <= 1 or (type(prev_idle) == "number" and idle_num < prev_idle)
+        if idle_num <= 1 then
+            input_observed = true
+        elseif type(prev_idle) == "number" then
+            if idle_num < prev_idle then
+                input_observed = true
+            elseif dt > 0 and idle_num < prev_idle + dt - IDLE_GROWTH_TOLERANCE then
+                -- HID idle grew far less than elapsed time: input occurred between samples.
+                input_observed = true
+            end
+        end
     end
 
     if idle_num == nil then
@@ -295,7 +308,10 @@ local function update_idle_and_exposure(state, config, ctx, dt, wall)
                 or presenting or state.active_break ~= nil
             if taint then state.idle.tainted = true end
             if state.idle.have_input then
-                state.idle.candidate = num(state.idle.candidate, 0) + dt
+                local next_candidate = num(state.idle.candidate, 0) + dt
+                if next_candidate > idle_num then next_candidate = idle_num end
+                if next_candidate < 0 then next_candidate = 0 end
+                state.idle.candidate = next_candidate
                 if state.idle.candidate >= num(cfg_idle.clean_rest, 300) and not state.idle.tainted then
                     state.idle.resting = true
                 elseif state.idle.tainted then
@@ -345,7 +361,10 @@ function M.tick(state, config, ctx)
         if state.active_break then cancel_active(state, "canceled", actions) end
         invalidate_idle(state)
         if availability == "unavailable" then
-            if not state.away.active then
+            if state.control.paused then
+                state.away.active = false
+                state.away.started_wall = 0
+            elseif not state.away.active then
                 state.away.active = true
                 state.away.started_wall = wall
             end
@@ -356,7 +375,10 @@ function M.tick(state, config, ctx)
         return actions
     end
 
-    if state.away.active then
+    if state.control.paused then
+        state.away.active = false
+        state.away.started_wall = 0
+    elseif state.away.active then
         local away_seconds = wall - num(state.away.started_wall, wall)
         state.away.active = false
         state.away.started_wall = 0
@@ -421,9 +443,10 @@ function M.tick(state, config, ctx)
     local due = due_type(state, config)
     if due then
         local reason = pending_reason(state, config, ctx, due)
-        if reason == "ready" then
+        local observing = effective_observe(state, config)
+        if reason == "ready" and not observing then
             start_break(state, config, ctx, due, false, actions)
-        elseif due_was then
+        elseif due_was and not observing then
             local d_reason = deferral_reason(state, config, ctx)
             if d_reason then
                 state.day.deferred[d_reason] = num(state.day.deferred[d_reason], 0) + dt
@@ -468,7 +491,7 @@ function M.dispatch(state, config, ctx, event)
         local break_type = event.break_type
         if break_type ~= "eye" and break_type ~= "stretch" and break_type ~= "long" then return actions end
         if effective_observe(state, config) then return actions end
-        if (snap.availability or "available") ~= "available" then return actions end
+        if (snap.availability or "unknown") ~= "available" then return actions end
         if state.active_break then cancel_active(state, "replaced", actions) end
         start_break(state, config, ctx, break_type, true, actions)
         return actions
@@ -489,6 +512,8 @@ function M.dispatch(state, config, ctx, event)
     elseif kind == "pause" then
         state.control.paused = true
         invalidate_idle(state)
+        state.away.active = false
+        state.away.started_wall = 0
         if state.active_break then
             local b = state.active_break.bypassed or {}
             if not b.paused then cancel_active(state, "canceled", actions) end
@@ -498,6 +523,10 @@ function M.dispatch(state, config, ctx, event)
         state.control.paused = false
         if state.active_break and state.active_break.bypassed then
             state.active_break.bypassed.paused = false
+        end
+        if snap.availability == "unavailable" and not state.away.active then
+            state.away.active = true
+            state.away.started_wall = wall
         end
         return actions
     elseif kind == "observe" then
@@ -516,17 +545,19 @@ local function sanitize_day(src, fallback_date)
     local d = new_day(fallback_date)
     if type(src) ~= "table" then return d end
     if type(src.date) == "string" and src.date ~= "" then d.date = src.date end
+    local completed = type(src.completed) == "table" and src.completed or {}
+    local deferred = type(src.deferred) == "table" and src.deferred or {}
     d.exposure = nonneg(src.exposure)
     for _, kind in ipairs(TYPES) do
-        d.completed[kind] = nonneg(src.completed and src.completed[kind])
+        d.completed[kind] = finite_int(completed[kind])
     end
-    d.natural = nonneg(src.natural)
-    d.manual_rest = nonneg(src.manual_rest)
-    d.postpones = nonneg(src.postpones)
+    d.natural = finite_int(src.natural)
+    d.manual_rest = finite_int(src.manual_rest)
+    d.postpones = finite_int(src.postpones)
     d.snooze_seconds = nonneg(src.snooze_seconds)
     d.paused_seconds = nonneg(src.paused_seconds)
     for _, key in ipairs(DEFER_KEYS) do
-        d.deferred[key] = nonneg(src.deferred and src.deferred[key])
+        d.deferred[key] = nonneg(deferred[key])
     end
     return d
 end
@@ -536,19 +567,21 @@ function M.restore(config, saved, ctx)
     local date = ctx.date or "1970-01-01"
     local s = new_state(date)
     if type(saved) ~= "table" or saved.version ~= 1 then return s end
-    s.next_break_id = nonneg(saved.next_break_id)
+    s.next_break_id = finite_int(saved.next_break_id)
+    local saved_counters = type(saved.counters) == "table" and saved.counters or {}
+    local saved_rotation = type(saved.rotation) == "table" and saved.rotation or {}
     for _, kind in ipairs(TYPES) do
-        s.counters[kind] = nonneg(saved.counters and saved.counters[kind])
-        s.rotation[kind] = nonneg(saved.rotation and saved.rotation[kind])
+        s.counters[kind] = finite_int(saved_counters[kind])
+        s.rotation[kind] = finite_int(saved_rotation[kind])
     end
     if type(saved.control) == "table" then
         s.control.paused = saved.control.paused == true
         local wall = num(ctx.wall, 0)
-        local su = num(saved.control.snooze_until, 0)
+        local su = nonneg(saved.control.snooze_until)
         if su > wall then
             s.control.snooze_until = math.min(su, wall + nonneg(config.snooze_seconds))
         end
-        local pu = num(saved.control.presenting_until, 0)
+        local pu = nonneg(saved.control.presenting_until)
         if pu > wall then
             s.control.presenting_until = math.min(pu, wall + nonneg(config.presenting_max_seconds))
         end
@@ -564,6 +597,7 @@ function M.restore(config, saved, ctx)
         local saved_day = sanitize_day(saved.day, date)
         if saved_day.date ~= date then
             s.history[saved_day.date] = saved_day
+            s.control.presenting_until = 0
         else
             s.day = saved_day
         end

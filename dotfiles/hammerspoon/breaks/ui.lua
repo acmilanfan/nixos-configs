@@ -78,6 +78,21 @@ function M.format_indicator(status, config)
         return { mode = "snoozed", icon = M.ICONS.snoozed, label = "snoozed" }
     end
     if status.observe then
+        local pending = status.pending
+        if type(pending) == "table" then
+            local reason = pending.reason
+            local suffix
+            if reason == nil or reason == "ready" then
+                suffix = "due"
+            else
+                suffix = "due " .. (REASON_SHORT[reason] or tostring(reason))
+            end
+            return {
+                mode = "observe",
+                icon = M.ICONS.observe,
+                label = "observe " .. suffix,
+            }
+        end
         return {
             mode = "observe",
             icon = M.ICONS.observe,
@@ -177,7 +192,6 @@ function M:_clear_break()
             pcall(function() canvas:delete() end)
         end
         current.canvases = {}
-        current.canvas_set = {}
         self._current = nil
     end
     self._generation = self._generation + 1
@@ -199,7 +213,16 @@ function M:_build_current(current, spec)
         if message ~= "mouseDown" then return end
         local cur = self._current
         if not cur or cur.generation ~= generation or cur.acted then return end
-        if not cur.canvas_set[cb_canvas] then return end
+        -- Hammerspoon pushes a fresh Lua wrapper around the same native canvas view
+        -- for each callback; _eq compares the underlying view, raw table keys do not.
+        local known_canvas = false
+        for _, live_canvas in ipairs(cur.canvases) do
+            if live_canvas == cb_canvas then
+                known_canvas = true
+                break
+            end
+        end
+        if not known_canvas then return end
         local action
         if element_id == "postpone" then
             action = "postpone"
@@ -233,7 +256,6 @@ function M:_build_current(current, spec)
             error(new_err or canvas or "hs.canvas.new failed")
         end
         current.canvases[#current.canvases + 1] = canvas
-        current.canvas_set[canvas] = true
         local elements, countdown_index = build_elements(spec, frame.w, frame.h)
         current.countdown_index = countdown_index
         local ok_cfg, cfg_err = pcall(function()
@@ -259,7 +281,6 @@ function M:_start_break(spec, replace)
         break_type = spec.break_type,
         generation = generation,
         canvases = {},
-        canvas_set = {},
         countdown_index = nil,
         acted = false,
     }

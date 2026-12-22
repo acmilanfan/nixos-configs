@@ -4,24 +4,26 @@
     {
       "name": "long call then input must not reset",
       "config": {
-        "thresholds": { "eye": 20, "stretch": 30, "long": 40 },
-        "durations": { "eye": 10, "stretch": 20, "long": 30 }
+        "thresholds": { "eye": 10, "stretch": 1000, "long": 2000 },
+        "durations": { "eye": 10, "stretch": 20, "long": 30 },
+        "idle": { "clean_rest": 30, "reading_grace": 15 }
       },
       "start": { "mono": 0, "wall": 1000, "date": "2026-12-22" },
       "steps": [
-        { "op": "tick", "mono": 5, "wall": 1005, "dt": 5, "snapshot": { "idle_seconds": 5, "call_active": true }, "expect_actions": [] },
-        { "op": "tick", "mono": 10, "wall": 1010, "dt": 5, "snapshot": { "idle_seconds": 305, "call_active": true }, "expect_actions": [] },
-        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 310, "call_active": true }, "expect_actions": [] },
-        { "op": "tick", "mono": 20, "wall": 1020, "dt": 5, "snapshot": { "idle_seconds": 315, "call_active": true }, "expect_actions": [] },
-        { "op": "tick", "mono": 25, "wall": 1025, "dt": 5, "snapshot": { "idle_seconds": 320, "call_active": true }, "expect_actions": [] },
-        { "op": "tick", "mono": 30, "wall": 1030, "dt": 5, "snapshot": { "idle_seconds": 325, "call_active": true }, "expect_actions": [] },
-        { "op": "tick", "mono": 35, "wall": 1035, "dt": 5, "snapshot": { "idle_seconds": 330 }, "expect_actions": [] },
-        { "op": "tick", "mono": 40, "wall": 1040, "dt": 5, "snapshot": { "idle_seconds": 335 }, "expect_actions": [] },
-        { "op": "tick", "mono": 40, "wall": 1040, "dt": 0, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] }
+        { "op": "tick", "mono": 5, "wall": 1005, "dt": 5, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] },
+        { "op": "tick", "mono": 10, "wall": 1010, "dt": 5, "snapshot": { "idle_seconds": 5, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 15, "wall": 1015, "dt": 5, "snapshot": { "idle_seconds": 10, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 20, "wall": 1020, "dt": 5, "snapshot": { "idle_seconds": 15, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 25, "wall": 1025, "dt": 5, "snapshot": { "idle_seconds": 20, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 30, "wall": 1030, "dt": 5, "snapshot": { "idle_seconds": 25, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 35, "wall": 1035, "dt": 5, "snapshot": { "idle_seconds": 30, "call_active": true }, "expect_actions": [] },
+        { "op": "tick", "mono": 40, "wall": 1040, "dt": 5, "snapshot": { "idle_seconds": 35 }, "expect_actions": [] },
+        { "op": "tick", "mono": 45, "wall": 1045, "dt": 5, "snapshot": { "idle_seconds": 40 }, "expect_actions": [] },
+        { "op": "tick", "mono": 45, "wall": 1045, "dt": 0, "snapshot": { "idle_seconds": 0 }, "expect_actions": [] }
       ],
       "expect": {
-        "counters": { "eye": 30, "stretch": 30, "long": 30 },
-        "today": { "exposure": 30, "natural": 0 }
+        "counters": { "eye": 35, "stretch": 35, "long": 35 },
+        "today": { "exposure": 35, "natural": 0 }
       }
     },
     {
