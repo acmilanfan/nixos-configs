@@ -61,7 +61,7 @@ before(async () => {
           function: { name: "subagent", arguments: JSON.stringify({ agent,
             description: "Check hybrid worker routing", prompt: `Hybrid child ${agent}: report the fixture text.` }) },
         }] }) + chunk({}, "tool_calls") + "data: [DONE]\n\n");
-      } else if (requestBody.tools?.some((tool) => tool.function.name === "webfetch")
+      } else if (requestBody.tools?.some((tool) => tool.function?.name === "webfetch")
           && requestBody.messages.some((m) => m.role === "user" && m.content.startsWith("Profile check research"))
           && !requestBody.messages.some((m) => m.role === "tool")) {
         res.end(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "call_research_page", type: "function",
@@ -80,16 +80,10 @@ before(async () => {
   // v2 loader checks real entrypoint containment inside the resolved root.
   await symlink(pluginPackage, resolve(pluginDirectory, "agent-state"), "dir");
   await writeFile(resolve(pluginDirectory, "tmux-session.js"), await readFile(resolve(plugins, "tmux-session.mjs")));
-  const configModule = fileURLToPath(new URL("../../opencode.nix", import.meta.url));
-  const evaluated = await execute("nix-instantiate", ["--eval", "--strict", "--json", "--expr", `
-    let m = import ${configModule} {
-      config.home.username = "gentooway"; secrets = {}; unstable = {}; inputs = {};
-      pkgs = { mcp-nixos = "/fixture/mcp-nixos"; jq = "/fixture/jq";
-        opencode-agent-memory = "/fixture/memory"; stdenv.isDarwin = true;
-        runCommand = name: env: script: "/fixture/" + name; };
-      lib.hm.dag.entryAfter = _: value: value;
-    }; in m.home.activation.opencodeSettings
-  `]);
+  const fixture = fileURLToPath(new URL("./settings-fixture.nix", import.meta.url));
+  const evaluated = await execute("nix-instantiate", [
+    "--eval", "--strict", "--json", "--argstr", "username", "gentooway", fixture,
+  ]);
   const activation = JSON.parse(evaluated.stdout);
   const settings = JSON.parse(activation.split("cat <<'EOF'\n")[1].split("\nEOF")[0]);
   const contextPlugins = [];
@@ -99,7 +93,7 @@ before(async () => {
     await mkdir(memoryDirectory, { recursive: true });
     await writeFile(resolve(memoryDirectory, "index.js"), `export { default } from ${JSON.stringify(new URL("dist/index.js", pathToFileURL(memoryPlugin + "/")).href)};\n`);
     const sources = new Map([
-      ["opencode-agent-memory@0.3.0", memoryDirectory],
+      ["/fixture/memory/lib/node_modules/opencode-agent-memory", memoryDirectory],
       ["/fixture/opencode-research-context-plugin", resolve(plugins, "research-context")],
     ]);
     // Preserve Nix's evaluated ordering, not a parallel hand-written list.
@@ -165,8 +159,14 @@ before(async () => {
   Object.assign(process.env, env);
   request = createRequest(bin);
   storage = createStorage(request, async () => []);
-  const catalog = (await request("/api/model", { query: { "location[directory]": project } })).data;
-  const flash = catalog.find((model) => model.providerID === "opencode-go" && model.id === "deepseek-v4.1-flash");
+  // The service can be healthy before the location's model catalog is ready.
+  let flash;
+  for (let i = 0; i < 50; i++) {
+    const catalog = (await request("/api/model", { query: { "location[directory]": project } })).data;
+    flash = catalog.find((model) => model.providerID === "opencode-go" && model.id === "deepseek-v4.1-flash");
+    if (flash) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
   assert.ok(flash, "configured Flash fixture is available");
   assert.equal(flash.settings?.baseURL, `http://127.0.0.1:${provider.address().port}/v1`,
     "Flash's model-specific route must remain local before any subagent runs");
@@ -224,7 +224,7 @@ test("Build excludes hybrid children but retains standard subagent delegation", 
       && m.content === `Hybrid routing ${agent}`));
     assert.ok(outgoing, "captured Build's model request");
     assert.equal(outgoing.model, "mock", "Build keeps the session's selected model");
-    const subagent = outgoing.tools.find((tool) => tool.function.name === "subagent");
+    const subagent = outgoing.tools.find((tool) => tool.function?.name === "subagent");
     assert.ok(subagent, "Build retains its standard subagent tool");
     for (const id of ["hybrid-explore", "hybrid-review", "hybrid-worker"]) {
       assert.equal(JSON.stringify(subagent).includes(id), false, `${id} is absent from Build's child catalog`);
@@ -284,8 +284,15 @@ test("hybrid command selects Sol and delegates to Flash workers without inheriti
       && m.content === `Hybrid routing ${agent}`));
     assert.ok(lead, "captured the lead's command request");
     assert.equal(lead.model, "gpt-6.1-sol", "command changes the previously selected session model");
-    const child = modelRequests.slice(start).find((body) => body.messages.some((m) => m.role === "user"
-      && typeof m.content === "string" && m.content.endsWith(`Hybrid child ${agent}: report the fixture text.`)));
+    // Tool completion acknowledges dispatch. The child's first request can
+    // arrive later, after the parent has already written a checkpoint.
+    let child;
+    for (let i = 0; i < 100; i++) {
+      child = modelRequests.slice(start).find((body) => body.messages.some((m) => m.role === "user"
+        && typeof m.content === "string" && m.content.endsWith(`Hybrid child ${agent}: report the fixture text.`)));
+      if (child) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     assert.ok(child, `captured ${agent} request through real subagent execution`);
     assert.equal(child.model, "deepseek-v4.1-flash");
     const children = (await request("/api/session", { query: { parentID: session.id } })).data;
@@ -294,7 +301,7 @@ test("hybrid command selects Sol and delegates to Flash workers without inheriti
     assert.equal(children[0].model.providerID, "opencode-go");
     assert.equal(children[0].model.id, "deepseek-v4.1-flash");
     assert.equal(children[0].model.variant, variant, `${agent} retains its own effort, not the lead's high`);
-    const tools = child.tools.map((tool) => tool.function.name);
+    const tools = child.tools.map((tool) => tool.function?.name ?? tool.name);
     assert.equal(tools.includes("subagent"), false, "workers cannot recursively delegate");
     assert.equal(tools.includes("question"), false, "workers report blockers to their lead");
     if (agent !== "hybrid-worker") {
@@ -335,7 +342,7 @@ test("Nix research profile sends only web tools and no memory while local/build 
     assert.ok(outgoing, `captured ${agent} request`);
     const prompt = JSON.stringify(outgoing.messages);
     assert.equal(prompt.includes("<memory_blocks>"), agent !== "research");
-    const tools = outgoing.tools.map((tool) => tool.function.name).sort();
+    const tools = outgoing.tools.map((tool) => tool.function?.name ?? tool.name).sort();
     if (agent === "research") {
       assert.deepEqual(tools, ["webfetch", "websearch"]);
       assert.equal(prompt.includes("# Code Mode"), false);

@@ -6,24 +6,13 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const modulePath = fileURLToPath(new URL("../../opencode.nix", import.meta.url));
+const fixture = fileURLToPath(new URL("./settings-fixture.nix", import.meta.url));
 
 for (const username of ["gentooway", "andreishumailov"]) {
   test(`${username}: hybrid routing descriptions and models retain documented defaults`, () => {
-    const activation = JSON.parse(execFileSync("nix-instantiate", ["--eval", "--strict", "--json", "--expr", `
-      let m = import ${modulePath} {
-        config.home.username = "${username}";
-        config.home.homeDirectory = "/Users/${username}";
-        secrets = {}; unstable = {}; inputs = {};
-        pkgs = {
-          mcp-nixos = "/fixture/mcp-nixos"; jq = "/fixture/jq";
-          opencode-agent-memory = "/fixture/memory";
-          stdenv.isDarwin = true;
-          runCommand = name: env: script: "/fixture/" + name;
-        };
-        lib.hm.dag.entryAfter = _: value: value;
-      }; in m.home.activation.opencodeSettings
-    `], { encoding: "utf8", timeout: 30000 }));
+    const activation = JSON.parse(execFileSync("nix-instantiate", [
+      "--eval", "--strict", "--json", "--argstr", "username", username, fixture,
+    ], { encoding: "utf8", timeout: 30000 }));
     const { agents } = JSON.parse(activation.split("cat <<'EOF'\n")[1].split("\nEOF")[0]);
     for (const [id, expectedEffort] of [
       ["hybrid-explore", "low"], ["hybrid-review", "max"], ["hybrid-worker", "max"],
