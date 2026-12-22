@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -62,26 +62,33 @@ test("notification override preserves unrelated CLI plugin order and options", o
   assert.deepEqual(await backups(), saved);
 });
 
-test("managed CLI drift warns and backs up the exact live file before merging", options, async () => {
+test("managed CLI drift warns, redacts unmanaged secrets, and backs up privately before merging", options, async () => {
   const { config, directory, run, backups } = await fixture();
   await run();
   const live = JSON.parse(await readFile(config, "utf8"));
   live.tabs.mode = "on";
   live.tabs.scope = "global";
   live.attention.volume = 0.2;
+  live.session.permissions = "autoaccept";
+  live.unmanaged = { apiKey: "DUMMY_CLI_DRIFT_SECRET_321" };
   const original = `${JSON.stringify(live, null, 4)}\n`;
-  await writeFile(config, original);
+  await writeFile(config, original, { mode: 0o644 });
   const result = await run();
-  assert.match(result.stdout, /cli\.json has drifted/);
-  assert.match(result.stdout, /"mode": "on"/);
-  assert.match(result.stdout, /"mode": "off"/);
+  assert.match(result.stdout, /has drifted/);
+  assert.doesNotMatch(result.stdout + result.stderr, /DUMMY_CLI_DRIFT_SECRET_321/);
   const saved = await backups();
   assert.equal(saved.length, 1);
-  assert.equal(await readFile(join(directory, saved[0]), "utf8"), original);
+  const backup = join(directory, saved[0]);
+  assert.equal(await readFile(backup, "utf8"), original);
+  assert.equal((await stat(backup)).mode & 0o777, 0o600);
   const merged = JSON.parse(await readFile(config, "utf8"));
   assert.equal(merged.tabs.mode, "off");
   assert.equal(merged.tabs.scope, "global");
   assert.equal(merged.attention.volume, 0.2);
+  assert.equal(merged.session.permissions, "autoaccept");
+  assert.deepEqual(merged.unmanaged, { apiKey: "DUMMY_CLI_DRIFT_SECRET_321" });
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(directory)).filter((name) => name.startsWith(".")), []);
   const second = await run();
   assert.doesNotMatch(second.stdout, /has drifted/);
   assert.deepEqual(await backups(), saved);
@@ -127,25 +134,57 @@ test("CLI drift dry runs do not write, back up, or prune", options, async () => 
   for (let i = 1; i <= 6; i++) await writeFile(join(directory, `cli.json.drift.${i}.json`), String(i));
   const live = JSON.parse(await readFile(config, "utf8"));
   live.tabs.mode = "on";
+  live.unmanaged = { apiKey: "DUMMY_CLI_DRY_RUN_SECRET_654" };
   const original = JSON.stringify(live);
   await writeFile(config, original);
   const before = await backups();
-  await run(true);
+  const beforeEntries = await readdir(directory);
+  const result = await run(true);
+  assert.doesNotMatch(result.stdout + result.stderr, /DUMMY_CLI_DRY_RUN_SECRET_654/);
   assert.equal(await readFile(config, "utf8"), original);
   assert.deepEqual(await backups(), before);
+  assert.deepEqual(await readdir(directory), beforeEntries);
+});
+
+test("CLI activation replaces a symlink without writing its target", options, async () => {
+  const { config, directory, run, backups } = await fixture();
+  const victim = join(directory, "victim.txt");
+  await writeFile(victim, "CLI_SYMLINK_TARGET_DO_NOT_TOUCH");
+  await symlink(victim, config);
+  const result = await run();
+  assert.doesNotMatch(result.stdout + result.stderr, /CLI_SYMLINK_TARGET_DO_NOT_TOUCH/);
+  assert.equal(await readFile(victim, "utf8"), "CLI_SYMLINK_TARGET_DO_NOT_TOUCH");
+  assert.equal((await lstat(config)).isFile(), true);
+  assert.equal((await lstat(config)).isSymbolicLink(), false);
+  assert.equal(JSON.parse(await readFile(config, "utf8")).tabs.mode, "off");
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.deepEqual(await backups(), []);
 });
 
 test("invalid CLI JSON is kept aside and replaced without aborting", options, async () => {
   const { config, directory, run, backups } = await fixture();
-  for (const invalid of ["invalid JSON", "", "   \n", "{}\n{}", "[]", "null"]) {
+  for (const invalid of [
+    "invalid JSON",
+    "",
+    "   \n",
+    "{}\n{}",
+    "[]",
+    "null",
+    '{"token":"DUMMY_CLI_INVALID_SECRET_987"',
+  ]) {
     await writeFile(config, invalid);
     const result = await run();
     assert.match(result.stdout, /not a single JSON object/);
+    assert.doesNotMatch(result.stdout + result.stderr, /DUMMY_CLI_INVALID_SECRET_987/);
     assert.equal(JSON.parse(await readFile(config, "utf8")).tabs.mode, "off");
     const kept = (await readdir(directory)).filter((name) => /^cli\.json\.invalid\./.test(name));
     const keptContents = await Promise.all(kept.map((name) => readFile(join(directory, name), "utf8")));
     assert(keptContents.includes(invalid));
+    for (const name of kept) {
+      assert.equal((await stat(join(directory, name))).mode & 0o777, 0o600);
+    }
     assert.deepEqual(await backups(), []);
   }
   assert((await stat(config)).isFile());
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
 });

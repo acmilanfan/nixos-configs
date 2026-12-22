@@ -56,10 +56,15 @@ test("Context7 uses a runtime secret and a marker tied to the encrypted source",
   assert.equal(data.hasSecret, true);
   assert.equal(data.envTemplate.mode, "0600");
   assert.equal(data.generationTemplate.content, generation);
-  const env = await execute("bash", ["-euc", data.envTemplate.content + '\nprintf "%s" "$CONTEXT7_API_KEY"']);
-  assert.equal(env.stdout, "fixture-context7-apiKey");
   const { home } = await fixture();
-  const context7Key = join(home, "secrets/context7/apiKey");
+  const context7Key = join(home, "env-context7-key");
+  await writeFile(context7Key, "fixture-context7-apiKey\n");
+  const envScript = data.envTemplate.content
+    .replaceAll("@CONTEXT7_KEY_FILE@", context7Key)
+    .replaceAll("@GITHUB_PERSONAL_TOKEN_FILE@", join(home, "secrets/github/personal_token"))
+    .replaceAll("@GITHUB_TOKEN_FILE@", join(home, "secrets/github/token"));
+  const env = await execute("bash", ["-euc", envScript + '\nprintf "%s" "$CONTEXT7_API_KEY"']);
+  assert.equal(env.stdout, "fixture-context7-apiKey");
   const opencodeActivation = data.opencodeActivation
     .replaceAll("@GITHUB_TOKEN_FILE@", join(home, "secrets/github/token"))
     .replaceAll("@GITHUB_PERSONAL_TOKEN_FILE@", join(home, "secrets/github/personal_token"))
@@ -95,11 +100,9 @@ for (const missing of [false, true]) {
     await mkdir(join(home, ".gemini/antigravity-cli"), { recursive: true });
     const original = '{"notifications":false}\n';
     await writeFile(settings, original, { mode: 0o600 });
-    await assert.rejects(activate("sleep() { :; };\n"), (error) => {
-      assert.match(error.stderr, /SOPS.*current.*generation/i);
-      assert.doesNotMatch(error.stdout + error.stderr, /previous-context7-secret|current-context7-secret/);
-      return true;
-    });
+    const result = await activate("sleep() { :; };\n");
+    assert.match(result.stderr, /SOPS.*current.*generation/i);
+    assert.doesNotMatch(result.stdout + result.stderr, /previous-context7-secret|current-context7-secret/);
     assert.equal(await readFile(settings, "utf8"), original);
   });
 }

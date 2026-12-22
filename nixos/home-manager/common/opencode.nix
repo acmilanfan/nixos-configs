@@ -261,6 +261,32 @@ let
     cp ${./opencode/research-context/index.js} "$out/index.js"
   '';
 
+  # Write a file through a same-directory temporary file so a failed write
+  # keeps the previous file intact, and a symlink target is never followed.
+  # Backups and writable agent settings are owner-only.
+  privateFileHelpers = ''
+    write_private_file() {
+      local dest="$1" content="$2" dir tmp
+      dir=$(dirname "$dest")
+      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
+      if (umask 077; printf '%s' "$content" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
+        return 0
+      fi
+      rm -f "$tmp"
+      return 1
+    }
+    copy_private_file() {
+      local src="$1" dest="$2" dir tmp
+      dir=$(dirname "$dest")
+      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
+      if (umask 077; cat "$src" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
+        return 0
+      fi
+      rm -f "$tmp"
+      return 1
+    }
+  '';
+
   # Terminal preferences belong in cli.json, not the server config. Only these
   # fields are managed; keep other preferences changed through the TUI.
   opencodeCliSettings = {
@@ -1420,6 +1446,7 @@ in
   # After sops-nix: with {file:...} headers the config must be (re)written after
   # the secret files exist, so the reload triggered by this write reads them.
   home.activation.opencodeSettings = lib.hm.dag.entryAfter [ "writeBoundary" "opencodeMemory" "sops-nix" ] ''
+    ${privateFileHelpers}
     OPENCODE_DIR="$HOME/.config/opencode"
     OPENCODE_SETTINGS="$OPENCODE_DIR/opencode.json"
     run mkdir -p "$OPENCODE_DIR"
@@ -1429,8 +1456,11 @@ ${opencodeSettingsJson}
 EOF
     )
 
+    OC_WRITE=1
     if [ -L "$OPENCODE_SETTINGS" ]; then
-      run rm "$OPENCODE_SETTINGS"
+      # Stale symlink: replace the link itself without reading or writing its
+      # target.
+      :
     elif [ -f "$OPENCODE_SETTINGS" ]; then
       OLD_OC_SETTINGS=$(cat "$OPENCODE_SETTINGS")
       OLD_OC_NORM=$(printf '%s' "$OLD_OC_SETTINGS" | ${pkgs.jq}/bin/jq -S . 2>/dev/null) || OLD_OC_NORM="(not valid JSON)"
@@ -1438,28 +1468,45 @@ EOF
       if [ "$OLD_OC_NORM" != "$NEW_OC_NORM" ]; then
         echo ""
         echo "==> ~/.config/opencode/opencode.json has drifted from the Nix-managed config (nixos/home-manager/common/opencode.nix)."
-        echo "    Diff (live vs. nix-managed), about to be overwritten by the nix-managed version:"
-        diff <(printf '%s\n' "$OLD_OC_NORM") <(printf '%s\n' "$NEW_OC_NORM") || true
+        echo "    The live file differs from the Nix-managed version and will be replaced."
         OC_BACKUP="$OPENCODE_DIR/opencode.json.drift.$(date +%s).json"
-        [[ -v DRY_RUN ]] || printf '%s' "$OLD_OC_SETTINGS" > "$OC_BACKUP"
-        echo "    Live version backed up to: $OC_BACKUP"
+        if [[ -v DRY_RUN ]]; then
+          echo "    Live version would be backed up to: $OC_BACKUP"
+        elif copy_private_file "$OPENCODE_SETTINGS" "$OC_BACKUP"; then
+          echo "    Live version backed up to: $OC_BACKUP"
+        else
+          echo "    Failed to back up the live settings; leaving $OPENCODE_SETTINGS unchanged." >&2
+          OC_WRITE=0
+        fi
         echo "    If any of these (e.g. an installed plugin or model change) should"
         echo "    persist, add them to opencodeSettings in nixos/home-manager/common/opencode.nix."
         echo ""
       fi
-      ls -1t "$OPENCODE_DIR"/opencode.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+      if [ "$OC_WRITE" -eq 1 ]; then
+        ls -1t "$OPENCODE_DIR"/opencode.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+      fi
     fi
 
-    [[ -v DRY_RUN ]] || printf '%s' "$NEW_OC_SETTINGS" > "$OPENCODE_SETTINGS"
-    run chmod 644 "$OPENCODE_SETTINGS"
+    if [ "$OC_WRITE" -eq 1 ] && [[ ! -v DRY_RUN ]]; then
+      write_private_file "$OPENCODE_SETTINGS" "$NEW_OC_SETTINGS" || {
+        echo "Failed to write $OPENCODE_SETTINGS" >&2
+        exit 1
+      }
+    fi
   '';
 
   # Keep this writable: the TUI settings dialog updates it in place. Merge only
   # Nix-owned fields so a rebuild cannot discard unrelated live preferences.
   home.activation.opencodeCliSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    ${privateFileHelpers}
     OC_CLI_SETTINGS="$HOME/.config/opencode/cli.json"
     OLD_OC_CLI_SETTINGS='{}'
-    if [ -f "$OC_CLI_SETTINGS" ]; then
+    OC_CLI_WRITE=1
+    if [ -L "$OC_CLI_SETTINGS" ]; then
+      # Stale symlink: replace the link itself without reading or writing its
+      # target.
+      :
+    elif [ -f "$OC_CLI_SETTINGS" ]; then
       OLD_OC_CLI_SETTINGS=$(cat "$OC_CLI_SETTINGS")
     fi
     oc_cli_merge() {
@@ -1479,35 +1526,50 @@ EOF
     if ! NEW_OC_CLI_SETTINGS=$(oc_cli_merge "$OLD_OC_CLI_SETTINGS" 2>/dev/null); then
       OC_CLI_INVALID=1
       OC_CLI_BACKUP="$OC_CLI_SETTINGS.invalid.$(date +%s).$$.json"
-      echo "==> ~/.config/opencode/cli.json is not a single JSON object; backed up to $OC_CLI_BACKUP"
-      echo "    and replaced with the Nix-managed CLI settings."
-      run cp "$OC_CLI_SETTINGS" "$OC_CLI_BACKUP"
+      echo "==> ~/.config/opencode/cli.json is not a single JSON object;"
+      if [[ -v DRY_RUN ]]; then
+        echo "    would be backed up to $OC_CLI_BACKUP and replaced with the Nix-managed CLI settings."
+      elif copy_private_file "$OC_CLI_SETTINGS" "$OC_CLI_BACKUP"; then
+        echo "    backed up to $OC_CLI_BACKUP and replaced with the Nix-managed CLI settings."
+      else
+        echo "    failed to back up the live file; leaving $OC_CLI_SETTINGS unchanged." >&2
+        OC_CLI_WRITE=0
+      fi
       OLD_OC_CLI_SETTINGS='{}'
       NEW_OC_CLI_SETTINGS=$(oc_cli_merge "$OLD_OC_CLI_SETTINGS")
     fi
-    if [ -f "$OC_CLI_SETTINGS" ] && [ -z "$OC_CLI_INVALID" ]; then
+    if [ -f "$OC_CLI_SETTINGS" ] && [ ! -L "$OC_CLI_SETTINGS" ] && [ -z "$OC_CLI_INVALID" ]; then
       OLD_OC_CLI_NORM=$(printf '%s' "$OLD_OC_CLI_SETTINGS" | ${pkgs.jq}/bin/jq -S .)
       NEW_OC_CLI_NORM=$(printf '%s' "$NEW_OC_CLI_SETTINGS" | ${pkgs.jq}/bin/jq -S .)
       if [ "$OLD_OC_CLI_NORM" != "$NEW_OC_CLI_NORM" ]; then
         echo ""
         echo "==> ~/.config/opencode/cli.json has drifted from the Nix-managed CLI settings (nixos/home-manager/common/opencode.nix)."
-        echo "    Diff (live vs. merged nix-managed settings), about to restore the managed fields:"
-        diff <(printf '%s\n' "$OLD_OC_CLI_NORM") <(printf '%s\n' "$NEW_OC_CLI_NORM") || true
+        echo "    The live file differs from the merged Nix-managed CLI settings; managed fields will be restored."
         OC_CLI_BACKUP="$OC_CLI_SETTINGS.drift.$(date +%s).$$.json"
-        run cp "$OC_CLI_SETTINGS" "$OC_CLI_BACKUP"
-        echo "    Live version backed up to: $OC_CLI_BACKUP"
+        if [[ -v DRY_RUN ]]; then
+          echo "    Live version would be backed up to: $OC_CLI_BACKUP"
+        elif copy_private_file "$OC_CLI_SETTINGS" "$OC_CLI_BACKUP"; then
+          echo "    Live version backed up to: $OC_CLI_BACKUP"
+        else
+          echo "    Failed to back up the live CLI settings; leaving $OC_CLI_SETTINGS unchanged." >&2
+          OC_CLI_WRITE=0
+        fi
         echo "    To keep a managed preference change, add it to opencodeCliSettings in"
         echo "    nixos/home-manager/common/opencode.nix. Unmanaged preferences are preserved."
         echo ""
-        ls -1t "$OC_CLI_SETTINGS".drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do
-          run rm -f "$f"
-        done || true
+        if [ "$OC_CLI_WRITE" -eq 1 ]; then
+          ls -1t "$OC_CLI_SETTINGS".drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do
+            run rm -f "$f"
+          done || true
+        fi
       fi
     fi
-    if [ "$OLD_OC_CLI_SETTINGS" != "$NEW_OC_CLI_SETTINGS" ]; then
+    if [ "$OC_CLI_WRITE" -eq 1 ] && [ "$OLD_OC_CLI_SETTINGS" != "$NEW_OC_CLI_SETTINGS" ] && [[ ! -v DRY_RUN ]]; then
       run mkdir -p "$HOME/.config/opencode"
-      run ${pkgs.bash}/bin/bash -c 'printf "%s\n" "$1" > "$2"' \
-        -- "$NEW_OC_CLI_SETTINGS" "$OC_CLI_SETTINGS"
+      write_private_file "$OC_CLI_SETTINGS" "$NEW_OC_CLI_SETTINGS" || {
+        echo "Failed to write $OC_CLI_SETTINGS" >&2
+        exit 1
+      }
     fi
   '';
 

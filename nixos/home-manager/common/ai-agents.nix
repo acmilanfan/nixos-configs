@@ -8,6 +8,32 @@ let
   workMcp = import ./work-mcp.nix { inherit lib pkgs secrets; };
   claudeCode = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code;
 
+  # Write a file through a same-directory temporary file so a failed write
+  # keeps the previous file intact, and a symlink target is never followed.
+  # Backups and writable agent settings are owner-only.
+  privateFileHelpers = ''
+    write_private_file() {
+      local dest="$1" content="$2" dir tmp
+      dir=$(dirname "$dest")
+      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
+      if (umask 077; printf '%s' "$content" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
+        return 0
+      fi
+      rm -f "$tmp"
+      return 1
+    }
+    copy_private_file() {
+      local src="$1" dest="$2" dir tmp
+      dir=$(dirname "$dest")
+      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
+      if (umask 077; cat "$src" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
+        return 0
+      fi
+      rm -f "$tmp"
+      return 1
+    }
+  '';
+
   # Common hooks to trigger SketchyBar and tmux state
   mkHooks = agent: {
     Notification = [
@@ -447,6 +473,7 @@ in
   # diff the live file against the Nix-managed content so any runtime change that
   # should be made permanent gets surfaced instead of silently discarded.
   home.activation.claudeSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    ${privateFileHelpers}
     CLAUDE_DIR="$HOME/.claude"
     CLAUDE_SETTINGS="$CLAUDE_DIR/settings.json"
     run mkdir -p "$CLAUDE_DIR"
@@ -456,9 +483,11 @@ ${claudeSettingsJson}
 EOF
     )
 
+    CLAUDE_WRITE=1
     if [ -L "$CLAUDE_SETTINGS" ]; then
-      # Leftover symlink from the old home.file-managed version.
-      run rm "$CLAUDE_SETTINGS"
+      # Stale symlink: replace the link itself without reading or writing its
+      # target.
+      :
     elif [ -f "$CLAUDE_SETTINGS" ]; then
       OLD_SETTINGS=$(cat "$CLAUDE_SETTINGS")
       OLD_NORM=$(printf '%s' "$OLD_SETTINGS" | ${pkgs.jq}/bin/jq -S . 2>/dev/null) || OLD_NORM="(not valid JSON)"
@@ -466,21 +495,32 @@ EOF
       if [ "$OLD_NORM" != "$NEW_NORM" ]; then
         echo ""
         echo "==> ~/.claude/settings.json has drifted from the Nix-managed config (nixos/home-manager/common/ai-agents.nix)."
-        echo "    Diff (live vs. nix-managed), about to be overwritten by the nix-managed version:"
-        diff <(printf '%s\n' "$OLD_NORM") <(printf '%s\n' "$NEW_NORM") || true
+        echo "    The live file differs from the Nix-managed version and will be replaced."
         BACKUP="$CLAUDE_DIR/settings.json.drift.$(date +%s).json"
-        [[ -v DRY_RUN ]] || printf '%s' "$OLD_SETTINGS" > "$BACKUP"
-        echo "    Live version backed up to: $BACKUP"
+        if [[ -v DRY_RUN ]]; then
+          echo "    Live version would be backed up to: $BACKUP"
+        elif copy_private_file "$CLAUDE_SETTINGS" "$BACKUP"; then
+          echo "    Live version backed up to: $BACKUP"
+        else
+          echo "    Failed to back up the live settings; leaving $CLAUDE_SETTINGS unchanged." >&2
+          CLAUDE_WRITE=0
+        fi
         echo "    If any of these (e.g. an effort-level or model change) should persist,"
         echo "    add them to claudeSettings in nixos/home-manager/common/ai-agents.nix."
         echo ""
       fi
       # Keep only the 5 newest drift backups.
-      ls -1t "$CLAUDE_DIR"/settings.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+      if [ "$CLAUDE_WRITE" -eq 1 ]; then
+        ls -1t "$CLAUDE_DIR"/settings.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+      fi
     fi
 
-    [[ -v DRY_RUN ]] || printf '%s' "$NEW_SETTINGS" > "$CLAUDE_SETTINGS"
-    run chmod 644 "$CLAUDE_SETTINGS"
+    if [ "$CLAUDE_WRITE" -eq 1 ] && [[ ! -v DRY_RUN ]]; then
+      write_private_file "$CLAUDE_SETTINGS" "$NEW_SETTINGS" || {
+        echo "Failed to write $CLAUDE_SETTINGS" >&2
+        exit 1
+      }
+    fi
   '';
 
   # The claude wrapper sets DISABLE_AUTOUPDATER=1, which also stops plugin
@@ -530,20 +570,57 @@ EOF
   # locked write path, and only when they differ. Entries dropped from the Nix
   # config are removed; servers added by hand are left alone.
   home.activation.claudeMcpServers = lib.mkIf isWork (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    CLAUDE_DIR="$HOME/.claude"
     CLAUDE_JSON="$HOME/.claude.json"
-    MCP_STATE="$HOME/.claude/.nix-mcp-servers"
+    MCP_STATE="$CLAUDE_DIR/.nix-mcp-servers"
     JQ=${pkgs.jq}/bin/jq
+    run mkdir -p "$CLAUDE_DIR"
     WANT=$(cat <<'EOF'
 ${builtins.toJSON workMcp.claude}
 EOF
     )
     claude_mcp() { run ${claudeCode}/bin/claude mcp "$@" >/dev/null; }
+    claude_mcp_remove() {
+      local name="$1" output
+      if output=$(run ${claudeCode}/bin/claude mcp remove -s user "$name" 2>&1 >/dev/null); then
+        return 0
+      fi
+      case "$output" in
+        *"not found"*|*"Not found"*|*"No MCP server"*|*"does not exist"*|*"not configured"*|*"No server"*)
+          return 0
+          ;;
+      esac
+      echo "Claude Code: removing MCP server $name failed; retried on the next activation" >&2
+      return 1
+    }
+    mcp_present() {
+      local name="$1" present
+      if [ ! -e "$CLAUDE_JSON" ]; then
+        return 1
+      fi
+      present=$($JQ -r --arg n "$name" 'if (.mcpServers | type) == "object" and (.mcpServers | has($n)) then "yes" else "no" end' "$CLAUDE_JSON" 2>/dev/null) || return 0
+      [ "$present" = yes ]
+    }
 
-    if [ -f "$MCP_STATE" ]; then
-      while read -r name; do
-        if [ -n "$name" ] && [ "$(printf '%s' "$WANT" | $JQ --arg n "$name" 'has($n)')" = false ]; then
-          echo "Removing Claude Code MCP server no longer in the Nix config: $name"
-          claude_mcp remove -s user "$name" || true
+    PENDING=$'\n'
+    if [ -f "$MCP_STATE" ] && [ ! -L "$MCP_STATE" ]; then
+      while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        if [ "$(printf '%s' "$WANT" | $JQ --arg n "$name" 'has($n)')" = true ]; then
+          continue
+        fi
+        # Already absent from ~/.claude.json: drop it from tracking without
+        # needing a failing remove call. An unreadable file stays unknown and
+        # is handled by the remove result below.
+        if ! mcp_present "$name"; then
+          continue
+        fi
+        echo "Removing Claude Code MCP server no longer in the Nix config: $name"
+        if ! claude_mcp_remove "$name"; then
+          case "$PENDING" in
+            *$'\n'"$name"$'\n'*) ;;
+            *) PENDING="''${PENDING}''${name}"$'\n' ;;
+          esac
         fi
       done < "$MCP_STATE"
     fi
@@ -553,7 +630,7 @@ EOF
       have=$($JQ -cS --arg n "$name" '.mcpServers[$n] // empty' "$CLAUDE_JSON" 2>/dev/null || true)
       if [ "$want" != "$have" ]; then
         echo "Updating Claude Code MCP server: $name"
-        [ -z "$have" ] || claude_mcp remove -s user "$name" || true
+        [ -z "$have" ] || claude_mcp_remove "$name" || true
         # A failure only warns: the entry then differs from the Nix config, so
         # the next activation retries it.
         claude_mcp add-json -s user "$name" "$want" \
@@ -561,12 +638,37 @@ EOF
       fi
     done
 
-    [[ -v DRY_RUN ]] || printf '%s' "$WANT" | $JQ -r 'keys[]' > "$MCP_STATE"
+    NEW_STATE=""
+    for name in $(printf '%s' "$WANT" | $JQ -r 'keys[]'); do
+      NEW_STATE="''${NEW_STATE}''${name}"$'\n'
+    done
+    if [ "$PENDING" != $'\n' ]; then
+      while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        NEW_STATE="''${NEW_STATE}''${name}"$'\n'
+      done <<< "$PENDING"
+    fi
+    if [[ ! -v DRY_RUN ]]; then
+      STATE_TMP=$(mktemp "$CLAUDE_DIR/.nix-mcp-servers.tmp.XXXXXX") || {
+        echo "Claude Code: cannot create a temporary MCP tracking file" >&2
+        exit 1
+      }
+      if (umask 077; printf '%s' "$NEW_STATE" > "$STATE_TMP") \
+        && chmod 600 "$STATE_TMP" \
+        && mv -f "$STATE_TMP" "$MCP_STATE"; then
+        :
+      else
+        rm -f "$STATE_TMP"
+        echo "Claude Code: cannot publish MCP tracking file $MCP_STATE" >&2
+        exit 1
+      fi
+    fi
   '');
 
   # Automate extension installation on activation
   # After sops-nix so MCP credentials can be spliced into settings.json.
   home.activation.installGeminiExtensions = lib.hm.dag.entryAfter ["writeBoundary" "sops-nix"] (''
+    ${privateFileHelpers}
     # Prepend git but keep system bins at the END so launchctl/hostname and nix tools are available
     export PATH="${pkgs.git}/bin:$PATH:/usr/bin:/bin:/usr/sbin:/sbin"
     # Use system SSH so ~/.ssh/config macOS options (UseKeychain) are supported
@@ -633,30 +735,43 @@ EOF
       fi
 
       if [ -L "$AGY_SETTINGS" ]; then
-        run rm "$AGY_SETTINGS"
+        # Stale symlink: replace the link itself without reading or writing
+        # its target.
+        :
       elif [ -f "$AGY_SETTINGS" ]; then
         OLD_AGY_SETTINGS=$(cat "$AGY_SETTINGS")
-        # Auth headers are left out of the comparison so the drift diff never
-        # prints credentials (and rotated credentials aren't reported as drift).
+        # Auth headers are left out of the comparison so rotated credentials
+        # aren't reported as drift and no values are printed.
         OLD_AGY_NORM=$(printf '%s' "$OLD_AGY_SETTINGS" | ${pkgs.jq}/bin/jq -S 'del(.mcpServers.github.headers, .mcpServers.context7.headers)' 2>/dev/null) || OLD_AGY_NORM="(not valid JSON)"
         NEW_AGY_NORM=$(printf '%s' "$NEW_AGY_SETTINGS" | ${pkgs.jq}/bin/jq -S 'del(.mcpServers.github.headers, .mcpServers.context7.headers)')
         if [ "$OLD_AGY_NORM" != "$NEW_AGY_NORM" ]; then
           echo ""
           echo "==> ~/.gemini/antigravity-cli/settings.json has drifted from the Nix-managed config (nixos/home-manager/common/ai-agents.nix)."
-          echo "    Diff (live vs. nix-managed), about to be overwritten by the nix-managed version:"
-          diff <(printf '%s\n' "$OLD_AGY_NORM") <(printf '%s\n' "$NEW_AGY_NORM") || true
+          echo "    The live file differs from the Nix-managed version and will be replaced."
           AGY_BACKUP="$AGY_DIR/settings.json.drift.$(date +%s).json"
-          [[ -v DRY_RUN ]] || (umask 077; printf '%s' "$OLD_AGY_SETTINGS" > "$AGY_BACKUP")
-          echo "    Live version backed up to: $AGY_BACKUP"
+          if [[ -v DRY_RUN ]]; then
+            echo "    Live version would be backed up to: $AGY_BACKUP"
+          elif copy_private_file "$AGY_SETTINGS" "$AGY_BACKUP"; then
+            echo "    Live version backed up to: $AGY_BACKUP"
+          else
+            echo "    Failed to back up the live settings; leaving $AGY_SETTINGS unchanged." >&2
+            AGY_WRITE_SETTINGS=0
+          fi
           echo "    If any of these should persist, add them to antigravitySettings in"
           echo "    nixos/home-manager/common/ai-agents.nix."
           echo ""
         fi
-        ls -1t "$AGY_DIR"/settings.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+        if [ "$AGY_WRITE_SETTINGS" -eq 1 ]; then
+          ls -1t "$AGY_DIR"/settings.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+        fi
       fi
 
-      [[ -v DRY_RUN ]] || (umask 077; printf '%s' "$NEW_AGY_SETTINGS" > "$AGY_SETTINGS")
-      run chmod 600 "$AGY_SETTINGS"
+      if [ "$AGY_WRITE_SETTINGS" -eq 1 ] && [[ ! -v DRY_RUN ]]; then
+        write_private_file "$AGY_SETTINGS" "$NEW_AGY_SETTINGS" || {
+          echo "Failed to write $AGY_SETTINGS" >&2
+          exit 1
+        }
+      fi
     fi
 
     # 2. Antigravity Global Hooks Setup (~/.gemini/config/hooks.json)
@@ -669,8 +784,11 @@ ${builtins.toJSON antigravityHooks}
 EOF
     )
 
+    AGY_HOOKS_WRITE=1
     if [ -L "$AGY_HOOKS" ]; then
-      run rm "$AGY_HOOKS"
+      # Stale symlink: replace the link itself without reading or writing its
+      # target.
+      :
     elif [ -f "$AGY_HOOKS" ]; then
       OLD_AGY_HOOKS=$(cat "$AGY_HOOKS")
       OLD_HOOKS_NORM=$(printf '%s' "$OLD_AGY_HOOKS" | ${pkgs.jq}/bin/jq -S . 2>/dev/null) || OLD_HOOKS_NORM="(not valid JSON)"
@@ -678,20 +796,31 @@ EOF
       if [ "$OLD_HOOKS_NORM" != "$NEW_HOOKS_NORM" ]; then
         echo ""
         echo "==> ~/.gemini/config/hooks.json has drifted from the Nix-managed config (nixos/home-manager/common/ai-agents.nix)."
-        echo "    Diff (live vs. nix-managed), about to be overwritten by the nix-managed version:"
-        diff <(printf '%s\n' "$OLD_HOOKS_NORM") <(printf '%s\n' "$NEW_HOOKS_NORM") || true
+        echo "    The live file differs from the Nix-managed version and will be replaced."
         HOOKS_BACKUP="$AGY_CONFIG_DIR/hooks.json.drift.$(date +%s).json"
-        [[ -v DRY_RUN ]] || printf '%s' "$OLD_AGY_HOOKS" > "$HOOKS_BACKUP"
-        echo "    Live version backed up to: $HOOKS_BACKUP"
+        if [[ -v DRY_RUN ]]; then
+          echo "    Live version would be backed up to: $HOOKS_BACKUP"
+        elif copy_private_file "$AGY_HOOKS" "$HOOKS_BACKUP"; then
+          echo "    Live version backed up to: $HOOKS_BACKUP"
+        else
+          echo "    Failed to back up the live hooks; leaving $AGY_HOOKS unchanged." >&2
+          AGY_HOOKS_WRITE=0
+        fi
         echo "    If any of these should persist, add them to antigravityHooks in"
         echo "    nixos/home-manager/common/ai-agents.nix."
         echo ""
       fi
-      ls -1t "$AGY_CONFIG_DIR"/hooks.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+      if [ "$AGY_HOOKS_WRITE" -eq 1 ]; then
+        ls -1t "$AGY_CONFIG_DIR"/hooks.json.drift.*.json 2>/dev/null | tail -n +6 | while read -r f; do run rm -f "$f"; done || true
+      fi
     fi
 
-    [[ -v DRY_RUN ]] || printf '%s' "$NEW_AGY_HOOKS" > "$AGY_HOOKS"
-    run chmod 644 "$AGY_HOOKS"
+    if [ "$AGY_HOOKS_WRITE" -eq 1 ] && [[ ! -v DRY_RUN ]]; then
+      write_private_file "$AGY_HOOKS" "$NEW_AGY_HOOKS" || {
+        echo "Failed to write $AGY_HOOKS" >&2
+        exit 1
+      }
+    fi
 
     # 3. Antigravity Plugin Installation
     AGY_PLUGINS_DIR="$HOME/.gemini/config/plugins"

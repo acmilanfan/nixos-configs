@@ -14,6 +14,10 @@
 let
   hasSopsNix = inputs ? sops-nix;
 
+  # Same host identity used by ai-agents.nix and opencode.nix. Work-only
+  # credentials must not be declared or exported on personal hosts.
+  isWork = config.home.username == "andreishumailov";
+
   # Work MCP credentials (sops key -> env var), present only for the services
   # configured in secrets.work.mcp.
   workMcp = import ./work-mcp.nix { inherit lib pkgs secrets; };
@@ -26,7 +30,7 @@ let
   # only the work credential can see the wkda org, so it is used on the work
   # machine and the personal one everywhere else.
   githubMcpTokenKey =
-    if config.home.username == "andreishumailov" then "github/token" else "github/personal_token";
+    if isWork then "github/token" else "github/personal_token";
 
   # Personal Plane workspace. The slug is a non-secret identifier from
   # secrets.nix; its presence enables the Plane MCP server and CLI env vars.
@@ -169,8 +173,6 @@ in
 
         # MCP / Developer Tools
         "context7/apiKey" = { };
-        # Work credential (wkda access): GitHub MCP on the work machine.
-        "github/token" = { };
         # Personal-account credential: Nix downloads, and the GitHub MCP
         # off the work machine.
         "github/personal_token" = { };
@@ -182,7 +184,12 @@ in
         # System services
         "syncthing_api_key" = { };
         "obsWebsocketPassword" = { };
-      } // lib.mapAttrs (_: _: { }) workMcp.credentials
+      }
+      # Work credential (wkda access): only declared on the work host.
+      // lib.optionalAttrs isWork {
+        "github/token" = { };
+      }
+      // lib.mapAttrs (_: _: { }) (lib.optionalAttrs isWork workMcp.credentials)
       # Personal Plane token: only declared when the workspace slug is
       # configured, so older secrets checkouts still evaluate.
       // lib.optionalAttrs (planeSlug != "") {
@@ -239,11 +246,17 @@ in
             ${readSecret "RAG_MCP_URL" "mcp/ragUrl"}; export RAG_MCP_URL
             ${readSecret "SCORECARD_MCP_URL" "mcp/scorecardUrl"}; export SCORECARD_MCP_URL
             ${readSecret "OBS_PASSWORD" "obsWebsocketPassword"}; export OBS_PASSWORD
-            # Work MCP credentials (work-mcp.nix). An empty value stays unset, so
-            # the server reports a missing variable instead of failing auth.
-            ${lib.concatStrings (lib.mapAttrsToList (key: env: ''
-              ${readSecret "_v" key}; [ -z "$_v" ] || export ${env}="$_v"
-            '') workMcp.credentials)}unset _v
+            # Work MCP credentials (work-mcp.nix). Work-only declarations are
+            # absent on personal hosts; clear stale inherited values there.
+            ${lib.optionalString (!isWork && workMcp.credentials != { }) ''
+              unset ${lib.concatStringsSep " " (lib.attrValues workMcp.credentials)}
+            ''}${lib.optionalString (isWork && workMcp.credentials != { }) ''
+              # An empty value clears any inherited value, so a missing or
+              # empty secret cannot keep stale credentials in the environment.
+              ${lib.concatStrings (lib.mapAttrsToList (key: env: ''
+                ${readSecret "_v" key}; if [ -n "$_v" ]; then export ${env}="$_v"; else unset ${env}; fi
+              '') workMcp.credentials)}unset _v
+            ''}
           '';
         };
 
