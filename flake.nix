@@ -214,9 +214,9 @@
       # user. Previously HM got its own `pkgs` via extraSpecialArgs with more
       # overlays than the system, so system-level overlays (DaVinci) never
       # reached HM packages and HM-level nixpkgs.config was silently ignored.
-      nixpkgsConfig = {
+      nixpkgsConfig = system: {
         allowUnfree = true;
-        permittedInsecurePackages = [
+        permittedInsecurePackages = nixpkgs.lib.optionals (system != macSystem) [
           "pnpm-9.15.9"
         ];
       };
@@ -226,8 +226,8 @@
         overlay-mcp-nixos
       ];
 
-      sharedPkgsModule = {
-        nixpkgs.config = nixpkgsConfig;
+      sharedPkgsModule = system: {
+        nixpkgs.config = nixpkgsConfig system;
         nixpkgs.overlays = sharedOverlays;
         home-manager.useGlobalPkgs = true;
         home-manager.useUserPackages = true;
@@ -239,7 +239,7 @@
         system:
         import inputs.nixpkgs {
           inherit system;
-          config = nixpkgsConfig;
+          config = nixpkgsConfig system;
           overlays = sharedOverlays;
         };
 
@@ -305,7 +305,7 @@
             }
           ]
           ++ modules
-          ++ [ sharedPkgsModule ];
+          ++ [ (sharedPkgsModule system) ];
         };
 
       # A Mac: darwinModule for the system, Homebrew owned by `user`, and
@@ -335,7 +335,7 @@
               };
             }
             home-manager.darwinModules.home-manager
-            sharedPkgsModule
+            (sharedPkgsModule system)
             {
               home-manager.users.${user} = import homeModule;
               home-manager.extraSpecialArgs = {
@@ -402,12 +402,28 @@
           vm-hyprland-image = self.nixosConfigurations.vm-hyprland.config.system.build.images.qemu-efi;
         });
 
-      # The stubbed shell test suites of the scripts used on macOS, so that
-      # `nix flake check` runs them. The Hyprland/Yoga Book suites under
-      # nixos/home-manager/common/scripts/tests need Linux and are not wired up.
-      checks.${macSystem}.script-tests =
-        let pkgs = pkgsFor macSystem;
-        in pkgs.runCommand "script-tests" {
+      checks.${macSystem} = let
+        pkgs = pkgsFor macSystem;
+        activation = self.darwinConfigurations.mac-home.config.home-manager.users.gentooway.home.activation;
+      in {
+        # Force module evaluation without building either complete system.
+        darwin-evaluation =
+          assert nixpkgs.lib.all (host: host.system.drvPath != "") (builtins.attrValues self.darwinConfigurations);
+          pkgs.runCommand "darwin-evaluation" { } "touch $out";
+
+        opencode-tests = pkgs.runCommand "opencode-tests" {
+          nativeBuildInputs = with pkgs; [ bash jq nodejs_22 ];
+          OPENCODE_TEST_CLI_ACTIVATION = pkgs.writeText "cli-activation.sh" activation.opencodeCliSettings.data;
+        } ''
+          export HOME="$TMPDIR/home"
+          mkdir -p "$HOME"
+          cd ${./nixos/home-manager/common/opencode}/tests
+          node --test {attention,cli-settings,plugins,research-context,usage-limit,vicinae}.test.mjs
+          touch "$out"
+        '';
+
+        # Stubbed suites that can run in a Darwin build sandbox.
+        script-tests = pkgs.runCommand "script-tests" {
           nativeBuildInputs = with pkgs; [ bash git jq tmux python3 ];
         } ''
           export HOME="$TMPDIR/home"
@@ -434,6 +450,7 @@
             nixos/common/scripts/tests/glasses-mode-linux.test.sh \
             nixos/common/scripts/tests/xreal-profiles.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-agent-switcher.test.sh \
+            nixos/home-manager/common/scripts/tests/tmux-focus-pane.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-sessionizer.test.sh \
             nixos/home-manager/common/scripts/tests/resurrect-inline.test.sh \
             nixos/home-manager/common/scripts/tests/tmux-status-format.test.sh
@@ -443,5 +460,6 @@
           done
           touch "$out"
         '';
+      };
     };
 }

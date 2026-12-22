@@ -23,14 +23,14 @@
 # sync effect; the port keeps it in the retried `.then()` branch. 2.6.x added
 # an `onRebuilt` argument before it, so onError is passed fifth.
 let
-  version = "2.6.5";
+  version = "2.6.6";
   bunVersion = "1.4.4";
 
   src = fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
     tag = "v${version}";
-    hash = "sha256-L2r5nwLyyIMMb2M4W5a0b11kJQflG7gr/rosnprJfbw=";
+    hash = "sha256-auOGbFQFl1APLnj6zF1GBdrsuwi7ee1/k46HgS/+O/4=";
   };
 
   # The build script refuses to run on older Bun; nixpkgs has 1.4.2.
