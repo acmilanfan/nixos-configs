@@ -247,7 +247,9 @@ in
 
       # /run/secrets is root-only, so a symlink in the CI home is unreadable
       # by weekenduo-ci. Copy the rendered config to a real owned file whenever
-      # a new secret generation appears, then restart the runner.
+      # a new secret generation appears, and restart the runner only when its
+      # content changed. Rebuilding always triggers WatchPaths, but unchanged
+      # secrets must not interrupt active CI jobs.
       launchd.daemons."local.weekenduo-ci-config" = {
         script = ''
           i=0
@@ -257,12 +259,16 @@ in
           done
           if [ -s /run/secrets/rendered/gitlab-runner-config ]; then
             /usr/bin/install -d -m 0700 -o ${ciUser} -g staff ${ciHome}/.gitlab-runner
-            /usr/bin/install -m 0600 -o ${ciUser} -g staff \
+            if ! /usr/bin/cmp -s \
               /run/secrets/rendered/gitlab-runner-config \
-              ${ciHome}/.gitlab-runner/config.toml.new
-            /bin/mv -f ${ciHome}/.gitlab-runner/config.toml.new \
-              ${ciHome}/.gitlab-runner/config.toml
-            /bin/launchctl kickstart -k system/org.nixos.local.weekenduo-ci-runner 2>/dev/null || true
+              ${ciHome}/.gitlab-runner/config.toml; then
+              /usr/bin/install -m 0600 -o ${ciUser} -g staff \
+                /run/secrets/rendered/gitlab-runner-config \
+                ${ciHome}/.gitlab-runner/config.toml.new
+              /bin/mv -f ${ciHome}/.gitlab-runner/config.toml.new \
+                ${ciHome}/.gitlab-runner/config.toml
+              /bin/launchctl kickstart -k system/org.nixos.local.weekenduo-ci-runner 2>/dev/null || true
+            fi
           fi
         '';
         serviceConfig = {

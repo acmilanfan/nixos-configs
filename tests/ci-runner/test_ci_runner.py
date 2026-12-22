@@ -219,6 +219,35 @@ class HostIsolation(unittest.TestCase):
                         value['postActivation'].index('sops-install-secrets'))
         self.assertIn(AGE_RECIPIENT, (ROOT / '.sops.yaml').read_text())
 
+    def test_config_daemon_restarts_runner_only_when_config_changes(self):
+        script = enabled('config.launchd.daemons."local.weekenduo-ci-config".script')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / 'run' / 'secrets' / 'rendered' / 'gitlab-runner-config'
+            secret.parent.mkdir(parents=True)
+            secret.write_text('first config\n')
+            config = root / 'Users' / 'weekenduo-ci' / '.gitlab-runner' / 'config.toml'
+            config.parent.mkdir(parents=True)
+            calls = root / 'launchctl.log'
+            launchctl = root / 'bin' / 'launchctl'
+            launchctl.parent.mkdir()
+            launchctl.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n')
+            launchctl.chmod(0o755)
+            transformed = (script
+                           .replace(' -o weekenduo-ci -g staff', '')
+                           .replace('/run/secrets/rendered/gitlab-runner-config', str(secret))
+                           .replace('/Users/weekenduo-ci/.gitlab-runner', str(config.parent))
+                           .replace('/bin/launchctl', str(launchctl)))
+            for _ in range(2):
+                subprocess.run(['/bin/bash', '-c', transformed], check=True)
+            self.assertEqual(config.read_text(), 'first config\n')
+            self.assertEqual(calls.read_text().splitlines(),
+                             ['kickstart -k system/org.nixos.local.weekenduo-ci-runner'])
+            secret.write_text('second config\n')
+            subprocess.run(['/bin/bash', '-c', transformed], check=True)
+            self.assertEqual(config.read_text(), 'second config\n')
+            self.assertEqual(len(calls.read_text().splitlines()), 2)
+
     def test_disabled_rebuild_removes_only_the_old_user_agent(self):
         value = disabled('config.system.activationScripts.postActivation.text')
         self.assertIn('org.nixos.local.weekenduo-ci-runner', value)

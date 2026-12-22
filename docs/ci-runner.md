@@ -113,7 +113,8 @@ This installs:
 - a root one-shot daemon copies the sops-rendered config from the root-only
   `/run/secrets` mount into a real `/Users/weekenduo-ci/.gitlab-runner/config.toml`
   (owner/mode `weekenduo-ci` / `0600`) whenever a new secret generation appears,
-  then restarts the runner. The config contains two runners, concurrency 2,
+  and restarts the runner only when the rendered config content changed. The
+  config contains two runners, concurrency 2,
   a 420-second shutdown grace, CI builds/cache, Docker/Testcontainers/status
   environment and an on-demand `ci-colima-ensure` `pre_build_script`. Colima
   lifecycle operations use a kernel-held `flock` so two jobs cannot race the
