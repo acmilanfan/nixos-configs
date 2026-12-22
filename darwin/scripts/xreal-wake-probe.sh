@@ -17,7 +17,16 @@
 #
 # When the glasses unplug or the lid opens (after debounce), it stops the
 # Screen Sharing client, waits for screensharingd to exit and release the
-# assertion, releases RootDomain, and restores the saved SleepDisabled value.
+# assertion, logs out the dedicated xrealwake GUI login session and verifies
+# console ownership has cleared, releases RootDomain, and restores the saved
+# SleepDisabled value. The GUI logout matters even after screensharingd exits:
+# a lingering xrealwake session stays the reported console user and suppresses
+# Handoff/Universal Control advertising for the primary user's session.
+# macOS 27 can also leave State:/Users/ConsoleUser and /dev/console ownership
+# pointing at xrealwake after that off-console GUI logout. configd
+# write-protects the dynamic-store key from root helpers, so the watcher logs
+# that a reboot is required and keeps cleanup pending instead of pretending
+# to repair it.
 # If the saved value was 0, the lid is closed, no external display remains and
 # XREAL did not reappear, it runs pmset sleepnow. If no-sleep was already on
 # (SleepDisabled=1), that setting is preserved and sleep is not forced.
@@ -43,9 +52,12 @@ HID_TICKLE=${XREAL_WAKE_HID_TICKLE:-@XREAL_HID@}
 AUTH_HELPER=${XREAL_WAKE_AUTH_HELPER:-@XREAL_AUTH@}
 PASSWORD_FILE=${XREAL_WAKE_PASSWORD_FILE:-/run/secrets/xrealwake/password}
 SS_USER=${XREAL_WAKE_SS_USER:-xrealwake}
+SS_UID=${XREAL_WAKE_SS_UID:-@XREAL_UID@}
 POLL_SECONDS=${XREAL_WAKE_POLL:-0.5}
 DEBOUNCE_TICKS=${XREAL_WAKE_DEBOUNCE_TICKS:-4}
 RELEASE_WAIT_TICKS=${XREAL_WAKE_RELEASE_WAIT_TICKS:-100}
+SESSION_LOGOUT_WAIT_TICKS=${XREAL_WAKE_SESSION_LOGOUT_WAIT_TICKS:-100}
+SESSION_CLEANUP_RETRY_SECONDS=${XREAL_WAKE_SESSION_CLEANUP_RETRY_SECONDS:-5}
 READY_WAIT_TICKS=${XREAL_WAKE_READY_WAIT_TICKS:-40}
 READY_TICK_SECONDS=${XREAL_WAKE_READY_TICK_SECONDS:-0.25}
 PREFLIGHT_RETRY_SECONDS=${XREAL_WAKE_PREFLIGHT_RETRY_SECONDS:-5}
@@ -254,6 +266,167 @@ auth_hold_ready() {
   kill -0 "$pid" 2>/dev/null
 }
 
+# Print present, absent, or unknown for xrealwake's GUI login domain. Only
+# positive presence or macOS's explicit missing-domain results (112/125) are
+# trusted; permission or other launchctl errors keep cleanup pending.
+gui_session_state() {
+  local out rc
+  out=$(launchctl print "gui/$SS_UID" 2>&1)
+  rc=$?
+  if [ "$rc" = 0 ]; then
+    printf 'present\n'
+    return 0
+  fi
+  case "$out" in
+    *"Could not find domain"* | *"Domain does not support specified action"*)
+      printf 'absent\n'
+      return 0
+      ;;
+  esac
+  case "$rc" in
+    112 | 125)
+      printf 'absent\n'
+      return 0
+      ;;
+  esac
+  printf 'unknown\n'
+  return 0
+}
+
+# Refuse to touch a GUI domain unless the dedicated account still uniquely
+# owns the configured UID. Root bootout would otherwise remove whichever
+# account currently has that UID.
+dedicated_xrealwake_account_ok() {
+  local users owners
+  users=$(dscl . -list /Users UniqueID 2>/dev/null) || return 1
+  owners=$(printf '%s\n' "$users" |
+    awk -v uid="$SS_UID" '$2 == uid {print $1}')
+  [ "$owners" = "$SS_USER" ]
+}
+
+console_user_uid() {
+  local v
+  v=$(stat -f %u /dev/console 2>/dev/null | tr -d '[:space:]') || return 1
+  case "$v" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$v"
+}
+
+console_store_uid() {
+  local out v
+  out=$(scutil <<'EOF' 2>/dev/null
+show State:/Users/ConsoleUser
+EOF
+) || return 1
+  v=$(printf '%s\n' "$out" |
+    awk '/^[[:space:]]*UID :/ {print $3; exit}')
+  case "$v" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$v"
+}
+
+# Probe both console ownership sources, even if one fails, so a known stale
+# value is never hidden by an unreadable peer. Sets CONSOLE_DEV_UID,
+# CONSOLE_STORE_UID, and CONSOLE_OWNERSHIP_STATE (clear, stale, or unknown) in
+# the caller's shell. On macOS 27 logging out an off-console Screen Sharing GUI
+# session can leave both /dev/console ownership and State:/Users/ConsoleUser
+# pointing at the hidden account even after its GUI domain is gone. configd
+# write-protects that dynamic-store key from root helpers, so the watcher can
+# detect and report the stale state, but clearing it requires a reboot.
+console_ownership_check() {
+  CONSOLE_DEV_UID=$(console_user_uid 2>/dev/null) || CONSOLE_DEV_UID=unknown
+  CONSOLE_STORE_UID=$(console_store_uid 2>/dev/null) || CONSOLE_STORE_UID=unknown
+  if [ "$CONSOLE_DEV_UID" = "$SS_UID" ] || [ "$CONSOLE_STORE_UID" = "$SS_UID" ]; then
+    CONSOLE_OWNERSHIP_STATE=stale
+  elif [ "$CONSOLE_DEV_UID" = unknown ] || [ "$CONSOLE_STORE_UID" = unknown ]; then
+    CONSOLE_OWNERSHIP_STATE=unknown
+  else
+    CONSOLE_OWNERSHIP_STATE=clear
+  fi
+}
+
+log_stale_console_ownership() {
+  log "ERROR: $SS_USER GUI session is absent but console ownership is still stale (/dev/console uid=${CONSOLE_DEV_UID:-unknown}, State:/Users/ConsoleUser uid=${CONSOLE_STORE_UID:-unknown}); reboot is required to clear it"
+}
+
+# Screen Sharing authenticates as xrealwake in a separate GUI login session.
+# Closing the client and waiting for screensharingd to exit does not log that
+# GUI session out. While it remains, macOS reports xrealwake as the console
+# user and suppresses Handoff/Universal Control advertising for the primary
+# user's session. Tear down only xrealwake's GUI domain. If macOS 27 leaves
+# stale console ownership after that off-console logout, fail closed with an
+# explicit reboot-required error; the watcher cannot legitimately write the
+# protected console-user key.
+logout_xrealwake_session() {
+  local i=0 uid=$SS_UID state
+  state=$(gui_session_state)
+  case "$state" in
+    absent)
+      console_ownership_check
+      case "$CONSOLE_OWNERSHIP_STATE" in
+        clear)
+          return 0
+          ;;
+        stale)
+          log_stale_console_ownership
+          return 1
+          ;;
+        *)
+          log "ERROR: cannot read console ownership while checking $SS_USER session"
+          return 1
+          ;;
+      esac
+      ;;
+    present) ;;
+    *)
+      log "ERROR: cannot determine whether $SS_USER GUI session exists (launchctl print gui/$uid failed)"
+      return 1
+      ;;
+  esac
+  if ! dedicated_xrealwake_account_ok; then
+    log "ERROR: refusing bootout gui/$uid: UID $uid is not owned uniquely by $SS_USER"
+    return 1
+  fi
+  log "SESSION: logging out $SS_USER GUI session (uid=$uid)"
+  if ! launchctl bootout "gui/$uid" >>"$LOG" 2>&1; then
+    log "ERROR: launchctl bootout gui/$uid failed"
+    return 1
+  fi
+  while [ "$i" -lt "$SESSION_LOGOUT_WAIT_TICKS" ]; do
+    state=$(gui_session_state)
+    case "$state" in
+      absent)
+        console_ownership_check
+        case "$CONSOLE_OWNERSHIP_STATE" in
+          clear)
+            log "SESSION: logged out $SS_USER GUI session; console ownership released"
+            return 0
+            ;;
+          stale)
+            log_stale_console_ownership
+            return 1
+            ;;
+          *)
+            log "ERROR: cannot read console ownership after $SS_USER GUI logout"
+            return 1
+            ;;
+        esac
+        ;;
+      unknown)
+        log "ERROR: cannot verify $SS_USER GUI domain cleanup (launchctl print gui/$uid unknown)"
+        return 1
+        ;;
+    esac
+    sleep 0.25
+    i=$((i + 1))
+  done
+  state=$(gui_session_state)
+  log "ERROR: $SS_USER GUI domain did not clear within $((SESSION_LOGOUT_WAIT_TICKS)) ticks (domain=$state)"
+  return 1
+}
+
 # Fail closed before changing any power state if prerequisites are missing.
 preflight_attach() {
   local ok=0 helper
@@ -359,8 +532,19 @@ wait_screensharing_release() {
   return 1
 }
 
-# Restore pmset only; the state file stays until restore_hold confirms both
-# RootDomain release and SleepDisabled restoration.
+clear_state_file() {
+  if ! rm -f "$STATE_FILE"; then
+    log "ERROR: could not remove saved state $STATE_FILE"
+    return 1
+  fi
+  if [ -e "$STATE_FILE" ] || [ -L "$STATE_FILE" ]; then
+    log "ERROR: saved state $STATE_FILE still exists after removal"
+    return 1
+  fi
+  return 0
+}
+
+# Restore pmset only; the state file stays until the caller clears it.
 restore_sleep_value() {
   local orig now
   if ! orig=$(read_state); then
@@ -375,35 +559,75 @@ restore_sleep_value() {
   return 1
 }
 
-# Release RootDomain and restore pmset. Keeps the state file if either step
-# fails so the watcher can retry without losing the original value.
-restore_hold() {
+# Release RootDomain and restore pmset, remembering completion of each step
+# independently so retries never repeat work already verified. Once both are
+# done, clear the saved original value so later cleanup retries cannot rewrite
+# a user's subsequent no-sleep change. If removal fails, a retry only retries
+# removal. The flags are dynamic-scoped from main() and reset for each hold.
+restore_power_state() {
   local ok=0
-  if [ -x "$PM_HELPER" ]; then
-    if ! "$PM_HELPER" release >>"$LOG" 2>&1; then
-      log "ERROR: $PM_HELPER release failed"
+  if [ "${power_release_done:-0}" = 0 ]; then
+    if [ -x "$PM_HELPER" ]; then
+      if "$PM_HELPER" release >>"$LOG" 2>&1; then
+        power_release_done=1
+      else
+        log "ERROR: $PM_HELPER release failed"
+        ok=1
+      fi
+    else
+      log "ERROR: missing executable $PM_HELPER; cannot release hold"
       ok=1
     fi
+  fi
+  if [ "${sleep_restore_done:-0}" = 0 ]; then
+    if restore_sleep_value; then
+      sleep_restore_done=1
+    else
+      ok=1
+    fi
+  fi
+  if [ "$ok" = 0 ]; then
+    power_restore_done=1
+    if ! clear_state_file; then
+      log "ERROR: power state restored but saved state could not be cleared"
+      ok=1
+    fi
+  fi
+  return "$ok"
+}
+
+# Release RootDomain, restore pmset, and log out the dedicated Screen Sharing
+# GUI session. Power restoration and GUI cleanup are tracked independently so
+# retries only repeat whichever part is still incomplete.
+restore_hold() {
+  local ok=0
+  if logout_xrealwake_session; then
+    session_cleanup_complete=1
   else
-    log "ERROR: missing executable $PM_HELPER; cannot release hold"
+    session_cleanup_complete=0
     ok=1
   fi
-  if ! restore_sleep_value; then
+  if ! restore_power_state; then
     ok=1
   fi
   if [ "$ok" = 0 ]; then
-    rm -f "$STATE_FILE"
     log "RESTORE: hold released and saved state cleared"
     return 0
   fi
-  log "ERROR: restore incomplete; keeping $STATE_FILE for retry"
+  log "ERROR: restore incomplete; remaining cleanup or power restoration will be retried"
   return 1
 }
 
 rollback_attach_before_pm() {
   if restore_sleep_value; then
-    rm -f "$STATE_FILE"
-    log "ATTACH: reverted SleepDisabled and cleared state"
+    power_release_done=1
+    sleep_restore_done=1
+    power_restore_done=1
+    if clear_state_file; then
+      log "ATTACH: reverted SleepDisabled and cleared state"
+    else
+      log "ERROR: failed to clear saved state after reverting SleepDisabled"
+    fi
   else
     log "ERROR: failed to revert SleepDisabled; keeping $STATE_FILE"
   fi
@@ -413,7 +637,7 @@ rollback_attach_after_pm() {
   if restore_hold; then
     log "ATTACH: rolled back hold"
   else
-    log "ERROR: rollback incomplete; keeping $STATE_FILE"
+    log "ERROR: rollback incomplete; cleanup or power restoration remains pending"
   fi
 }
 
@@ -446,6 +670,9 @@ attach() {
   fi
   info=$(ioreg -p IOUSB -w0 -l 2>/dev/null |
     grep -m 1 -B 2 -A 2 '"idVendor" = 13080' | tr '\n' ';')
+  power_restore_done=0
+  power_release_done=0
+  sleep_restore_done=0
   log "ATTACH: XREAL detected (${info:-no-usb-info}); original SleepDisabled=$orig"
   if ! pmset -a disablesleep 1 >/dev/null 2>&1; then
     log "ERROR: pmset -a disablesleep 1 failed; restoring original"
@@ -476,6 +703,10 @@ attach() {
     rollback_attach_after_pm
     return 1
   fi
+  power_restore_done=0
+  power_release_done=0
+  sleep_restore_done=0
+  session_cleanup_complete=0
   log "ATTACH: Screen Sharing auth hold active"
   return 0
 }
@@ -483,7 +714,7 @@ attach() {
 # Returns 0 when fully detached/restored, 2 when XREAL/lid returned and the
 # hold was reacquired during teardown, 1 when restoration remains pending.
 maybe_sleep_after_detach() {
-  local orig=$1 ext i ext_unknown
+  local orig=$1 current ext i ext_unknown
   if [ "$orig" != 0 ]; then
     log "DETACH: original SleepDisabled=$orig was not 0; not forcing sleep"
     return 0
@@ -517,6 +748,14 @@ maybe_sleep_after_detach() {
     return 0
   fi
   if [ "$ext" = 0 ]; then
+    if ! current=$(sleep_disabled); then
+      log "DETACH: cannot read current SleepDisabled; not forcing sleep"
+      return 0
+    fi
+    if [ "$current" != "$orig" ]; then
+      log "DETACH: SleepDisabled changed to $current (original $orig); respecting setting and not forcing sleep"
+      return 0
+    fi
     log "DETACH: lid closed, no external displays and XREAL absent; running pmset sleepnow"
     pmset sleepnow >/dev/null 2>&1
   else
@@ -528,12 +767,14 @@ maybe_sleep_after_detach() {
 # Returns 0 when fully detached/restored, 2 when XREAL/lid returned and the
 # hold was reacquired during teardown, 1 when restoration remains pending.
 detach() {
-  local orig wait_rc
+  local orig wait_rc session_cleanup_failed power_ok
   if ! orig=$(read_state); then
     log "ERROR: DETACH without a valid saved SleepDisabled; refusing to guess or sleep"
     stop_auth_hold
+    session_cleanup_complete=0
     return 1
   fi
+  session_cleanup_failed=0
   log "DETACH: XREAL/lid condition absent for ${DEBOUNCE_TICKS} polls; restoring"
   stop_auth_hold
   wait_screensharing_release
@@ -545,10 +786,11 @@ detach() {
       return 2
     fi
     log "ERROR: reattach during teardown failed"
-    if ! state_file_present; then
+    if ! state_file_present && [ "$session_cleanup_complete" = 1 ]; then
       log "DETACH: rollback already restored power state"
       return 0
     fi
+    return 1
   elif [ "$wait_rc" != 0 ]; then
     log "DETACH: proceeding without confirmed Screen Sharing assertion release"
   fi
@@ -559,17 +801,52 @@ detach() {
       return 2
     fi
     log "ERROR: reattach before restore failed"
-    if ! state_file_present; then
+    if ! state_file_present && [ "$session_cleanup_complete" = 1 ]; then
       log "DETACH: rollback already restored power state"
       return 0
     fi
-  fi
-  if ! restore_hold; then
-    log "ERROR: DETACH restore failed; state retained for retry"
     return 1
   fi
-  maybe_sleep_after_detach "$orig"
-  return 0
+  if logout_xrealwake_session; then
+    session_cleanup_failed=0
+    session_cleanup_complete=1
+  else
+    session_cleanup_failed=1
+    session_cleanup_complete=0
+  fi
+  if wanted_active; then
+    log "DETACH: XREAL/lid active again during GUI session cleanup"
+    if [ "$session_cleanup_failed" = 0 ]; then
+      log "DETACH: reacquiring hold after successful GUI cleanup"
+      if attach; then
+        log "DETACH: reacquired Screen Sharing hold"
+        return 2
+      fi
+      log "ERROR: reattach during GUI session cleanup failed"
+      if ! state_file_present && [ "$session_cleanup_complete" = 1 ]; then
+        log "DETACH: rollback already restored power state"
+        return 0
+      fi
+      return 1
+    fi
+    log "ERROR: not reacquiring hold while GUI session cleanup is incomplete"
+  fi
+  power_ok=0
+  if ! restore_power_state; then
+    power_ok=1
+  fi
+  if [ "$power_ok" = 0 ] && [ "$session_cleanup_failed" = 0 ]; then
+    log "RESTORE: hold released and saved state cleared"
+    maybe_sleep_after_detach "$orig"
+    return 0
+  fi
+  if [ "$session_cleanup_failed" != 0 ]; then
+    log "ERROR: GUI session cleanup failed; holding attachment until cleanup succeeds"
+  fi
+  if [ "$power_ok" != 0 ]; then
+    log "ERROR: restore incomplete; power restoration remains pending"
+  fi
+  return 1
 }
 
 CLEANED=0
@@ -579,9 +856,22 @@ cleanup() {
   log "EXIT: stopping probe"
   stop_auth_hold
   if state_file_present; then
-    if ! restore_hold; then
-      log "ERROR: EXIT restore incomplete; state retained for recovery"
+    local ok=0
+    # Restore power before the potentially slow GUI logout wait so launchd's
+    # exit timeout cannot kill cleanup after changing power settings.
+    if ! restore_power_state; then
+      ok=1
     fi
+    if ! logout_xrealwake_session; then
+      ok=1
+    fi
+    if [ "$ok" = 0 ]; then
+      log "RESTORE: hold released and saved state cleared"
+    else
+      log "ERROR: EXIT restore incomplete"
+    fi
+  elif ! logout_xrealwake_session; then
+    log "ERROR: EXIT GUI session cleanup failed"
   fi
 }
 
@@ -589,7 +879,9 @@ main() {
   local current state_orig present lid wanted poll_count attached restore_pending suppressed
   local attach_failures prereq_failures restore_failures missing_ticks
   local next_attach next_restore now rc delay p hold_ready_since orig_before arc
-  local prereq_restore recovery_started_since
+  local prereq_restore recovery_started_since pending_restore_orig sleep_orig
+  local session_cleanup_complete session_cleanup_failures next_session_cleanup
+  local power_ok power_restore_done power_release_done sleep_restore_done
 
   for p in "$LOG" "$STATE_FILE" "$PID_FILE" "$READY_FILE"; do
     if [ -L "$p" ]; then
@@ -639,10 +931,12 @@ main() {
   log "startup: xreal=$([ "$present" = 1 ] && echo yes || echo no) lid_closed=$([ "$lid" = 1 ] && echo yes || echo no) SleepDisabled=$current state=$state_orig"
 
   attached=0
-  if state_file_present; then
-    attached=1
-  fi
   restore_pending=0
+  pending_restore_orig=
+  sleep_orig=
+  power_restore_done=0
+  power_release_done=0
+  sleep_restore_done=0
   suppressed=0
   attach_failures=0
   prereq_failures=0
@@ -653,6 +947,9 @@ main() {
   hold_ready_since=0
   prereq_restore=0
   recovery_started_since=0
+  session_cleanup_complete=0
+  session_cleanup_failures=0
+  next_session_cleanup=0
   poll_count=0
 
   while :; do
@@ -666,6 +963,33 @@ main() {
     if [ "$present" = 1 ] && [ "$lid" = 1 ]; then
       wanted=1
     fi
+    if [ "$session_cleanup_complete" = 0 ] && [ "$attached" = 0 ] &&
+       [ "$now" -ge "$next_session_cleanup" ]; then
+      if logout_xrealwake_session; then
+        session_cleanup_complete=1
+        session_cleanup_failures=0
+        next_session_cleanup=0
+        if [ "$restore_pending" = 1 ]; then
+          next_restore=$now
+        fi
+      else
+        session_cleanup_complete=0
+        session_cleanup_failures=$((session_cleanup_failures + 1))
+        delay=$(retry_delay "$session_cleanup_failures" "$SESSION_CLEANUP_RETRY_SECONDS")
+        next_session_cleanup=$((now + delay))
+        log "SESSION: cleanup failed; retrying in ${delay}s"
+      fi
+      # The logout may wait tens of seconds; do not act on pre-cleanup state.
+      now=$(now_epoch)
+      present=0
+      xreal_present && present=1
+      lid=0
+      lid_closed && lid=1
+      wanted=0
+      if [ "$present" = 1 ] && [ "$lid" = 1 ]; then
+        wanted=1
+      fi
+    fi
     if [ "$wanted" = 0 ]; then
       attach_failures=0
       prereq_failures=0
@@ -676,7 +1000,8 @@ main() {
     fi
 
     if [ "$restore_pending" = 1 ]; then
-      if [ "$wanted" = 1 ] && [ "$suppressed" = 0 ] && [ "$prereq_restore" = 0 ]; then
+      if [ "$wanted" = 1 ] && [ "$session_cleanup_complete" = 1 ] &&
+         [ "$suppressed" = 0 ] && [ "$prereq_restore" = 0 ]; then
         if [ "$recovery_started_since" -ne 0 ] &&
            [ "$now" -ge $((recovery_started_since + PREFLIGHT_RECOVERY_GRACE_SECONDS)) ]; then
           log "RESTORE: prerequisites unavailable beyond grace; restoring power and continuing prerequisite checks"
@@ -707,6 +1032,7 @@ main() {
               hold_ready_since=0
               prereq_restore=0
               recovery_started_since=0
+              pending_restore_orig=
               log "RESTORE: reacquired hold instead of restoring"
             elif [ "$arc" = 2 ]; then
               prereq_failures=$((prereq_failures + 1))
@@ -724,12 +1050,18 @@ main() {
                 delay=$(retry_delay "$restore_failures" "$RESTORE_RETRY_SECONDS")
                 next_restore=$((now + delay))
                 log "ERROR: reattach failed with saved state; restoration still pending (retry ${delay}s)"
-              else
+              elif [ "$session_cleanup_complete" = 1 ]; then
                 restore_pending=0
                 attached=0
                 restore_failures=0
                 next_restore=0
                 log "ERROR: reattach failed; retrying in ${delay}s"
+              else
+                restore_pending=1
+                restore_failures=$((restore_failures + 1))
+                delay=$(retry_delay "$restore_failures" "$RESTORE_RETRY_SECONDS")
+                next_restore=$((now + delay))
+                log "ERROR: reattach failed and GUI session cleanup is pending; retrying in ${delay}s"
               fi
               if [ "$attach_failures" -ge "$MAX_ATTACH_FAILURES" ]; then
                 suppressed=1
@@ -740,7 +1072,14 @@ main() {
         fi
       elif [ "$now" -ge "$next_restore" ]; then
         orig_before=$(read_state 2>/dev/null || true)
-        if restore_hold; then
+        power_ok=0
+        if [ "${power_restore_done:-0}" = 1 ] &&
+           [ ! -e "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
+          :
+        elif ! restore_power_state; then
+          power_ok=1
+        fi
+        if [ "$power_ok" = 0 ] && [ "$session_cleanup_complete" = 1 ]; then
           restore_pending=0
           attached=0
           missing_ticks=0
@@ -752,11 +1091,19 @@ main() {
             suppressed=0
           fi
           recovery_started_since=0
+          sleep_orig=${orig_before:-$pending_restore_orig}
+          pending_restore_orig=
           log "RESTORE: pending hold restored and cleared"
-          if [ -n "$orig_before" ]; then
-            maybe_sleep_after_detach "$orig_before"
+          if [ -n "$sleep_orig" ]; then
+            maybe_sleep_after_detach "$sleep_orig"
           fi
         else
+          if [ "$session_cleanup_complete" != 1 ]; then
+            log "ERROR: RESTORE: GUI session cleanup still pending; power restoration will not repeat once complete"
+          fi
+          if [ "$power_ok" != 0 ]; then
+            log "ERROR: RESTORE: power restoration failed; retrying"
+          fi
           restore_failures=$((restore_failures + 1))
           delay=$(retry_delay "$restore_failures" "$RESTORE_RETRY_SECONDS")
           next_restore=$((now + delay))
@@ -765,9 +1112,17 @@ main() {
       fi
     elif [ "$attached" = 0 ]; then
       if state_file_present; then
-        attached=1
-        log "ERROR: found saved state without tracked hold; reconciling"
-      elif [ "$wanted" = 1 ] && [ "$suppressed" = 0 ] && [ "$now" -ge "$next_attach" ]; then
+        if [ "$session_cleanup_complete" = 1 ]; then
+          attached=1
+          log "ERROR: found saved state without tracked hold; reconciling"
+        else
+          restore_pending=1
+          pending_restore_orig=$(read_state 2>/dev/null || true)
+          next_restore=$now
+          log "ERROR: saved state present but GUI session cleanup is incomplete; blocking reattach"
+        fi
+      elif [ "$wanted" = 1 ] && [ "$suppressed" = 0 ] &&
+           [ "$session_cleanup_complete" = 1 ] && [ "$now" -ge "$next_attach" ]; then
         attach
         arc=$?
         if [ "$arc" = 0 ]; then
@@ -778,6 +1133,7 @@ main() {
           next_attach=0
           recovery_started_since=0
           prereq_restore=0
+          pending_restore_orig=
         elif [ "$arc" = 2 ]; then
           prereq_failures=$((prereq_failures + 1))
           delay=$(retry_delay "$prereq_failures" "$PREFLIGHT_RETRY_SECONDS")
@@ -788,6 +1144,7 @@ main() {
           attach_failures=$((attach_failures + 1))
           if state_file_present; then
             restore_pending=1
+            pending_restore_orig=$(read_state 2>/dev/null || true)
             next_restore=$now
             restore_failures=0
             log "ERROR: attach failed with saved state present; restoring power state"
@@ -812,6 +1169,13 @@ main() {
         attached=0
         hold_ready_since=0
         missing_ticks=0
+        if logout_xrealwake_session; then
+          session_cleanup_complete=1
+        else
+          session_cleanup_complete=0
+          next_session_cleanup=0
+          log "ERROR: GUI session cleanup failed after saved state loss; retrying"
+        fi
       elif [ "$wanted" = 1 ]; then
         missing_ticks=0
         if auth_hold_ready; then
@@ -833,6 +1197,7 @@ main() {
             if [ "$recovery_started_since" -ne 0 ] &&
                [ "$now" -ge $((recovery_started_since + PREFLIGHT_RECOVERY_GRACE_SECONDS)) ]; then
               log "HOLD: prerequisites unavailable beyond grace; restoring power and continuing prerequisite checks"
+              pending_restore_orig=$(read_state 2>/dev/null || true)
               if restore_hold; then
                 attached=0
                 restore_pending=0
@@ -841,8 +1206,10 @@ main() {
                 prereq_restore=0
                 recovery_started_since=0
                 hold_ready_since=0
+                pending_restore_orig=
                 log "RESTORE: recovery grace restored power state"
               else
+                attached=0
                 restore_pending=1
                 restore_failures=0
                 next_restore=$now
@@ -866,7 +1233,10 @@ main() {
                 attach_failures=$((attach_failures + 1))
                 if [ "$attach_failures" -ge "$MAX_ATTACH_FAILURES" ]; then
                   suppressed=1
+                  attached=0
+                  session_cleanup_complete=0
                   restore_pending=1
+                  pending_restore_orig=$(read_state 2>/dev/null || true)
                   next_restore=$now
                   restore_failures=0
                   log "HOLD: repeated hold loss ($attach_failures); restoring power state and suppressing until XREAL unplugs or lid opens"
@@ -876,6 +1246,7 @@ main() {
                   if [ "$arc" = 0 ]; then
                     next_attach=0
                     hold_ready_since=0
+                    pending_restore_orig=
                     log "HOLD: recovered authenticated hold"
                   elif [ "$arc" = 2 ]; then
                     attach_failures=$((attach_failures - 1))
@@ -886,7 +1257,9 @@ main() {
                     log "HOLD: prerequisites disappeared; rechecking in ${delay}s"
                   else
                     if state_file_present; then
+                      attached=0
                       restore_pending=1
+                      pending_restore_orig=$(read_state 2>/dev/null || true)
                       next_restore=$now
                       restore_failures=0
                       log "ERROR: recovery failed with saved state present; restoring power state"
@@ -913,10 +1286,12 @@ main() {
         hold_ready_since=0
         missing_ticks=$((missing_ticks + 1))
         if [ "$missing_ticks" -ge "$DEBOUNCE_TICKS" ] && [ "$now" -ge "$next_restore" ]; then
+          pending_restore_orig=$(read_state 2>/dev/null || true)
           detach
           rc=$?
           if [ "$rc" = 0 ]; then
             attached=0
+            pending_restore_orig=
             missing_ticks=0
             restore_failures=0
             next_restore=0
@@ -929,6 +1304,7 @@ main() {
             recovery_started_since=0
           elif [ "$rc" = 2 ]; then
             attached=1
+            pending_restore_orig=
             missing_ticks=0
             restore_failures=0
             next_restore=0
@@ -939,6 +1315,8 @@ main() {
             prereq_restore=0
             recovery_started_since=0
           else
+            attached=0
+            missing_ticks=0
             restore_pending=1
             restore_failures=$((restore_failures + 1))
             delay=$(retry_delay "$restore_failures" "$RESTORE_RETRY_SECONDS")

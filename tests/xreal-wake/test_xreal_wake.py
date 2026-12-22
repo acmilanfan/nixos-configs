@@ -1,6 +1,7 @@
 """Evaluate the mac-home-only XREAL wake controller and Screen Sharing setup."""
 from pathlib import Path
 import json
+import re
 import subprocess
 import unittest
 
@@ -35,6 +36,41 @@ def ci_disabled(expression):
 
 
 class XrealWake(unittest.TestCase):
+    def test_probe_placeholders_are_replaced(self):
+        script = (ROOT / "darwin" / "scripts" / "xreal-wake-probe.sh").read_text()
+        module = (ROOT / "darwin" / "xreal-wake.nix").read_text()
+        placeholders = set(re.findall(r"@[A-Z0-9_]+@", script))
+        self.assertIn("@XREAL_UID@", placeholders)
+        for placeholder in sorted(placeholders):
+            self.assertIn(f'"{placeholder}"', module)
+        context = evaluate(
+            "mac-home",
+            "builtins.getContext config.launchd.daemons.xreal-wake.command",
+        )
+        drvs = [path for path in context if path.endswith(".drv")]
+        self.assertEqual(len(drvs), 1, context)
+        build = subprocess.run(
+            ["nix-store", "--realise", drvs[0]],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if build.returncode:
+            raise AssertionError(build.stderr[-5000:])
+        rendered = Path(
+            build.stdout.strip().splitlines()[-1], "bin", "xreal-wake-probe"
+        ).read_text()
+        self.assertIn("SS_UID=${XREAL_WAKE_SS_UID:-598}", rendered)
+        self.assertNotIn("PRIMARY_USER", rendered)
+        self.assertNotIn("PRIMARY_USER", module)
+        self.assertNotIn("CONSOLE_HELPER", rendered)
+        self.assertNotIn("XREAL_WAKE_CONSOLE_HELPER", rendered)
+        self.assertNotIn("xreal-console-restore", rendered)
+        self.assertNotIn("xreal-console-restore", module)
+        self.assertNotIn("restore-console.c", module)
+        self.assertEqual(re.findall(r"@[A-Z0-9_]+@", rendered), [])
+
     def test_mac_work_is_isolated(self):
         value = evaluate(
             "mac-work",
@@ -72,7 +108,7 @@ class XrealWake(unittest.TestCase):
                 command = toString daemon.command;
                 config = {
                   inherit (daemon.serviceConfig) Label RunAtLoad KeepAlive
-                    ProcessType Umask StandardOutPath StandardErrorPath;
+                    ProcessType ExitTimeOut Umask StandardOutPath StandardErrorPath;
                 };
               };
               secret = { inherit (secret) path mode; };
@@ -99,6 +135,7 @@ class XrealWake(unittest.TestCase):
         self.assertTrue(config["RunAtLoad"])
         self.assertTrue(config["KeepAlive"])
         self.assertEqual(config["ProcessType"], "Background")
+        self.assertEqual(config["ExitTimeOut"], 60)
         self.assertEqual(config["Umask"], 63)
         self.assertEqual(config["StandardOutPath"], "/var/log/xreal-wake.err.log")
         self.assertEqual(config["StandardErrorPath"], "/var/log/xreal-wake.err.log")

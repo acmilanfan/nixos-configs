@@ -27,12 +27,40 @@ uses two root helpers while bringing the session up:
 - `xreal-pm wake` sets the RootDomain clamshell bit and ticks activity.
 - `xreal-hid-tickle` sends one F19 key through Karabiner's virtual keyboard.
 
+That Screen Sharing login also creates a separate `xrealwake` GUI login
+session. Its existence is independent of the TCP connection: after the client
+disconnects and `screensharingd` exits, the GUI session remains logged in and
+macOS continues to report `xrealwake` as the console user (even while the
+primary user's physical session still owns the display). The primary user's
+`sharingd` then logs `currentConsoleUser NO` and stops Handoff/Universal
+Control advertising over BLE. The watcher therefore logs out only the dedicated
+`xrealwake` GUI session with `launchctl bootout gui/<uid>` and waits for its
+GUI login domain to disappear. On macOS 27 that off-console logout can still
+leave `State:/Users/ConsoleUser` and `/dev/console` ownership pointing at the
+hidden account even after the GUI domain and session are gone. `configd`
+write-protects `State:/Users/ConsoleUser`; only entitled loginwindow/logind
+code may update it, so the root watcher has no legitimate in-place repair and
+does not try to restart `configd` or write the key from a helper. Instead it
+detects stale ownership, logs that a reboot is required, and fails cleanup;
+a reboot clears both. This cleanup runs on detach, failed-attach rollback,
+daemon exit, and at startup before any attachment or saved-state recovery so
+a stale session from a crash or older/manual probe is cleared first. Cleanup
+failure blocks new attachment until it succeeds. Power restoration is tracked
+independently: the watcher verifies RootDomain release and pmset restore, then
+clears the saved state even while GUI cleanup is still pending, so retries only
+repeat unfinished power work and never overwrite a later `no-sleep` change.
+
 The watcher only runs this privileged path while the lid is closed with XREAL
-attached. Opening the lid during a hold tears it down (restores power state,
-does not force sleep). Closing the lid with XREAL already attached starts it.
-AC vs battery is deliberately not inspected: like the verified probe, the
-sequence also runs on AC while the lid is closed; battery-only operation is the
-target requirement.
+attached. Opening the lid during a hold tears it down (restores power state and
+logs out the hidden GUI session, does not force sleep). Closing the lid with
+XREAL already attached starts it. AC vs battery is deliberately not inspected:
+like the verified probe, the sequence also runs on AC while the lid is closed;
+battery-only operation is the target requirement. While the hidden Screen
+Sharing session is active, Handoff/Universal Control advertising for the
+primary user can be suspended because macOS reports `xrealwake` as the console
+user; detachment logs it out. If the macOS 27 off-console logout leaves the
+write-protected console user stale, the watcher fails closed and logs that a
+reboot is required instead of declaring restoration complete.
 
 Attach sequence:
 
@@ -78,23 +106,46 @@ Detach (one debounced loss of "XREAL attached and lid closed", normally four
    assertion (normally about 15 seconds). If XREAL/lid becomes active again
    during this wait, the watcher reacquires the hold directly without
    releasing RootDomain or restoring sleep eligibility.
-3. Run `xreal-pm release` and restore the saved `SleepDisabled` value,
-   verifying both. Any failure keeps `/var/db/xreal-wake.state` and retries
-   with backoff; restoration is not abandoned. A pending restore reconciles
-   current state: if XREAL/lid become active again it reacquires the hold
-   instead of releasing RootDomain; after a successful restoration it runs the
-   normal lid/external-display/sleep decision.
-4. If the saved value was 0, the lid is closed, no external display remains,
-   and the glasses did not reappear, run `pmset sleepnow`. If `SleepDisabled`
-   was already 1 (`no-sleep on`), that setting is preserved and the watcher
-   does not force sleep. Changes to `no-sleep` made while the glasses are
-   attached are replaced by the attach-time saved value on restore.
+3. Log out the dedicated `xrealwake` GUI session with
+   `launchctl bootout gui/598` (the UID comes from the module's validated
+   account) and wait for its GUI login domain to disappear. Check that both
+   `/dev/console` ownership and `State:/Users/ConsoleUser` no longer report
+   UID 598. If macOS left either stale, log an explicit `console ownership is
+   still stale ... reboot is required` error, fail cleanup, and block every
+   reattachment path until cleanup succeeds; the watcher cannot write the
+   protected dynamic-store key. Clear the stale state with a reboot rather than
+   restarting `configd` or writing the key from an unentitled helper. A failed
+   or timed-out GUI logout also keeps cleanup pending and is retried rather
+   than reporting successful detach.
+4. Run `xreal-pm release` and restore the saved `SleepDisabled` value,
+   verifying both. If either step fails, keep `/var/db/xreal-wake.state` and
+   retry only the unfinished step with backoff; restoration is not abandoned.
+   Once both are verified, clear the saved state even if GUI cleanup is still
+   pending, so later cleanup retries cannot reapply pmset or undo a later
+   `no-sleep` change. A pending restore reconciles current state: it can
+   reacquire the hold instead of releasing power only after GUI cleanup has
+   succeeded; if cleanup failed, it restores power once and stays blocked until
+   cleanup succeeds. After a successful restoration it runs the normal
+   lid/external-display/sleep decision.
+5. If the saved value was 0, the lid is closed, no external display remains,
+   and the glasses did not reappear, run `pmset sleepnow`. This decision runs
+   only after GUI cleanup succeeds (even when power restoration finished
+   earlier) and rechecks current `SleepDisabled` first, so a later user change
+   to 1 is respected. If `SleepDisabled` was already 1 (`no-sleep on`), that
+   setting is preserved and the watcher does not force sleep. Changes to
+   `no-sleep` made while the glasses are attached are replaced by the
+   attach-time saved value on restore.
 
-A daemon restart with a saved state file reconciles the flag rather than
-guessing: a valid state is reused for recovery if XREAL+lid are active; if
-not, the watcher restores after the debounce window. A corrupt state file is
-preserved for diagnosis and refuses new holds instead of recording a temporary
-`1` as the original value.
+A daemon restart with a saved state file runs GUI session cleanup before
+reconciling or reusing that state. If cleanup succeeds, a valid saved value can
+be reused for recovery when XREAL+lid are active or restored after the debounce
+window. If cleanup fails, startup restores power once, clears the saved value
+once power restoration is verified, and blocks reattachment until cleanup
+succeeds. When idle with no saved state, startup clears any stale `xrealwake`
+GUI session left by a previous crash or manual probe and logs a reboot-required
+error if console ownership is still stale. A corrupt state file is preserved
+for diagnosis and refuses new holds instead of recording a temporary `1` as the
+original value.
 
 ## Nix-managed pieces on mac-home
 
@@ -171,14 +222,20 @@ dscl . -read /Groups/com.apple.access_screensharing GroupMembership
 pmset -g | grep SleepDisabled
 ```
 
+If a pre-existing macOS 27 stale console user is present, the watcher logs
+`console ownership is still stale` and blocks new holds; reboot `mac-home`
+after the rebuild to clear it.
+
 Battery/lid test (no AC, no USB-PD, no adapter):
 
 1. Close the lid on battery and wait for sleep.
 2. Plug the XREAL One Pro into USB-C. Within a few seconds the glasses
    display should light; the internal panel should stay off.
 3. Unplug the glasses. After `screensharingd` exits (~15 s), `SleepDisabled`
-   returns to 0 and the Mac sleeps because the lid is closed and no external
-   display remains.
+   returns to 0. If GUI logout clears console ownership, the Mac sleeps because
+   the lid is closed and no external display remains. If macOS 27 leaves console
+   ownership stale, the watcher logs that a reboot is required, does not force
+   sleep, and blocks new holds until the reboot clears it.
 4. Check `/var/log/xreal-wake.log` for `ATTACH:`, `SCREENSHARING:`, `DETACH:`,
    and `RESTORE:` entries. `pmset -g log` should show the full wake and
    `Display is turned on` during attach.
@@ -193,7 +250,29 @@ Useful troubleshooting checks:
 sudo tail -n 50 /var/log/xreal-wake.log
 pmset -g assertions | grep -E 'screensharingd|UserIsActive'
 pmset -g log | grep -E 'EvaluateClamshell|Display is turned on|Created UserIsActive' | tail -20
+stat -f '%Su %u' /dev/console
+scutil <<< 'show State:/Users/ConsoleUser'
+sudo launchctl print gui/598 2>&1 | head -5
 ```
+
+A stopped `screensharingd` does not prove the hidden GUI session is gone: check
+that `xrealwake` is absent from `who` and `last xrealwake` does not say still
+logged in, that `sudo launchctl print gui/598` reports an explicit missing
+domain (`Could not find domain` / exit 112, or `Domain does not support
+specified action` / exit 125 for an existing account with no GUI login domain),
+and that both `/dev/console` ownership and the top-level `UID` in `scutil show
+State:/Users/ConsoleUser` are the primary user, not 598. An unprivileged
+`Operation not permitted` from `launchctl print` does not establish absence;
+the watcher treats that as unknown and keeps cleanup pending. The watcher logs
+`SESSION: logged out xrealwake GUI session; console ownership released` after a
+successful cleanup. If the GUI domain is gone but either source still reports
+UID 598, it logs `ERROR: xrealwake GUI session is absent but console ownership
+is still stale ... reboot is required to clear it`, keeps cleanup pending, and
+blocks new holds even when XREAL is replugged; power restoration is still
+verified once, but cleanup retries never repeat it after the saved state is
+cleared. Reboot `mac-home` to restore the primary user's console state. Do not
+rewrite `State:/Users/ConsoleUser` from an unentitled helper or restart
+`configd`.
 
 ## Rollback
 
@@ -201,7 +280,9 @@ Removing the module does not undo the host-wide Screen Sharing enablement or
 delete the account:
 
 1. Remove `./xreal-wake.nix` from the imports in `darwin/mac-home.nix` and
-   rebuild so `local.xreal-wake` is unloaded.
+   rebuild so `local.xreal-wake` is unloaded. If the hidden Screen Sharing
+   session is still logged in, clear it with
+   `sudo launchctl bootout gui/598`.
 2. To disable Screen Sharing (if it was not enabled before):
 
    ```sh

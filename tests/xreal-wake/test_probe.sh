@@ -123,6 +123,44 @@ echo "unexpected ps $*" >&2
 exit 1
 SH
 
+cat > "$SHIM/stat" <<'SH'
+#!/bin/bash
+if [ "${1:-}" = "-f" ] && [ "${2:-}" = "%u" ] && [ "${3:-}" = "/dev/console" ]; then
+  if [ -f "$TEST_WORK/console_uid" ]; then
+    cat "$TEST_WORK/console_uid"
+  else
+    echo 501
+  fi
+  exit 0
+fi
+exec /usr/bin/stat "$@"
+SH
+
+cat > "$SHIM/scutil" <<'SH'
+#!/bin/bash
+cat >/dev/null
+val=$(cat "$TEST_WORK/console_store_uid" 2>/dev/null || echo 501)
+printf '<dictionary> {\n  UID : %s\n}\n' "$val"
+SH
+
+cat > "$SHIM/dscl" <<'SH'
+#!/bin/bash
+if [ "${1:-}" = "." ] && [ "${2:-}" = "-list" ] && [ "${3:-}" = "/Users" ] && [ "${4:-}" = "UniqueID" ]; then
+  if [ -f "$TEST_WORK/dscl_fail" ]; then
+    echo "dscl failed" >&2
+    exit 1
+  fi
+  if [ -f "$TEST_WORK/dscl_users" ]; then
+    cat "$TEST_WORK/dscl_users"
+  else
+    printf 'gentooway 501\nxrealwake 598\n'
+  fi
+  exit 0
+fi
+echo "unexpected dscl $*" >&2
+exit 1
+SH
+
 cat > "$SHIM/date" <<'SH'
 #!/bin/bash
 if [ "${1:-}" = "+%s" ] && [ -f "$TEST_WORK/fake_epoch" ]; then
@@ -149,6 +187,63 @@ system/com.apple.screensharing = {
 	}
 }
 EOF
+  exit 0
+fi
+if [ "${1:-}" = "print" ] && [ "${2:-}" = "gui/${XREAL_WAKE_SS_UID:-598}" ]; then
+  if [ -f "$TEST_WORK/gui_print_unknown" ]; then
+    echo "Could not print domain: 1: Operation not permitted" >&2
+    exit 1
+  fi
+  if [ -f "$TEST_WORK/xrealwake_gui_session" ]; then
+    echo "gui/${XREAL_WAKE_SS_UID:-598} = {"
+    echo '	type = login'
+    echo '}'
+    exit 0
+  fi
+  if [ -f "$TEST_WORK/gui_print_112" ]; then
+    echo "Bad request."
+    echo "Could not find domain for user gui: ${XREAL_WAKE_SS_UID:-598}" >&2
+    exit 112
+  fi
+  echo "Could not print domain: 125: Domain does not support specified action" >&2
+  exit 125
+fi
+if [ "${1:-}" = "bootout" ] && [ "${2:-}" = "gui/${XREAL_WAKE_SS_UID:-598}" ]; then
+  echo "bootout $2" >> "$TEST_WORK/launchctl.log"
+  count=$(cat "$TEST_WORK/bootout_count" 2>/dev/null || echo 0)
+  count=$((count + 1))
+  echo "$count" > "$TEST_WORK/bootout_count"
+  if [ -f "$TEST_WORK/bootout_delay" ]; then
+    sleep "$(cat "$TEST_WORK/bootout_delay" 2>/dev/null || echo 0)"
+  fi
+  if [ -f "$TEST_WORK/bootout_fail" ]; then
+    if [ -f "$TEST_WORK/replug_on_bootout_fail" ]; then
+      touch "$TEST_WORK/xreal_present"
+    fi
+    echo "Boot-out failed: 1: Operation not permitted" >&2
+    exit 1
+  fi
+  if [ -f "$TEST_WORK/bootout_fail_once" ]; then
+    rm -f "$TEST_WORK/bootout_fail_once"
+    echo "Boot-out failed: 1: Operation not permitted" >&2
+    exit 1
+  fi
+  if [ -f "$TEST_WORK/bootout_fail_second" ] && [ "$count" -eq 2 ]; then
+    echo "Boot-out failed: 1: Operation not permitted" >&2
+    exit 1
+  fi
+  if [ ! -f "$TEST_WORK/bootout_noop" ]; then
+    rm -f "$TEST_WORK/xrealwake_gui_session"
+    # Model macOS clearing console ownership on logout unless a test marks the
+    # macOS 27 stale-console bug.
+    if [ ! -f "$TEST_WORK/console_left_stale" ]; then
+      echo 501 > "$TEST_WORK/console_uid"
+      echo 501 > "$TEST_WORK/console_store_uid"
+    fi
+    if [ -f "$TEST_WORK/replug_during_bootout" ]; then
+      touch "$TEST_WORK/xreal_present"
+    fi
+  fi
   exit 0
 fi
 echo "unexpected launchctl $*" >&2
@@ -184,10 +279,24 @@ if [ "$pw" != "test-password" ] || [ -f "$TEST_WORK/auth_reject" ]; then
   echo "bad-password" > "$TEST_WORK/auth.status"
   exit 3
 fi
-if [ -f "$TEST_WORK/auth_delay" ]; then
-  sleep "$(cat "$TEST_WORK/auth_delay" 2>/dev/null || echo 0)"
-fi
+cleanup_auth() {
+  [ -n "$ready_file" ] && rm -f "$ready_file"
+  rm -f "$TEST_WORK/auth.pid"
+  echo "stopped" > "$TEST_WORK/auth.status"
+  exit 0
+}
+trap cleanup_auth TERM
+trap 'exit 0' INT
 printf '%s\n' "$$" > "$TEST_WORK/auth.pid"
+printf '%s\n' "$$" > "$TEST_WORK/auth.last_pid"
+: > "$TEST_WORK/xrealwake_gui_session"
+printf '598\n' > "$TEST_WORK/console_uid"
+printf '598\n' > "$TEST_WORK/console_store_uid"
+if [ -f "$TEST_WORK/auth_delay" ]; then
+  delay=$(cat "$TEST_WORK/auth_delay" 2>/dev/null || echo 0)
+  sleep "$delay" &
+  wait $! || true
+fi
 if [ -n "$ready_file" ]; then printf 'ready\n' > "$ready_file"; fi
 echo "started" > "$TEST_WORK/auth.status"
 if [ -f "$TEST_WORK/auth_exit_after" ]; then
@@ -207,14 +316,6 @@ if [ -f "$TEST_WORK/auth_exit_always" ]; then
   echo "exited" > "$TEST_WORK/auth.status"
   exit 0
 fi
-cleanup_auth() {
-  [ -n "$ready_file" ] && rm -f "$ready_file"
-  rm -f "$TEST_WORK/auth.pid"
-  echo "stopped" > "$TEST_WORK/auth.status"
-  exit 0
-}
-trap cleanup_auth TERM
-trap 'exit 0' INT
 while :; do sleep 0.05; done
 SH
 chmod +x "$WORK/fake-pm" "$WORK/fake-hid" "$FAKE_BIN/xreal-wake-auth"
@@ -228,11 +329,14 @@ export XREAL_WAKE_HID_TICKLE="$WORK/fake-hid"
 export XREAL_WAKE_AUTH_HELPER="$FAKE_BIN/xreal-wake-auth"
 export XREAL_WAKE_PASSWORD_FILE="$WORK/secret/password"
 export XREAL_WAKE_SS_USER=xrealwake
+export XREAL_WAKE_SS_UID=598
 export XREAL_WAKE_POLL=0.02
 export XREAL_WAKE_DEBOUNCE_TICKS=1
 export XREAL_WAKE_RELEASE_WAIT_TICKS=4
 export XREAL_WAKE_READY_WAIT_TICKS=20
 export XREAL_WAKE_READY_TICK_SECONDS=0.05
+export XREAL_WAKE_SESSION_LOGOUT_WAIT_TICKS=4
+export XREAL_WAKE_SESSION_CLEANUP_RETRY_SECONDS=0
 export XREAL_WAKE_ATTACH_RETRY_SECONDS=0
 export XREAL_WAKE_RESTORE_RETRY_SECONDS=0
 export XREAL_WAKE_MAX_ATTACH_FAILURES=3
@@ -283,7 +387,14 @@ reset_case() {
     "$WORK"/pm_fail_release "$WORK"/pmset_fail_read "$WORK"/pmset_fail_set \
     "$WORK"/pmset_fail_restore "$WORK"/pmset_fail_restore_once "$WORK"/pmset_omit \
     "$WORK"/auth_reject "$WORK"/auth_delay "$WORK"/auth_exit_after "$WORK"/auth_exit_always \
-    "$WORK"/screensharing_unavailable "$WORK"/fake_epoch "$WORK"/main.out "$WORK"/main.err
+    "$WORK"/screensharing_unavailable "$WORK"/fake_epoch "$WORK"/main.out "$WORK"/main.err \
+    "$WORK"/xrealwake_gui_session "$WORK"/console_uid "$WORK"/bootout_fail \
+    "$WORK"/bootout_noop "$WORK"/console_stuck "$WORK"/launchctl.log \
+    "$WORK"/gui_print_unknown "$WORK"/bootout_fail_once "$WORK"/replug_during_bootout \
+    "$WORK"/dscl_fail "$WORK"/dscl_users "$WORK"/auth.last_pid \
+    "$WORK"/bootout_delay "$WORK"/bootout_fail_second "$WORK"/bootout_count \
+    "$WORK"/console_store_uid "$WORK"/console_left_stale \
+    "$WORK"/replug_on_bootout_fail "$WORK"/gui_print_112
   LOG="$STATE_DIR/xreal.log"
   STATE_FILE="$STATE_DIR/xreal.state"
   PID_FILE="$STATE_DIR/auth.pid"
@@ -294,6 +405,8 @@ reset_case() {
   RELEASE_WAIT_TICKS=4
   READY_WAIT_TICKS=20
   READY_TICK_SECONDS=0.05
+  SESSION_LOGOUT_WAIT_TICKS=4
+  SESSION_CLEANUP_RETRY_SECONDS=0
   PREFLIGHT_RETRY_SECONDS=0
   PREFLIGHT_RECOVERY_GRACE_SECONDS=30
   ATTACH_RETRY_SECONDS=0
@@ -301,6 +414,10 @@ reset_case() {
   MAX_ATTACH_FAILURES=3
   STABLE_HOLD_SECONDS=60
   MAX_POLLS=0
+  power_restore_done=0
+  power_release_done=0
+  sleep_restore_done=0
+  session_cleanup_complete=0
 }
 
 present_xreal() { touch "$WORK/xreal_present"; }
@@ -576,6 +693,651 @@ RELEASE_WAIT_TICKS=2
 wait_screensharing_release
 assert_eq "release wait returns 2 when XREAL/lid returns" 2 "$?"
 
+# --- hidden Screen Sharing GUI session cleanup ------------------------------
+reset_case
+if logout_xrealwake_session; then
+  check "absent xrealwake GUI session is already clean" true
+else
+  check "absent xrealwake GUI session is already clean" false
+fi
+check "absent xrealwake GUI session does not bootout" file_lacks "$WORK/launchctl.log" '^bootout '
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+assert_eq "logout_xrealwake_session logs out lingering session" 0 "$logout_rc"
+check "session cleanup boots out only the xrealwake GUI domain" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "session cleanup removes lingering GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "session cleanup logs completion" file_has "$LOG" 'SESSION: logged out xrealwake GUI session'
+check "session cleanup verifies console ownership release" file_has "$LOG" 'console ownership released'
+assert_eq "session cleanup leaves /dev/console owner clear" 501 "$(cat "$WORK/console_uid")"
+assert_eq "session cleanup leaves dynamic store console uid clear" 501 "$(cat "$WORK/console_store_uid")"
+check "session cleanup does not log stale-console recovery" file_lacks "$LOG" 'console ownership is still stale'
+
+reset_case
+echo 598 > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "absent GUI session with stale console ownership fails cleanup" true
+else
+  check "absent GUI session with stale console ownership fails cleanup" false
+fi
+check "absent stale-console cleanup does not bootout a missing GUI domain" file_lacks "$WORK/launchctl.log" '^bootout '
+check "absent stale-console cleanup logs reboot requirement" file_has "$LOG" 'GUI session is absent but console ownership is still stale'
+check "absent stale-console cleanup reports stale UIDs" file_has "$LOG" '/dev/console uid=598, State:/Users/ConsoleUser uid=598'
+check "absent stale-console cleanup says reboot required" file_has "$LOG" 'reboot is required to clear it'
+assert_eq "absent stale-console cleanup leaves /dev/console unchanged" 598 "$(cat "$WORK/console_uid")"
+assert_eq "absent stale-console cleanup leaves dynamic store unchanged" 598 "$(cat "$WORK/console_store_uid")"
+
+reset_case
+echo unknown > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "unreadable /dev/console does not hide stale store ownership" true
+else
+  check "unreadable /dev/console does not hide stale store ownership" false
+fi
+check "partial stale diagnostic captures both sources" file_has "$LOG" '/dev/console uid=unknown, State:/Users/ConsoleUser uid=598'
+check "partial stale diagnostic requires reboot" file_has "$LOG" 'reboot is required to clear it'
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 501 > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+touch "$WORK/console_left_stale"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "stale dynamic-store console uid after bootout fails cleanup" true
+else
+  check "stale dynamic-store console uid after bootout fails cleanup" false
+fi
+check "stale dynamic-store cleanup still boots out GUI domain" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "stale dynamic-store cleanup removes GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "stale dynamic-store cleanup reports reboot requirement" file_has "$LOG" 'console ownership is still stale'
+check "stale dynamic-store cleanup reports store UID" file_has "$LOG" '/dev/console uid=501, State:/Users/ConsoleUser uid=598'
+check "stale dynamic-store cleanup does not report release" file_lacks "$LOG" 'console ownership released'
+assert_eq "stale dynamic-store cleanup leaves store UID unchanged" 598 "$(cat "$WORK/console_store_uid")"
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+touch "$WORK/console_left_stale"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "stale console ownership after bootout fails cleanup" true
+else
+  check "stale console ownership after bootout fails cleanup" false
+fi
+check "stale console cleanup removes GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "stale console cleanup logs stale error" file_has "$LOG" 'GUI session is absent but console ownership is still stale'
+check "stale console cleanup leaves /dev/console unchanged" test "$(cat "$WORK/console_uid")" = 598
+check "stale console cleanup leaves dynamic store unchanged" test "$(cat "$WORK/console_store_uid")" = 598
+check "stale console cleanup does not log success" file_lacks "$LOG" 'console ownership released'
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+touch "$WORK/bootout_fail"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "failed GUI session bootout fails cleanup" true
+else
+  check "failed GUI session bootout fails cleanup" false
+fi
+check "failed GUI session bootout is logged" file_has "$LOG" 'launchctl bootout gui/598 failed'
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+touch "$WORK/gui_print_unknown"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "unknown GUI domain state fails cleanup closed" true
+else
+  check "unknown GUI domain state fails cleanup closed" false
+fi
+check "unknown GUI domain state does not bootout" file_lacks "$WORK/launchctl.log" '^bootout '
+check "unknown GUI domain state is logged" file_has "$LOG" 'cannot determine whether xrealwake GUI session exists'
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+attach
+touch "$WORK/bootout_noop"
+SESSION_LOGOUT_WAIT_TICKS=1
+cleanup
+assert_eq "exit cleanup restores power even when GUI logout stalls" 0 "$(cat "$WORK/pmset_value")"
+check "exit cleanup clears state after power restore despite failed logout" test ! -e "$STATE_FILE"
+check "exit cleanup logs incomplete restore" file_has "$LOG" 'EXIT restore incomplete'
+restore_line=$(grep -n 'RESTORE: verified SleepDisabled=0 restored' "$LOG" 2>/dev/null | head -1 | cut -d: -f1)
+logout_line=$(grep -n 'SESSION: logging out xrealwake GUI session' "$LOG" 2>/dev/null | head -1 | cut -d: -f1)
+if [ -n "$restore_line" ] && [ -n "$logout_line" ] && [ "$restore_line" -lt "$logout_line" ]; then
+  check "exit cleanup restores power before slow logout" true
+else
+  check "exit cleanup restores power before slow logout" false
+fi
+CLEANED=0
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+printf 'gentooway 501\nsomeoneelse 598\n' > "$WORK/dscl_users"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "mismatched UID owner refuses GUI bootout" true
+else
+  check "mismatched UID owner refuses GUI bootout" false
+fi
+check "mismatched UID owner does not bootout" file_lacks "$WORK/launchctl.log" '^bootout '
+check "mismatched UID owner is logged" file_has "$LOG" 'UID 598 is not owned uniquely by xrealwake'
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+touch "$WORK/dscl_fail"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "dscl failure refuses GUI bootout" true
+else
+  check "dscl failure refuses GUI bootout" false
+fi
+check "dscl failure does not bootout" file_lacks "$WORK/launchctl.log" '^bootout '
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+touch "$WORK/bootout_noop"
+SESSION_LOGOUT_WAIT_TICKS=2
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+if [ "$logout_rc" -ne 0 ]; then
+  check "bootout success with lingering domain fails cleanup" true
+else
+  check "bootout success with lingering domain fails cleanup" false
+fi
+check "lingering domain remains after bootout noop" test -e "$WORK/xrealwake_gui_session"
+check "lingering domain timeout is logged" file_has "$LOG" 'GUI domain did not clear'
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+attach
+check "attach fixture created Screen Sharing GUI session" test -e "$WORK/xrealwake_gui_session"
+absent_xreal
+if detach; then detach_rc=0; else detach_rc=$?; fi
+assert_eq "detach succeeds while logging out GUI session" 0 "$detach_rc"
+check "detach boots out xrealwake GUI domain" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "detach leaves no xrealwake GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "detach logs GUI session cleanup" file_has "$LOG" 'SESSION: logged out xrealwake GUI session'
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+attach
+absent_xreal
+touch "$WORK/bootout_fail"
+if detach; then detach_rc=0; else detach_rc=$?; fi
+if [ "$detach_rc" -ne 0 ]; then
+  check "detach with failed GUI session cleanup stays pending" true
+else
+  check "detach with failed GUI session cleanup stays pending" false
+fi
+check "failed cleanup clears state once power is restored" test ! -e "$STATE_FILE"
+assert_eq "failed cleanup still restores SleepDisabled" 0 "$(cat "$WORK/pmset_value")"
+check "failed cleanup leaves unlogged GUI session" test -e "$WORK/xrealwake_gui_session"
+rm -f "$WORK/bootout_fail"
+if logout_xrealwake_session; then logout_rc=0; else logout_rc=$?; fi
+assert_eq "cleanup-only retry clears failed GUI logout" 0 "$logout_rc"
+check "cleanup-only retry removes xrealwake GUI session" test ! -e "$WORK/xrealwake_gui_session"
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+attach
+absent_xreal
+touch "$WORK/replug_during_bootout"
+if detach; then detach_rc=0; else detach_rc=$?; fi
+assert_eq "detach replug during GUI logout reacquires hold" 2 "$detach_rc"
+check "replug during GUI logout runs wake again" test "$(count_lines '^wake$' "$WORK/pm.log")" -eq 2
+check "replug during GUI logout does not release RootDomain" file_lacks "$WORK/pm.log" '^release$'
+check "replug during GUI logout keeps saved state" test -e "$STATE_FILE"
+check "replug during GUI logout logs reacquire" file_has "$LOG" 'reacquiring hold after successful GUI cleanup'
+check "replug during GUI logout does not sleep" file_lacks "$WORK/pmset.log" '^sleepnow$'
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+attach
+absent_xreal
+touch "$WORK/bootout_fail" "$WORK/replug_on_bootout_fail"
+if detach; then detach_rc=0; else detach_rc=$?; fi
+if [ "$detach_rc" -ne 0 ]; then
+  check "failed GUI cleanup with replug stays pending" true
+else
+  check "failed GUI cleanup with replug stays pending" false
+fi
+check "failed GUI cleanup with replug does not reacquire" file_has "$LOG" 'not reacquiring hold while GUI session cleanup is incomplete'
+assert_eq "failed GUI cleanup with replug runs wake once" 1 "$(count_lines '^wake$' "$WORK/pm.log")"
+assert_eq "failed GUI cleanup with replug logs one attach" 1 "$(count_lines 'ATTACH: Screen Sharing auth hold active' "$LOG")"
+check "failed GUI cleanup with replug clears state after power restore" test ! -e "$STATE_FILE"
+assert_eq "failed GUI cleanup with replug restores SleepDisabled" 0 "$(cat "$WORK/pmset_value")"
+check "failed GUI cleanup with replug leaves unlogged GUI session" test -e "$WORK/xrealwake_gui_session"
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+attach
+touch "$WORK/console_left_stale"
+absent_xreal
+if detach; then detach_rc=0; else detach_rc=$?; fi
+if [ "$detach_rc" -ne 0 ]; then
+  check "detach with stale console ownership stays pending" true
+else
+  check "detach with stale console ownership stays pending" false
+fi
+check "detach stale console boots out GUI session" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "detach stale console removes GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "detach stale console logs stale-console error" file_has "$LOG" 'GUI session is absent but console ownership is still stale'
+check "detach stale console says reboot required" file_has "$LOG" 'reboot is required to clear it'
+check "detach stale console clears saved state after power restoration" test ! -e "$STATE_FILE"
+assert_eq "detach stale console still restores SleepDisabled" 0 "$(cat "$WORK/pmset_value")"
+check "detach stale console logs cleanup pending" file_has "$LOG" 'GUI session cleanup failed; holding attachment until cleanup succeeds'
+check "detach stale console does not report release" file_lacks "$LOG" 'console ownership released'
+check "detach stale console does not sleep" file_lacks "$WORK/pmset.log" '^sleepnow$'
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+echo 0.5 > "$WORK/auth_delay"
+READY_WAIT_TICKS=2
+READY_TICK_SECONDS=0.05
+if attach; then attach_rc=0; else attach_rc=$?; fi
+if [ "$attach_rc" -ne 0 ]; then
+  check "rollback after GUI login before readiness fails attach" true
+else
+  check "rollback after GUI login before readiness fails attach" false
+fi
+check "rollback logs out GUI session created before readiness" file_has "$LOG" 'SESSION: logged out xrealwake GUI session'
+check "rollback bootouts GUI session created before readiness" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "rollback removes GUI session created before readiness" test ! -e "$WORK/xrealwake_gui_session"
+assert_eq "rollback restores SleepDisabled after pre-ready login" 0 "$(cat "$WORK/pmset_value")"
+check "rollback clears state after pre-ready login" test ! -e "$STATE_FILE"
+last_auth_pid=$(cat "$WORK/auth.last_pid" 2>/dev/null || true)
+if [ -n "$last_auth_pid" ] && ! kill -0 "$last_auth_pid" 2>/dev/null; then
+  auth_gone=1
+else
+  auth_gone=0
+fi
+assert_eq "rollback stops pre-ready auth helper" 1 "$auth_gone"
+check "rollback pre-ready auth helper recorded stop" file_has "$WORK/auth.status" '^stopped$'
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+attach
+absent_xreal
+touch "$WORK/replug_during_bootout" "$WORK/bootout_fail_second"
+echo 0.5 > "$WORK/auth_delay"
+READY_WAIT_TICKS=2
+READY_TICK_SECONDS=0.05
+if detach; then detach_rc=0; else detach_rc=$?; fi
+if [ "$detach_rc" -ne 0 ]; then
+  check "detach keeps pending restore when reattach rollback fails cleanup" true
+else
+  check "detach keeps pending restore when reattach rollback fails cleanup" false
+fi
+check "failed reattach rollback clears saved state after power restore" test ! -e "$STATE_FILE"
+check "failed reattach rollback keeps unlogged GUI session" test -e "$WORK/xrealwake_gui_session"
+check "failed reattach rollback attempts second bootout" test "$(count_lines '^bootout gui/598$' "$WORK/launchctl.log")" -eq 2
+check "failed reattach rollback logs failure" file_has "$LOG" 'reattach during GUI session cleanup failed'
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_log 'SESSION: logged out xrealwake GUI session'; then
+  check "main startup clears stale xrealwake GUI session while running" true
+else
+  check "main startup clears stale xrealwake GUI session while running" false
+fi
+check "main startup boots out stale GUI session" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "main startup still running after live cleanup" kill -0 "$MAIN_PID"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+touch "$WORK/bootout_fail"
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_log 'SESSION: cleanup failed; retrying'; then
+  check "main startup logs failed cleanup retry" true
+else
+  check "main startup logs failed cleanup retry" false
+fi
+check "failed startup cleanup keeps GUI session" test -e "$WORK/xrealwake_gui_session"
+check "watcher still running after failed startup cleanup" kill -0 "$MAIN_PID"
+rm -f "$WORK/bootout_fail"
+if wait_for_log 'SESSION: logged out xrealwake GUI session'; then
+  check "main startup retries and clears failed GUI cleanup" true
+else
+  check "main startup retries and clears failed GUI cleanup" false
+fi
+check "retried startup cleanup removes GUI session" test ! -e "$WORK/xrealwake_gui_session"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+present_xreal
+set_lid_closed
+echo 0.3 > "$WORK/bootout_delay"
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_file "$WORK/launchctl.log"; then
+  set_lid_open
+fi
+if wait_for_log 'SESSION: logged out xrealwake GUI session'; then
+  check "startup cleanup finishes after lid opens during bootout" true
+else
+  check "startup cleanup finishes after lid opens during bootout" false
+fi
+sleep 0.15
+check "startup cleanup rechecks wanted state before attaching" test ! -e "$WORK/auth.args"
+check "startup cleanup does not attach after lid opened" file_lacks "$LOG" 'ATTACH: Screen Sharing auth hold active'
+check "startup recheck watcher still running" kill -0 "$MAIN_PID"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+present_xreal
+set_lid_closed
+touch "$WORK/bootout_fail"
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_log 'SESSION: cleanup failed; retrying'; then
+  check "startup cleanup failure is observed" true
+else
+  check "startup cleanup failure is observed" false
+fi
+sleep 0.1
+check "startup cleanup failure blocks attachment" test ! -e "$WORK/auth.args"
+check "startup cleanup failure logs no attachment" file_lacks "$LOG" 'ATTACH: Screen Sharing auth hold active'
+rm -f "$WORK/bootout_fail"
+if wait_for_log 'ATTACH: Screen Sharing auth hold active'; then
+  check "startup promotes to attachment after cleanup succeeds" true
+else
+  check "startup promotes to attachment after cleanup succeeds" false
+fi
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+reset_case
+touch "$WORK/xrealwake_gui_session"
+echo 598 > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+touch "$WORK/console_left_stale"
+present_xreal
+set_lid_closed
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_log 'GUI session is absent but console ownership is still stale'; then
+  check "main startup reports stale protected console state" true
+else
+  check "main startup reports stale protected console state" false
+fi
+check "startup stale cleanup boots out GUI session" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "startup stale cleanup removes GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "startup stale cleanup keeps retry pending" file_has "$LOG" 'SESSION: cleanup failed; retrying'
+sleep 0.1
+check "startup stale cleanup blocks attachment" test ! -e "$WORK/auth.args"
+check "startup stale cleanup logs no attachment" file_lacks "$LOG" 'ATTACH: Screen Sharing auth hold active'
+check "startup stale cleanup watcher still running" kill -0 "$MAIN_PID"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+reset_case
+echo 1 > "$WORK/pmset_value"
+printf '0\n' > "$STATE_FILE"
+present_xreal
+set_lid_closed
+echo 598 > "$WORK/console_uid"
+echo 598 > "$WORK/console_store_uid"
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_log 'GUI session is absent but console ownership is still stale'; then
+  check "startup saved state reports stale console state" true
+else
+  check "startup saved state reports stale console state" false
+fi
+i=0
+while [ -e "$STATE_FILE" ] && [ "$i" -lt 100 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+check "startup stale saved state clears state after power restore" test ! -e "$STATE_FILE"
+assert_eq "startup stale saved state restores SleepDisabled" 0 "$(cat "$WORK/pmset_value")"
+assert_eq "startup stale saved state releases RootDomain" 1 "$(count_lines '^release$' "$WORK/pm.log")"
+sleep 0.05
+check "startup stale saved state blocks reattach" test ! -e "$READY_FILE"
+check "startup stale saved state logs no attachment" file_lacks "$LOG" 'ATTACH: Screen Sharing auth hold active'
+echo 1 > "$WORK/pmset_value"
+: > "$WORK/pmset.log"
+: > "$WORK/pm.log"
+sleep 0.2
+assert_eq "stale cleanup retry preserves later user SleepDisabled=1" 1 "$(cat "$WORK/pmset_value")"
+check "stale cleanup retry does not repeat pmset" file_lacks "$WORK/pmset.log" 'disablesleep'
+check "stale cleanup retry does not repeat RootDomain release" file_lacks "$WORK/pm.log" '^release$'
+check "stale startup saved-state watcher still running" kill -0 "$MAIN_PID"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+# --- main loop: stale detach cleanup blocks replug and preserves power -------
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_file "$READY_FILE"; then
+  check "stale detach replug initial attach ready" true
+else
+  check "stale detach replug initial attach ready" false
+fi
+touch "$WORK/console_left_stale"
+absent_xreal
+if wait_for_log 'GUI session is absent but console ownership is still stale'; then
+  check "stale detach logs cleanup error" true
+else
+  check "stale detach logs cleanup error" false
+fi
+if wait_for_log 'RESTORE: GUI session cleanup still pending'; then
+  check "stale detach enters pending cleanup without reattach" true
+else
+  check "stale detach enters pending cleanup without reattach" false
+fi
+check "stale detach clears state after power restore" test ! -e "$STATE_FILE"
+assert_eq "stale detach restores SleepDisabled" 0 "$(cat "$WORK/pmset_value")"
+: > "$WORK/pmset.log"
+: > "$WORK/pm.log"
+echo 1 > "$WORK/pmset_value"
+present_xreal
+sleep 0.25
+check "stale detach replug does not reacquire hold" test ! -e "$READY_FILE"
+assert_eq "stale detach replug runs no new wake" 0 "$(count_lines '^wake$' "$WORK/pm.log")"
+assert_eq "stale detach replug logs one attachment" 1 "$(count_lines 'ATTACH: Screen Sharing auth hold active' "$LOG")"
+assert_eq "stale detach replug preserves later user SleepDisabled=1" 1 "$(cat "$WORK/pmset_value")"
+check "stale detach replug does not repeat pmset" file_lacks "$WORK/pmset.log" 'disablesleep'
+check "stale detach replug does not repeat RootDomain release" file_lacks "$WORK/pm.log" '^release$'
+check "stale detach replug watcher still running" kill -0 "$MAIN_PID"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+# --- main loop: pre-logout reattach failure must still clean GUI session ----
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_file "$READY_FILE"; then
+  check "pre-logout reattach failure initial attach ready" true
+else
+  check "pre-logout reattach failure initial attach ready" false
+fi
+touch "$WORK/screensharingd_present" "$WORK/screensharing_unavailable"
+absent_xreal
+if wait_for_log 'DETACH: XREAL/lid condition absent'; then
+  check "pre-logout reattach failure enters teardown wait" true
+else
+  check "pre-logout reattach failure enters teardown wait" false
+fi
+present_xreal
+if wait_for_log 'DETACH: XREAL/lid returned during teardown; reacquiring hold'; then
+  check "pre-logout reattach failure tries reattach" true
+else
+  check "pre-logout reattach failure tries reattach" false
+fi
+if wait_for_log 'reattach during teardown failed'; then
+  check "pre-logout reattach failure logs failed reattach" true
+else
+  check "pre-logout reattach failure logs failed reattach" false
+fi
+rm -f "$WORK/screensharingd_present"
+absent_xreal
+if wait_for_log 'RESTORE: pending hold restored and cleared'; then
+  check "pre-logout reattach failure eventually restores" true
+else
+  check "pre-logout reattach failure eventually restores" false
+fi
+check "pre-logout reattach failure cleans up existing GUI session" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "pre-logout reattach failure leaves no GUI session" test ! -e "$WORK/xrealwake_gui_session"
+assert_eq "pre-logout reattach failure logs one attachment" 1 "$(count_lines 'ATTACH: Screen Sharing auth hold active' "$LOG")"
+check "pre-logout reattach failure clears state" test ! -e "$STATE_FILE"
+assert_eq "pre-logout reattach failure restores SleepDisabled" 0 "$(cat "$WORK/pmset_value")"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+# --- main loop: late cleanup retry still runs the sleep decision -------------
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_file "$READY_FILE"; then
+  check "late cleanup sleep initial attach ready" true
+else
+  check "late cleanup sleep initial attach ready" false
+fi
+touch "$WORK/console_left_stale"
+absent_xreal
+if wait_for_log 'RESTORE: GUI session cleanup still pending'; then
+  check "late cleanup sleep reaches pending cleanup" true
+else
+  check "late cleanup sleep reaches pending cleanup" false
+fi
+i=0
+while [ -e "$STATE_FILE" ] && [ "$i" -lt 100 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+check "late cleanup sleep state cleared after power restore" test ! -e "$STATE_FILE"
+echo 501 > "$WORK/console_uid"
+echo 501 > "$WORK/console_store_uid"
+if wait_for_log 'RESTORE: pending hold restored and cleared'; then
+  check "late cleanup sleep completes after cleanup clears" true
+else
+  check "late cleanup sleep completes after cleanup clears" false
+fi
+i=0
+while ! grep -q '^sleepnow$' "$WORK/pmset.log" 2>/dev/null && [ "$i" -lt 200 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+check "late cleanup sleep forces sleep when setting unchanged" file_has "$WORK/pmset.log" '^sleepnow$'
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_file "$READY_FILE"; then
+  check "late cleanup changed setting initial attach ready" true
+else
+  check "late cleanup changed setting initial attach ready" false
+fi
+touch "$WORK/console_left_stale"
+absent_xreal
+if wait_for_log 'RESTORE: GUI session cleanup still pending'; then
+  check "late cleanup changed setting reaches pending cleanup" true
+else
+  check "late cleanup changed setting reaches pending cleanup" false
+fi
+i=0
+while [ -e "$STATE_FILE" ] && [ "$i" -lt 100 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+: > "$WORK/pmset.log"
+echo 1 > "$WORK/pmset_value"
+echo 501 > "$WORK/console_uid"
+echo 501 > "$WORK/console_store_uid"
+if wait_for_log 'RESTORE: pending hold restored and cleared'; then
+  check "late cleanup changed setting completes after cleanup clears" true
+else
+  check "late cleanup changed setting completes after cleanup clears" false
+fi
+if wait_for_log 'SleepDisabled changed to 1 (original 0)'; then
+  check "late cleanup rechecks changed SleepDisabled" true
+else
+  check "late cleanup rechecks changed SleepDisabled" false
+fi
+assert_eq "late cleanup preserves later user SleepDisabled=1" 1 "$(cat "$WORK/pmset_value")"
+check "late cleanup changed setting does not force sleep" file_lacks "$WORK/pmset.log" '^sleepnow$'
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
 # --- main loop: existing log permissions are tightened ----------------------
 reset_case
 printf 'old log\n' > "$LOG"
@@ -690,7 +1452,8 @@ wait "$MAIN_PID"
 assert_eq "failed restoration kept state until retry" 1 "$(count_lines 'restore failed; retrying in' "$LOG")"
 assert_eq "retry restores SleepDisabled=0" 0 "$(cat "$WORK/pmset_value")"
 check "retry clears saved state" test ! -e "$STATE_FILE"
-check "retry releases xreal-pm more than once" test "$(count_lines '^release$' "$WORK/pm.log")" -ge 2
+check "retry does not repeat completed RootDomain release" test "$(count_lines '^release$' "$WORK/pm.log")" -eq 1
+check "retry repeats only failed pmset restoration" test "$(count_lines '^disablesleep 0$' "$WORK/pmset.log")" -eq 2
 check "pending restore runs sleep decision after unplug" file_has "$WORK/pmset.log" '^sleepnow$'
 
 # --- main loop: pending restore reattaches instead of releasing ------------
@@ -890,6 +1653,70 @@ fi
 wait "$MAIN_PID"
 assert_eq "late provisioning cleanup restores SleepDisabled=0" 0 "$(cat "$WORK/pmset_value")"
 check "late provisioning cleanup clears state" test ! -e "$STATE_FILE"
+
+# --- main loop: replug during pending GUI logout reacquires hold -----------
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+POLL_SECONDS=0.02
+MAX_POLLS=0
+RESTORE_RETRY_SECONDS=0
+start_main_bg
+if wait_for_file "$READY_FILE"; then
+  check "pending cleanup-replug initial attach ready" true
+else
+  check "pending cleanup-replug initial attach ready" false
+fi
+absent_xreal
+touch "$WORK/bootout_fail_once" "$WORK/replug_during_bootout"
+if wait_for_log 'RESTORE: XREAL/lid active again; cancelling pending restore and reacquiring hold'; then
+  check "pending restore detects replug during GUI logout" true
+else
+  check "pending restore detects replug during GUI logout" false
+fi
+if wait_for_log 'RESTORE: reacquired hold instead of restoring'; then
+  check "pending restore reacquires hold after GUI logout replug" true
+else
+  check "pending restore reacquires hold after GUI logout replug" false
+fi
+check "pending cleanup-replug watcher still running" kill -0 "$MAIN_PID"
+assert_eq "pending cleanup-replug runs wake twice" 2 "$(count_lines '^wake$' "$WORK/pm.log")"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
+
+# --- main loop: lost saved state still logs out GUI session ----------------
+reset_case
+echo 0 > "$WORK/pmset_value"
+present_xreal
+set_lid_closed
+set_ext 0
+POLL_SECONDS=0.02
+MAX_POLLS=0
+start_main_bg
+if wait_for_file "$READY_FILE"; then
+  check "lost-state initial attach ready" true
+else
+  check "lost-state initial attach ready" false
+fi
+set_lid_open
+rm -f "$STATE_FILE"
+if wait_for_log 'saved state disappeared while attached'; then
+  check "lost state stops attached auth hold" true
+else
+  check "lost state stops attached auth hold" false
+fi
+if wait_for_log 'SESSION: logged out xrealwake GUI session'; then
+  check "lost state logs out lingering GUI session" true
+else
+  check "lost state logs out lingering GUI session" false
+fi
+check "lost state bootouts xrealwake GUI domain" file_has "$WORK/launchctl.log" '^bootout gui/598$'
+check "lost state leaves no GUI session" test ! -e "$WORK/xrealwake_gui_session"
+check "lost-state watcher still running" kill -0 "$MAIN_PID"
+kill "$MAIN_PID" 2>/dev/null || true
+wait "$MAIN_PID" 2>/dev/null || true
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if [ "$fail" -gt 0 ]; then

@@ -10,7 +10,13 @@
 # local authenticated Screen Sharing session: screensharingd records the user
 # activity with AppliesOnLidClose. This module manages the hidden xrealwake
 # account (random password from sops), enables Screen Sharing on mac-home only,
-# and runs the USB watcher as a root LaunchDaemon.
+# and runs the USB watcher as a root LaunchDaemon. Because Screen Sharing logs
+# the hidden account into a separate GUI session that would otherwise remain
+# the reported console user and suppress the primary user's Handoff/Universal
+# Control advertising, the watcher logs out only that xrealwake GUI session on
+# detach/startup/exit and verifies console ownership clears. On macOS 27 that
+# off-console logout can leave the write-protected dynamic-store console user
+# stale; the watcher then fails closed and logs that a reboot is required.
 
 let
   user = "xrealwake";
@@ -87,11 +93,12 @@ let
 
   probe = pkgs.writeShellScriptBin "xreal-wake-probe" (
     builtins.replaceStrings
-      [ "@XREAL_PM@" "@XREAL_HID@" "@XREAL_AUTH@" ]
+      [ "@XREAL_PM@" "@XREAL_HID@" "@XREAL_AUTH@" "@XREAL_UID@" ]
       [
         "${xrealPm}/bin/xreal-pm"
         "${hidTickle}/bin/xreal-hid-tickle"
         "${authHelper}/bin/xreal-wake-auth"
+        (toString uid)
       ]
       (builtins.readFile ./scripts/xreal-wake-probe.sh)
   );
@@ -368,6 +375,7 @@ in
       RunAtLoad = true;
       KeepAlive = true;
       ProcessType = "Background";
+      ExitTimeOut = 60;
       ThrottleInterval = 10;
       Umask = 63;
       StandardOutPath = "/var/log/xreal-wake.err.log";
