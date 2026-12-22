@@ -428,6 +428,34 @@ case_local_only_merge() {
   fi
 }
 
+case_ambiguous_remote() {
+  echo "== local refs cannot stand in for remote ancestry =="
+  fixture ambiguous
+  WT="$WORK/ambiguous/repo-feat"
+  add_wt feat "$WT"
+  commit_old "$WT" feat.txt $'local only\n'
+  git -C "$REPO" tag origin/main feat
+  run_prune --apply --idle-days 0 "$REPO"
+  if listed_path "$WT" && branch_exists feat; then
+    ok "a tag named origin/main cannot authorize deletion"
+  else
+    bad "a tag named origin/main cannot authorize deletion"
+  fi
+
+  fixture narrow
+  WT="$WORK/narrow/repo-feat"
+  add_wt feat "$WT"
+  commit_old "$WT" feat.txt $'local only\n'
+  git -C "$REPO" update-ref refs/remotes/origin/develop "$(git -C "$WT" rev-parse HEAD)"
+  git -C "$REPO" config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main'
+  run_prune --apply --idle-days 0 "$REPO"
+  if listed_path "$WT" && branch_exists feat; then
+    ok "a stale ref outside the fetch refspec cannot authorize deletion"
+  else
+    bad "a stale ref outside the fetch refspec cannot authorize deletion"
+  fi
+}
+
 case_backup_expiry() {
   echo "== old backup refs expire after the grace period =="
   fixture expire
@@ -460,6 +488,7 @@ case_edited_envrc
 case_ignored_local_data
 case_locked_and_tmux_busy
 case_local_only_merge
+case_ambiguous_remote
 case_backup_expiry
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

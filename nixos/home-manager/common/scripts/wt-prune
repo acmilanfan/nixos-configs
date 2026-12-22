@@ -52,6 +52,8 @@ fi
 # fetch without prompting (ssh passphrase, host keys) from a background job
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10"
 export GIT_TERMINAL_PROMPT=0
+# Inspect actual parentage even in a checkout with local replacement refs.
+export GIT_NO_REPLACE_OBJECTS=1
 
 now="$(date +%s)"
 
@@ -60,7 +62,7 @@ report=()
 say() { report+=("$*"); }
 
 # GNU first: BSD stat rejects -c cleanly, GNU `stat -f %m` would not
-mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
 fetch_origin() {
   git -C "$1" fetch -q --prune origin >/dev/null 2>&1
@@ -83,9 +85,9 @@ prune_backups() {
 
 default_ref() {
   local repo="$1" r
-  r="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-  if [ -n "$r" ] && git -C "$repo" rev-parse -q --verify "refs/remotes/$r^{commit}" >/dev/null 2>&1; then
-    printf '%s' "$r"
+  r="$(git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [[ "$r" == refs/remotes/origin/* ]] && git -C "$repo" rev-parse -q --verify "$r^{commit}" >/dev/null 2>&1; then
+    printf '%s' "${r#refs/remotes/}"
     return 0
   fi
   for r in origin/main origin/master; do
@@ -118,8 +120,8 @@ last_activity() {
   case "$latest" in ''|*[!0-9]*) return 1 ;; esac
   for f in "$gitdir/index" "$gitdir/logs/HEAD"; do
     [ -e "$f" ] || continue
-    t="$(mtime "$f")"
-    case "$t" in ''|*[!0-9]*) t=0 ;; esac
+    t="$(mtime "$f")" || return 1
+    case "$t" in ''|*[!0-9]*) return 1 ;; esac
     [ "$t" -gt "$latest" ] && latest="$t"
   done
   printf '%s' "$latest"
@@ -142,7 +144,7 @@ strict_squash_match() {
     if [ "$sig" = "$want" ]; then
       return 0
     fi
-  done < <(git -C "$repo" rev-list "$base" "^$mb" 2>/dev/null || true)
+  done < <(git -C "$repo" rev-list --max-count=100 "$base" "^$mb" 2>/dev/null || true)
   return 1
 }
 
@@ -174,7 +176,7 @@ state_reason=""
 local_state() {
   local wt="$1" root="$2" status line rel
   state_reason=""
-  if ! status="$(git -C "$wt" status --porcelain --ignored=matching 2>/dev/null)"; then
+  if ! status="$(git -C "$wt" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"; then
     state_reason="git status failed"
     return 2
   fi
@@ -240,20 +242,23 @@ branch_checked_out_elsewhere() {
 
 remove_worktree() {
   local repo="$1" main_root="$2" wt="$3" branch="$4" tip="$5" base="$6" reason="$7"
-  local now_tip head_ref head_tip rc backup_ref zero n
+  local now_tip head_ref head_tip rc backup_ref n advertised remote_ref base_tip last
+  # A successful fetch can leave old remote-tracking refs outside a narrow
+  # refspec. Require the exact branch and object ID advertised by origin.
+  remote_ref="refs/heads/${base#origin/}"
+  if ! advertised="$(git -C "$repo" ls-remote --exit-code origin "$remote_ref" 2>/dev/null)" ||
+     ! base_tip="$(git -C "$repo" rev-parse -q --verify "refs/remotes/$base^{commit}" 2>/dev/null)" ||
+     [ "$advertised" != "$base_tip"$'\t'"$remote_ref" ] ||
+     ! git -C "$repo" merge-base --is-ancestor "$tip" "$base_tip" 2>/dev/null; then
+    say "  kept $wt [$branch] (could not confirm current remote ancestry)"
+    return 0
+  fi
   if [ -z "$apply" ]; then
     say "  would remove $wt [$branch] ($reason)"
     return 0
   fi
-  # Recheck fresh remote refs, ancestry, locks, tmux and local state right
-  # before any destructive action.
-  if ! fetch_origin "$repo"; then
-    say "  kept $wt [$branch] (fetch failed before removal)"
-    return 0
-  fi
-  if ! git -C "$repo" rev-parse -q --verify "refs/remotes/$base^{commit}" >/dev/null 2>&1 ||
-    ! git -C "$repo" merge-base --is-ancestor "$tip" "$base" 2>/dev/null; then
-    say "  kept $wt [$branch] (remote ancestry changed)"
+  if ! last="$(last_activity "$wt" "$repo" "$tip")" || (( now - last < idle_days * 86400 )); then
+    say "  kept $wt [$branch] (activity changed)"
     return 0
   fi
   if worktree_keep_if_locked "$repo" "$wt"; then
@@ -292,8 +297,7 @@ remove_worktree() {
     backup_ref="refs/wt-prune-backup/$now-$n/$branch"
     n=$((n + 1))
   done
-  zero="0000000000000000000000000000000000000000"
-  if ! git -C "$repo" update-ref "$backup_ref" "$tip" "$zero" >/dev/null 2>&1; then
+  if ! git -C "$repo" update-ref "$backup_ref" "$tip" "" >/dev/null 2>&1; then
     say "  kept $wt [$branch] (could not create backup ref)"
     return 0
   fi
@@ -430,7 +434,7 @@ for repo in "${repos[@]}"; do
                 base="" ahead=""
                 count_ok=1
                 for b in "${bases[@]}"; do
-                  if ! n="$(git -C "$repo" rev-list --count "$b..$tip" 2>/dev/null)"; then
+                  if ! n="$(git -C "$repo" rev-list --count "refs/remotes/$b..$tip" 2>/dev/null)"; then
                     count_ok=""
                     break
                   fi
@@ -444,7 +448,7 @@ for repo in "${repos[@]}"; do
                 else
                   merged_base=""
                   for b in "${bases[@]}"; do
-                    if git -C "$repo" merge-base --is-ancestor "$tip" "$b" 2>/dev/null; then
+                    if git -C "$repo" merge-base --is-ancestor "$tip" "refs/remotes/$b" 2>/dev/null; then
                       merged_base="$b"
                       break
                     fi
@@ -460,7 +464,7 @@ for repo in "${repos[@]}"; do
                         say "  kept $wt [$branch] (merged into $merged_base, idle ${idle}d < ${idle_days}d)"
                       fi
                     fi
-                  elif strict_squash_match "$repo" "$base" "$tip"; then
+                  elif strict_squash_match "$repo" "refs/remotes/$base" "$tip"; then
                     say "  kept $wt [$branch] (squash-only match in $base; advisory, not removed)"
                   else
                     say "  kept $wt [$branch] ($ahead commit$([ "$ahead" -eq 1 ] || echo s) not in $base)"
