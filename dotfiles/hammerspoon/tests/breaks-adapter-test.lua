@@ -346,10 +346,18 @@ test("availability reconciles session properties and watcher flags", function()
         return f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability
     end
     eq(tick_with({ CGSSessionScreenIsLocked = true, kCGSSessionOnConsoleKey = true }), "unavailable", "locked unavailable")
-    eq(tick_with({ CGSSessionScreenIsLocked = false, kCGSSessionOnConsoleKey = false }), "unavailable", "off console unavailable")
+    eq(tick_with({ kCGSSessionOnConsoleKey = true }), "available", "real unlocked shape (no lock key) available")
     eq(tick_with({ CGSSessionScreenIsLocked = false, kCGSSessionOnConsoleKey = true }), "available", "unlocked available")
+    eq(tick_with({ CGSSessionScreenIsLocked = false, kCGSSessionOnConsoleKey = false }), "unavailable", "off console unavailable")
+    eq(tick_with({ kCGSSessionOnConsoleKey = false }), "unavailable", "off console without lock key unavailable")
     eq(tick_with(nil), "unknown", "nil props unknown")
-    eq(tick_with({ CGSSessionScreenIsLocked = false }), "unknown", "missing property unknown")
+    eq(tick_with({}), "unknown", "empty props unknown")
+    f.propsError = true
+    f:advance(5)
+    local ok_props = pcall(f.main_timer.fn)
+    eq(ok_props, true, "props error tick survives")
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability, "unknown", "props error unknown")
+    f.propsError = false
     f.sessionProps = { CGSSessionScreenIsLocked = false, kCGSSessionOnConsoleKey = true }
     local const = f.hs.caffeinate.watcher
     f.caffeinateWatcher.callback(const.screensDidSleep)
@@ -360,9 +368,9 @@ test("availability reconciles session properties and watcher flags", function()
     f.sessionProps = { CGSSessionScreenIsLocked = true, kCGSSessionOnConsoleKey = true }
     f.caffeinateWatcher.callback(const.screensDidWake)
     eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability, "unavailable", "wake before unlock stays unavailable")
-    f.sessionProps = { CGSSessionScreenIsLocked = false, kCGSSessionOnConsoleKey = true }
+    f.sessionProps = { kCGSSessionOnConsoleKey = true }
     f.caffeinateWatcher.callback(const.screensDidUnlock)
-    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability, "available", "unlock available")
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability, "available", "unlock available with live shape")
     f.caffeinateWatcher.callback(const.systemWillSleep)
     eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.availability, "unavailable", "system sleep unavailable")
     f.caffeinateWatcher.callback(const.systemDidWake)
@@ -401,6 +409,9 @@ test("call and passive sensors are guarded", function()
     f.cameraInUse = true
     eq(snap().call_active, true, "camera in use is call")
     f.cameraInUse = false
+    f.cameraAllError = true
+    eq(snap().call_active, false, "allCameras error false")
+    f.cameraAllError = false
     f.cameraMode = "error"
     eq(snap().call_active, false, "camera error false")
     f.cameraMode = nil

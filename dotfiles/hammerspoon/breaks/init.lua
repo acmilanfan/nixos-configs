@@ -112,14 +112,17 @@ function M.setup()
         if flags.system_asleep or flags.display_asleep then return "unavailable" end
         local ok, props = pcall(function() return hs.caffeinate.sessionProperties() end)
         if not ok or type(props) ~= "table" then return "unknown" end
-        if props.CGSSessionScreenIsLocked == nil or props.kCGSSessionOnConsoleKey == nil then
-            return "unknown"
+        local locked_key = props.CGSSessionScreenIsLocked
+        local on_console = props.kCGSSessionOnConsoleKey
+        if locked_key == true or locked_key == 1 or on_console == false then
+            return "unavailable"
         end
-        local locked = props.CGSSessionScreenIsLocked == true
-            or props.CGSSessionScreenIsLocked == 1
-            or props.kCGSSessionOnConsoleKey == false
-        if locked then return "unavailable" end
-        return "available"
+        -- On an unlocked Mac sessionProperties() usually omits CGSSessionScreenIsLocked
+        -- and only reports kCGSSessionOnConsoleKey = true.
+        if locked_key == false or locked_key == 0 or on_console == true then
+            return "available"
+        end
+        return "unknown"
     end
 
     local function read_idle()

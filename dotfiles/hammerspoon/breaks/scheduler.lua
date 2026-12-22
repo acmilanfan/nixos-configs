@@ -82,7 +82,17 @@ local function roll_day(state, config, date)
     prune_history(state, config)
 end
 
-local function expire_controls(state, wall)
+local function expire_controls(state, config, wall)
+    local snooze_max = tonumber(config.snooze_seconds) or 300
+    if snooze_max < 0 then snooze_max = 0 end
+    local presenting_max = tonumber(config.presenting_max_seconds) or 14400
+    if presenting_max < 0 then presenting_max = 0 end
+    if state.control.presenting_until > wall + presenting_max then
+        state.control.presenting_until = wall + presenting_max
+    end
+    if state.control.snooze_until > wall + snooze_max then
+        state.control.snooze_until = wall + snooze_max
+    end
     if state.control.presenting_until > 0 and wall >= state.control.presenting_until then
         state.control.presenting_until = 0
     end
@@ -227,18 +237,22 @@ local function deferral_reason(state, config, ctx)
     if state.control.paused or snooze_now(state, wall) or effective_observe(state, config) then
         return nil
     end
-    if snap.call_active then return "call" end
-    if presenting_now(state, wall) then return "presenting" end
-    if snap.protected_fullscreen then return "fullscreen" end
-    if snap.agent_grace_active then return "agent" end
     local cfg_idle = config.idle or {}
     local idle_num
     if type(snap.idle_seconds) == "number" and snap.idle_seconds == snap.idle_seconds then
         idle_num = nonneg(snap.idle_seconds)
     end
     if idle_num == nil then return nil end
-    local eligible = idle_num < num(cfg_idle.reading_grace, 120) or snap.passive_assertion == true
+    -- Time frozen under ordinary idle is not deferred time.
+    local eligible = idle_num < num(cfg_idle.reading_grace, 120)
+        or snap.call_active == true
+        or presenting_now(state, wall)
+        or snap.passive_assertion == true
     if not eligible then return nil end
+    if snap.call_active then return "call" end
+    if presenting_now(state, wall) then return "presenting" end
+    if snap.protected_fullscreen then return "fullscreen" end
+    if snap.agent_grace_active then return "agent" end
     if idle_num < num(cfg_idle.typing_lull, 8) then return "typing" end
     return nil
 end
@@ -324,7 +338,7 @@ function M.tick(state, config, ctx)
     local cfg_idle = config.idle or {}
 
     roll_day(state, config, ctx.date)
-    expire_controls(state, wall)
+    expire_controls(state, config, wall)
 
     local availability = snap.availability or "unknown"
     if availability ~= "available" then
@@ -426,11 +440,12 @@ function M.dispatch(state, config, ctx, event)
     local wall = num(ctx.wall, 0)
     local snap = ctx.snapshot or {}
     roll_day(state, config, ctx.date)
-    expire_controls(state, wall)
+    expire_controls(state, config, wall)
     local kind = event.kind
 
     if kind == "postpone" then
-        if state.active_break and event.break_id ~= nil and event.break_id ~= state.active_break.id then
+        if event.break_id ~= nil
+            and (not state.active_break or event.break_id ~= state.active_break.id) then
             return actions
         end
         if state.active_break then cancel_active(state, "postponed", actions) end
