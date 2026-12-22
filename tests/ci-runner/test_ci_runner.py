@@ -2,16 +2,20 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
 import unittest
+from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD_SCRIPT = ROOT / 'darwin' / 'ci-colima-ensure.sh'
+CONFIG_PUBLISHER_SCRIPT = ROOT / 'darwin' / 'ci-runner-config-publisher.sh'
 AGE_RECIPIENT = 'age1m2j9773er9hwv2twsfe8a5fwfc4ya0ex56cpsrk8jrfjgduy4fcs3c0gla'
 
 
@@ -35,6 +39,26 @@ def enabled(expression):
 def disabled(expression):
     return evaluate('mac-home', expression,
                     '.extendModules { modules = [ { services.ciRunner.enable = lib.mkForce false; } ]; }')
+
+
+@lru_cache(maxsize=None)
+def config_daemon_script():
+    return enabled('config.launchd.daemons."local.weekenduo-ci-config".script')
+
+
+@lru_cache(maxsize=None)
+def nightly_guard_script():
+    return enabled('''let
+      p = builtins.head (builtins.filter
+        (p: (p.pname or p.name or "") == "nightly-power-guard")
+        config.users.users.weekenduo-ci.packages);
+    in builtins.readFile "${p}/bin/nightly-power-guard"''')
+
+
+@lru_cache(maxsize=None)
+def runner_config():
+    content = enabled('config.sops.templates."gitlab-runner-config".content')
+    return tomllib.loads(content)
 
 
 def user_expression():
@@ -162,6 +186,7 @@ class HostIsolation(unittest.TestCase):
         copy = value['configDaemon']
         self.assertIn('/run/secrets/rendered/gitlab-runner-config', copy['script'])
         self.assertIn('/Users/weekenduo-ci/.gitlab-runner/config.toml', copy['script'])
+        self.assertIn('/usr/bin/sudo -u weekenduo-ci -H', copy['script'])
         self.assertIn('kickstart -k system/org.nixos.local.weekenduo-ci-runner', copy['script'])
         self.assertTrue(copy['serviceConfig']['RunAtLoad'])
         self.assertFalse(copy['serviceConfig']['KeepAlive'])
@@ -176,9 +201,9 @@ class HostIsolation(unittest.TestCase):
         self.assertEqual(wake['serviceConfig']['StandardErrorPath'],
                          '/var/log/org.nixos.local.weekenduo-ci-wake.error.log')
         template = value['template']
-        self.assertEqual(template['path'], '/Users/weekenduo-ci/.gitlab-runner/config.toml')
-        self.assertEqual(template['owner'], 'weekenduo-ci')
-        self.assertEqual(template['mode'], '0600')
+        self.assertEqual(template['path'], '/run/secrets/rendered/gitlab-runner-config')
+        self.assertIsNone(template['owner'])
+        self.assertEqual(template['mode'], '0400')
         self.assertNotIn('glrt-', template['content'])
         parsed = tomllib.loads(template['content'])
         self.assertEqual(parsed['concurrent'], 2)
@@ -214,39 +239,10 @@ class HostIsolation(unittest.TestCase):
                         value['postActivation'].index('sops-install-secrets'))
         self.assertIn('install -d', value['postActivation'])
         self.assertIn('.metadata_never_index', value['postActivation'])
-        self.assertIn('/Users/weekenduo-ci/.gitlab-runner', value['postActivation'])
+        self.assertNotIn('/Users/weekenduo-ci/.gitlab-runner', value['postActivation'])
         self.assertLess(value['postActivation'].index('install -d'),
                         value['postActivation'].index('sops-install-secrets'))
         self.assertIn(AGE_RECIPIENT, (ROOT / '.sops.yaml').read_text())
-
-    def test_config_daemon_restarts_runner_only_when_config_changes(self):
-        script = enabled('config.launchd.daemons."local.weekenduo-ci-config".script')
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            secret = root / 'run' / 'secrets' / 'rendered' / 'gitlab-runner-config'
-            secret.parent.mkdir(parents=True)
-            secret.write_text('first config\n')
-            config = root / 'Users' / 'weekenduo-ci' / '.gitlab-runner' / 'config.toml'
-            config.parent.mkdir(parents=True)
-            calls = root / 'launchctl.log'
-            launchctl = root / 'bin' / 'launchctl'
-            launchctl.parent.mkdir()
-            launchctl.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n')
-            launchctl.chmod(0o755)
-            transformed = (script
-                           .replace(' -o weekenduo-ci -g staff', '')
-                           .replace('/run/secrets/rendered/gitlab-runner-config', str(secret))
-                           .replace('/Users/weekenduo-ci/.gitlab-runner', str(config.parent))
-                           .replace('/bin/launchctl', str(launchctl)))
-            for _ in range(2):
-                subprocess.run(['/bin/bash', '-c', transformed], check=True)
-            self.assertEqual(config.read_text(), 'first config\n')
-            self.assertEqual(calls.read_text().splitlines(),
-                             ['kickstart -k system/org.nixos.local.weekenduo-ci-runner'])
-            secret.write_text('second config\n')
-            subprocess.run(['/bin/bash', '-c', transformed], check=True)
-            self.assertEqual(config.read_text(), 'second config\n')
-            self.assertEqual(len(calls.read_text().splitlines()), 2)
 
     def test_disabled_rebuild_removes_only_the_old_user_agent(self):
         value = disabled('config.system.activationScripts.postActivation.text')
@@ -255,6 +251,215 @@ class HostIsolation(unittest.TestCase):
         self.assertIn('org.nixos.local.weekenduo-ci-wake', value)
         self.assertIn('bootout', value)
         self.assertIn('pmset repeat cancel', value)
+
+
+class ConfigPublisherHarness:
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='ci-config-test-')
+        self.root = Path(self.tmp.name)
+        self.secret = self.root / 'run' / 'secrets' / 'rendered' / 'gitlab-runner-config'
+        self.secret.parent.mkdir(parents=True)
+        self.home = self.root / 'Users' / 'weekenduo-ci'
+        self.config = self.home / '.gitlab-runner' / 'config.toml'
+        self.config.parent.mkdir(parents=True)
+        self.pending = self.root / 'weekenduo-ci-config.pending'
+        self.launchctl_log = self.root / 'launchctl.log'
+        self.launchctl_fail = self.root / 'launchctl.fail'
+        self.sudo_log = self.root / 'sudo.log'
+        self.mv_fail = self.root / 'mv.fail'
+        self.mv_log = self.root / 'mv.log'
+        self.bin_dir = self.root / 'bin'
+        self.bin_dir.mkdir()
+        self.launchctl = self.bin_dir / 'launchctl'
+        self.launchctl.write_text(
+            '#!/bin/sh\n'
+            f'echo "$*" >> "{self.launchctl_log}"\n'
+            f'if [ -f "{self.launchctl_fail}" ]; then exit 1; fi\n'
+            'exit 0\n')
+        self.launchctl.chmod(0o755)
+        self.sudo = self.bin_dir / 'sudo'
+        self.sudo.write_text(
+            '#!/bin/bash\n'
+            f'printf "%s\\n" "$*" >> "{self.sudo_log}"\n'
+            'if [ "$1" = "-u" ] && [ "$2" = "weekenduo-ci" ] && [ "$3" = "-H" ]; then\n'
+            '  shift 3\n'
+            '  exec "$@"\n'
+            'fi\n'
+            'echo "unexpected sudo invocation: $*" >&2\n'
+            'exit 99\n')
+        self.sudo.chmod(0o755)
+        self.fake_mv = self.bin_dir / 'mv'
+        self.fake_mv.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s\\n" "$*" >> "{self.mv_log}"\n'
+            f'if [ -f "{self.mv_fail}" ]; then exit 1; fi\n'
+            'exec /bin/mv "$@"\n')
+        self.fake_mv.chmod(0o755)
+        helper_source = (CONFIG_PUBLISHER_SCRIPT.read_text()
+                         if CONFIG_PUBLISHER_SCRIPT.exists()
+                         else '#!/bin/bash\nexit 1\n')
+        self.helper = self.bin_dir / 'ci-runner-config-publisher'
+        self.helper.write_text(helper_source.replace('/bin/mv', str(self.fake_mv)))
+        self.helper.chmod(0o755)
+        script = config_daemon_script()
+        helper_path = re.search(
+            r'/nix/store/[0-9a-z]+-ci-runner-config-publisher', script)
+        if helper_path:
+            script = script.replace(helper_path.group(0), str(self.helper))
+        self.script = (script
+                       .replace(' -o weekenduo-ci -g staff', '')
+                       .replace('/run/secrets/rendered/gitlab-runner-config', str(self.secret))
+                       .replace('/Users/weekenduo-ci/.gitlab-runner', str(self.config.parent))
+                       .replace('/var/run/weekenduo-ci-config.pending', str(self.pending))
+                       .replace('/usr/bin/sudo', str(self.sudo))
+                       .replace('/bin/launchctl', str(self.launchctl))
+                       .replace('/bin/mv', str(self.fake_mv)))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.cleanup()
+
+    def cleanup(self):
+        self.tmp.cleanup()
+
+    def run(self):
+        return subprocess.run(
+            ['/bin/bash', '-c', self.script],
+            capture_output=True, text=True, timeout=15)
+
+    def kickstarts(self):
+        if not self.launchctl_log.exists():
+            return []
+        return [line for line in self.launchctl_log.read_text().splitlines() if line]
+
+    def sudo_calls(self):
+        if not self.sudo_log.exists():
+            return []
+        return [line for line in self.sudo_log.read_text().splitlines() if line]
+
+class ConfigPublisherBehavior(unittest.TestCase):
+    def assert_private_regular(self, path, content):
+        st = path.stat()
+        self.assertFalse(path.is_symlink())
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.read_text(), content)
+        self.assertEqual(st.st_uid, os.getuid())
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+
+    def test_unchanged_valid_regular_file_is_not_rewritten_or_restarted(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('same config\n')
+            h.config.write_text('same config\n')
+            h.config.chmod(0o600)
+            before = h.config.stat()
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            after = h.config.stat()
+            self.assertEqual(after.st_ino, before.st_ino)
+            self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(h.kickstarts(), [])
+
+    def test_matching_symlink_is_replaced_by_service_user_regular_file(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('same config\n')
+            h.secret.chmod(0o400)
+            h.config.symlink_to(h.secret)
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_private_regular(h.config, 'same config\n')
+            self.assertEqual(h.secret.read_text(), 'same config\n')
+            self.assertEqual(stat.S_IMODE(h.secret.stat().st_mode), 0o400)
+            self.assertEqual(h.kickstarts(),
+                             ['kickstart -k system/org.nixos.local.weekenduo-ci-runner'])
+            self.assertTrue(any('-u weekenduo-ci -H' in line for line in h.sudo_calls()),
+                            h.sudo_calls())
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.kickstarts()), 1)
+
+    def test_incorrect_mode_is_repaired_even_when_content_matches(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('same config\n')
+            h.config.write_text('same config\n')
+            h.config.chmod(0o644)
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_private_regular(h.config, 'same config\n')
+            self.assertEqual(len(h.kickstarts()), 1)
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.kickstarts()), 1)
+
+    def test_symlinked_config_directory_is_replaced_without_touching_target(self):
+        with ConfigPublisherHarness() as h:
+            h.config.parent.rmdir()
+            outside = h.root / 'outside'
+            outside.mkdir()
+            h.config.parent.symlink_to(outside, target_is_directory=True)
+            h.secret.write_text('first config\n')
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(h.config.parent.is_symlink())
+            self.assertTrue(h.config.parent.is_dir())
+            self.assertEqual(stat.S_IMODE(h.config.parent.stat().st_mode), 0o700)
+            self.assert_private_regular(h.config, 'first config\n')
+            self.assertFalse((outside / 'config.toml').exists())
+
+    def test_failed_copy_preserves_old_config_and_allows_retry(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('new config\n')
+            h.config.write_text('old config\n')
+            h.config.chmod(0o600)
+            h.mv_fail.write_text('fail\n')
+            result = h.run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(h.kickstarts(), [])
+            self.assert_private_regular(h.config, 'old config\n')
+            self.assertEqual([p.name for p in h.config.parent.iterdir()], ['config.toml'])
+            h.mv_fail.unlink()
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_private_regular(h.config, 'new config\n')
+            self.assertEqual(len(h.kickstarts()), 1)
+            self.assertEqual([p.name for p in h.config.parent.iterdir()], ['config.toml'])
+
+    def test_changed_content_replaces_atomically_and_restarts_once(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('first config\n')
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_private_regular(h.config, 'first config\n')
+            self.assertEqual(len(h.kickstarts()), 1)
+            first_inode = h.config.stat().st_ino
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.kickstarts()), 1)
+            self.assertEqual(h.config.stat().st_ino, first_inode)
+            h.secret.write_text('second config\n')
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_private_regular(h.config, 'second config\n')
+            self.assertNotEqual(h.config.stat().st_ino, first_inode)
+            self.assertEqual(len(h.kickstarts()), 2)
+
+    def test_failed_service_restart_is_retried_on_next_run(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('first config\n')
+            h.launchctl_fail.write_text('fail\n')
+            result = h.run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assert_private_regular(h.config, 'first config\n')
+            self.assertEqual(len(h.kickstarts()), 1)
+            h.launchctl_fail.unlink()
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.kickstarts()), 2)
+            self.assertFalse(h.pending.exists())
+            result = h.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.kickstarts()), 2)
 
 
 FAKE_HOSTAGENT = """#!/bin/bash
@@ -752,3 +957,414 @@ class ColimaEnsureBehavior(unittest.TestCase):
             self.assertIn('changed during recovery', result.stderr)
             self.assertEqual(len(h.calls('A', 'start')), 1, h.colima_calls())
             self.assertIsNone(h.stamp_value())
+
+
+FAKE_PMSET = """#!/bin/sh
+if [ "$1" = "-g" ] && [ "$2" = "batt" ]; then
+  if [ "${FAKE_PMSET_SOURCE:-AC}" = "AC" ]; then
+    echo "Now drawing from 'AC Power'"
+  else
+    echo "Now drawing from 'Battery Power'"
+  fi
+  if [ -n "${FAKE_PMSET_PERCENT-80}" ]; then
+    echo " -InternalBattery-0 (id=123)	${FAKE_PMSET_PERCENT-80}%; discharging; 4:00 remaining present: true"
+  else
+    echo " -InternalBattery-0 (id=123); discharging; no estimate"
+  fi
+  exit 0
+fi
+exit 2
+"""
+
+FAKE_CAFFEINATE = """#!/bin/bash
+echo "$$ $*" >> "$FAKE_CAFFEINATE_LOG"
+/bin/sleep 7200 &
+child=$!
+echo "$child" >> "$FAKE_CAFFEINATE_CHILDREN"
+trap 'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0' TERM INT
+wait "$child"
+"""
+
+
+class PowerGuardHarness:
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='nightly-guard-test-')
+        self.root = Path(self.tmp.name)
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.state_dir = self.home / '.cache' / 'weekenduo-ci'
+        self.log_file = self.home / 'Library' / 'Logs' / 'nightly-power-guard.log'
+        self.caffeinate_log = self.root / 'caffeinate.log'
+        self.children_log = self.root / 'caffeinate-children.log'
+        self.logger_log = self.root / 'logger.log'
+        self.bin_dir = self.root / 'bin'
+        self.bin_dir.mkdir()
+        self.pmset = self.bin_dir / 'pmset'
+        self.pmset.write_text(FAKE_PMSET)
+        self.pmset.chmod(0o755)
+        self.caffeinate = self.bin_dir / 'caffeinate'
+        self.caffeinate.write_text(FAKE_CAFFEINATE)
+        self.caffeinate.chmod(0o755)
+        self.logger = self.bin_dir / 'logger'
+        self.logger.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_LOGGER_LOG"\n')
+        self.logger.chmod(0o755)
+        script = nightly_guard_script()
+        script = (script
+                  .replace('/Users/weekenduo-ci', str(self.home))
+                  .replace('/usr/bin/pmset', str(self.pmset))
+                  .replace('/usr/bin/caffeinate', str(self.caffeinate))
+                  .replace('/usr/bin/logger', str(self.logger)))
+        self.script_file = self.root / 'nightly-power-guard'
+        self.script_file.write_text(script)
+        self.script_file.chmod(0o755)
+        self.extra_pids = []
+        self.extra_procs = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.cleanup()
+
+    @staticmethod
+    def _signal(pid, sig):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+    def _pids_from_file(self, path, column=0):
+        if not path.exists():
+            return []
+        pids = []
+        for line in path.read_text().splitlines():
+            parts = line.split()
+            if len(parts) > column and parts[column].isdigit():
+                pids.append(int(parts[column]))
+        return pids
+
+    def cleanup(self):
+        if self.state_dir.exists():
+            for path in self.state_dir.glob('nightly-power-guard-*.pid'):
+                try:
+                    text = path.read_text()
+                except OSError:
+                    continue
+                match = re.search(r'^pid=(\d+)$', text, re.M)
+                if match:
+                    self._signal(int(match.group(1)), signal.SIGTERM)
+        for pid in self._pids_from_file(self.caffeinate_log):
+            self._signal(pid, signal.SIGTERM)
+        for pid in self.extra_pids:
+            self._signal(pid, signal.SIGTERM)
+        time.sleep(0.1)
+        for pid in self._pids_from_file(self.caffeinate_log):
+            self._signal(pid, signal.SIGKILL)
+        for pid in self._pids_from_file(self.children_log):
+            self._signal(pid, signal.SIGKILL)
+        for pid in self.extra_pids:
+            self._signal(pid, signal.SIGKILL)
+        for proc in self.extra_procs:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        self.tmp.cleanup()
+
+    def run(self, action, job_id='101', source='AC', percent='80', extra_env=None):
+        env = os.environ.copy()
+        env.pop('CI_JOB_ID', None)
+        if job_id is not None:
+            env['CI_JOB_ID'] = job_id
+        env.update({
+            'FAKE_PMSET_SOURCE': source,
+            'FAKE_PMSET_PERCENT': percent,
+            'FAKE_CAFFEINATE_LOG': str(self.caffeinate_log),
+            'FAKE_CAFFEINATE_CHILDREN': str(self.children_log),
+            'FAKE_LOGGER_LOG': str(self.logger_log),
+        })
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ['/bin/bash', str(self.script_file), action],
+            env=env, capture_output=True, text=True, timeout=20)
+
+    def pid_path(self, job_id):
+        return self.state_dir / f'nightly-power-guard-{job_id}.pid'
+
+    def write_pid(self, job_id, pid, start, token):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.pid_path(job_id).write_text(
+            f'pid={pid}\nstart={start}\ntoken={token}\n')
+
+    def read_pid_file(self, job_id):
+        path = self.pid_path(job_id)
+        if not path.exists():
+            return None
+        values = {}
+        for line in path.read_text().splitlines():
+            if '=' in line:
+                key, value = line.split('=', 1)
+                values[key] = value
+        return values
+
+    def read_pid(self, job_id):
+        values = self.read_pid_file(job_id)
+        return int(values['pid']) if values and values.get('pid', '').isdigit() else None
+
+    def alive(self, pid):
+        if pid is None:
+            return False
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        result = subprocess.run(
+            ['/bin/ps', '-p', str(pid), '-o', 'stat='],
+            capture_output=True, text=True)
+        if result.returncode != 0:
+            return False
+        return not result.stdout.strip().startswith('Z')
+
+    @staticmethod
+    def process_start(pid):
+        return subprocess.run(
+            ['/bin/ps', '-p', str(pid), '-o', 'lstart='],
+            capture_output=True, text=True).stdout.strip()
+
+    def caffeinate_calls(self):
+        if not self.caffeinate_log.exists():
+            return []
+        calls = []
+        for line in self.caffeinate_log.read_text().splitlines():
+            pid_text, _, args = line.partition(' ')
+            if pid_text.isdigit():
+                calls.append((int(pid_text), args))
+        return calls
+
+    def wait_caffeinate_calls(self, count, timeout=3):
+        deadline = time.monotonic() + timeout
+        while len(self.caffeinate_calls()) < count and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return self.caffeinate_calls()
+
+    def spawn_fake_caffeinate(self):
+        env = os.environ.copy()
+        env.update({
+            'FAKE_CAFFEINATE_LOG': str(self.caffeinate_log),
+            'FAKE_CAFFEINATE_CHILDREN': str(self.children_log),
+        })
+        proc = subprocess.Popen(
+            ['/bin/bash', str(self.caffeinate), '-imsu', '-t', '7200'],
+            env=env)
+        self.extra_pids.append(proc.pid)
+        self.extra_procs.append(proc)
+        return proc
+
+
+class NightlyPowerGuardBehavior(unittest.TestCase):
+    def test_overlapping_jobs_have_independent_assertions_and_idempotent_stop(self):
+        with PowerGuardHarness() as h:
+            result = h.run('start', job_id='101')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pid1 = h.read_pid('101')
+            self.assertIsNotNone(pid1)
+            self.assertTrue(h.alive(pid1))
+            result = h.run('start', job_id='102')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pid2 = h.read_pid('102')
+            self.assertIsNotNone(pid2)
+            self.assertTrue(h.alive(pid2))
+            self.assertNotEqual(pid1, pid2)
+            calls = h.wait_caffeinate_calls(2)
+            self.assertEqual(len(calls), 2)
+            for _, args in calls:
+                self.assertIn('-imsu -t 7200', args)
+            result = h.run('stop', job_id='101')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(h.alive(pid1))
+            self.assertTrue(h.alive(pid2))
+            self.assertFalse(h.pid_path('101').exists())
+            self.assertTrue(h.pid_path('102').exists())
+            result = h.run('stop', job_id='101')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(h.alive(pid2))
+            result = h.run('stop', job_id='102')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(h.alive(pid2))
+            self.assertFalse(h.pid_path('102').exists())
+            result = h.run('stop', job_id='102')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.caffeinate_calls()), 2)
+
+    def test_bad_battery_on_second_start_does_not_borrow_first_assertion(self):
+        with PowerGuardHarness() as h:
+            result = h.run('start', job_id='101', source='AC')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pid1 = h.read_pid('101')
+            self.assertTrue(h.alive(pid1))
+            self.assertEqual(len(h.wait_caffeinate_calls(1)), 1)
+            result = h.run('start', job_id='102', source='battery', percent='10')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('below', result.stderr + h.log_file.read_text())
+            self.assertIsNone(h.read_pid('102'))
+            self.assertTrue(h.alive(pid1))
+            self.assertEqual(len(h.caffeinate_calls()), 1)
+            result = h.run('start', job_id='103', source='battery', percent='')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIsNone(h.read_pid('103'))
+            self.assertTrue(h.alive(pid1))
+            self.assertEqual(len(h.caffeinate_calls()), 1)
+            result = h.run('start', job_id='101', source='battery', percent='10')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(h.alive(pid1))
+            result = h.run('start', job_id='101', source='AC')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(h.read_pid('101'), pid1)
+            self.assertEqual(len(h.caffeinate_calls()), 1)
+            result = h.run('start', job_id='102', source='AC')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(h.alive(h.read_pid('102')))
+            self.assertEqual(len(h.wait_caffeinate_calls(2)), 2)
+            for job in ('101', '102'):
+                result = h.run('stop', job_id=job)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unrelated_and_stale_pids_are_not_killed(self):
+        with PowerGuardHarness() as h:
+            unrelated = subprocess.Popen(['/bin/sleep', '60'])
+            h.extra_pids.append(unrelated.pid)
+            h.extra_procs.append(unrelated)
+            h.write_pid('101', unrelated.pid,
+                        h.process_start(unrelated.pid),
+                        'nightly-power-guard-101-999-1')
+            result = h.run('stop', job_id='101')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(h.alive(unrelated.pid))
+            self.assertFalse(h.pid_path('101').exists())
+            h.write_pid('102', unrelated.pid,
+                        h.process_start(unrelated.pid),
+                        'nightly-power-guard-102-999-1')
+            result = h.run('start', job_id='102')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(h.alive(unrelated.pid))
+            pid2 = h.read_pid('102')
+            self.assertIsNotNone(pid2)
+            self.assertNotEqual(pid2, unrelated.pid)
+            self.assertTrue(h.alive(pid2))
+            self.assertEqual(len(h.wait_caffeinate_calls(1)), 1)
+            result = h.run('stop', job_id='102')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(h.alive(unrelated.pid))
+            self.assertFalse(h.alive(pid2))
+            dead = subprocess.Popen(['/usr/bin/true'])
+            dead.wait()
+            h.write_pid('103', dead.pid, 'old start',
+                        'nightly-power-guard-103-1-1')
+            result = h.run('stop', job_id='103')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(h.pid_path('103').exists())
+            self.assertTrue(h.alive(unrelated.pid))
+            direct = h.spawn_fake_caffeinate()
+            self.assertEqual(len(h.wait_caffeinate_calls(2)), 2)
+            h.write_pid('104', direct.pid,
+                        h.process_start(direct.pid),
+                        'nightly-power-guard-104-999-1')
+            result = h.run('stop', job_id='104')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(h.alive(direct.pid))
+            self.assertFalse(h.pid_path('104').exists())
+            result = h.run('stop', job_id='104')
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_invalid_job_id_is_rejected_and_status_needs_no_job(self):
+        with PowerGuardHarness() as h:
+            for job_id in (None, '', '12a', '../1', '1/2', '1' * 21):
+                result = h.run('start', job_id=job_id)
+                self.assertNotEqual(result.returncode, 0, (job_id, result.stdout))
+                result = h.run('stop', job_id=job_id)
+                self.assertNotEqual(result.returncode, 0, (job_id, result.stdout))
+            self.assertEqual(list(h.state_dir.glob('nightly-power-guard-*.pid')), [])
+            self.assertEqual(h.caffeinate_calls(), [])
+            result = h.run('status', job_id=None, source='battery', percent='55')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('source=battery battery=55% threshold=30%', result.stdout)
+            self.assertEqual(h.caffeinate_calls(), [])
+
+
+class RunnerScriptBehavior(unittest.TestCase):
+    def test_power_guard_runs_only_for_scheduled_full_jobs(self):
+        parsed = runner_config()
+        self.assertEqual(len(parsed['runners']), 2)
+        with tempfile.TemporaryDirectory(prefix='ci-runner-script-test-') as tmp:
+            root = Path(tmp)
+            calls = root / 'calls.log'
+            fake_guard = root / 'nightly-power-guard'
+            fake_guard.write_text(
+                '#!/bin/sh\n'
+                'echo "guard $*" >> "$CALL_LOG"\n'
+                'exit "${GUARD_RC:-0}"\n')
+            fake_guard.chmod(0o755)
+            fake_colima = root / 'ci-colima-ensure'
+            fake_colima.write_text(
+                '#!/bin/sh\n'
+                'echo "colima $*" >> "$CALL_LOG"\n'
+                'exit 0\n')
+            fake_colima.chmod(0o755)
+
+            def transform(script):
+                guard_path = re.search(
+                    r'/nix/store/[0-9a-z]+-nightly-power-guard/bin/nightly-power-guard',
+                    script)
+                if guard_path:
+                    script = script.replace(guard_path.group(0), str(fake_guard))
+                return (script
+                        .replace('/etc/profiles/per-user/weekenduo-ci/bin/nightly-power-guard',
+                                 str(fake_guard))
+                        .replace('/etc/profiles/per-user/weekenduo-ci/bin/ci-colima-ensure',
+                                 str(fake_colima)))
+
+            def run_script(script, source, e2e, extra_env=None):
+                if calls.exists():
+                    calls.unlink()
+                env = os.environ.copy()
+                env.update({
+                    'CALL_LOG': str(calls),
+                    'CI_PIPELINE_SOURCE': source,
+                    'WD_CI_E2E': e2e,
+                })
+                if extra_env:
+                    env.update(extra_env)
+                result = subprocess.run(
+                    ['/bin/bash', '-c', script], env=env,
+                    capture_output=True, text=True, timeout=15)
+                output = calls.read_text().splitlines() if calls.exists() else []
+                return result, output
+
+            for runner in parsed['runners']:
+                pre = transform(runner['pre_build_script'])
+                post = transform(runner['post_build_script'])
+                result, output = run_script(pre, 'push', 'full')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(output), 1, output)
+                self.assertTrue(output[0].startswith('colima '), output)
+                result, output = run_script(pre, 'schedule', 'smoke')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any(line.startswith('guard ') for line in output), output)
+                result, output = run_script(pre, 'schedule', 'full')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output[0], 'guard start')
+                self.assertTrue(output[1].startswith('colima '))
+                result, output = run_script(pre, 'schedule', 'full', {'GUARD_RC': '1'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, ['guard start'])
+                result, output = run_script(post, 'push', 'full')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, [])
+                result, output = run_script(post, 'schedule', 'smoke')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, [])
+                result, output = run_script(post, 'schedule', 'full')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, ['guard stop'])

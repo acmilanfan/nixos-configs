@@ -110,17 +110,26 @@ This installs:
 
 - system LaunchDaemon `org.nixos.local.weekenduo-ci-runner`, running as `weekenduo-ci`
   with `gitlab-runner run`;
-- a root one-shot daemon copies the sops-rendered config from the root-only
-  `/run/secrets` mount into a real `/Users/weekenduo-ci/.gitlab-runner/config.toml`
-  (owner/mode `weekenduo-ci` / `0600`) whenever a new secret generation appears,
-  and restarts the runner only when the rendered config content changed. The
+- the root one-shot daemon `org.nixos.local.weekenduo-ci-config` waits for the
+  sops template at its default root-only rendered path
+  `/run/secrets/rendered/gitlab-runner-config` and pipes its content on stdin
+  to the publisher helper running as `weekenduo-ci`. The publisher owns
+  `/Users/weekenduo-ci/.gitlab-runner` (`0700`) and publishes
+  `config.toml` as a regular `0600` file owned by `weekenduo-ci` via an atomic
+  rename. It repairs stale symlinks, incorrect ownership/mode and a symlinked
+  config directory even when the bytes match, without root writing through
+  user-controlled links. A valid unchanged file is left untouched and does not
+  restart the runner; a changed or repaired file restarts it once. A failed
+  copy keeps the old file and can be retried; a failed runner restart leaves a
+  pending marker so the next invocation retries the restart. The
   config contains two runners, concurrency 2,
   a 420-second shutdown grace, CI builds/cache, Docker/Testcontainers/status
   environment and an on-demand `ci-colima-ensure` `pre_build_script`. Colima
   lifecycle operations use a kernel-held `flock` so two jobs cannot race the
   same VM and a dead job cannot leave a blocking lock; drain both runners
   before changing Colima/Lima or resetting the runtime stamp;
-- owned `~/ci-builds`, `~/ci-cache`, `~/ai/artifacts`, `~/Library/Logs` dirs.
+- owned `~/ci-builds`, `~/ci-cache`, `~/ai/artifacts`, `~/Library/Logs` dirs;
+  `.gitlab-runner` is created and repaired by the service-user publisher.
 
 No Home Manager user or GUI LaunchAgent is involved. The runner starts at boot
 without a login session.
@@ -155,13 +164,22 @@ before the 03:00 nightly full schedule.
 
 For scheduled full pipelines (`CI_PIPELINE_SOURCE=schedule` and
 `WD_CI_E2E=full`), the runner's `pre_build_script` runs
-`nightly-power-guard start` before Colima. The guard reads `pmset -g batt`; on
-battery below `services.ciRunner.batteryMin` (default 30%) it fails the job
-early. Otherwise it starts `caffeinate -imsu -t 7200`. The `post_build_script`
-runs `nightly-power-guard stop`, which releases the assertion. Logs:
-`/Users/weekenduo-ci/Library/Logs/nightly-power-guard.log`.
+`nightly-power-guard start` before Colima. `start` and `stop` require a
+nonempty numeric `CI_JOB_ID` (at most 20 digits) and fail closed otherwise.
+Every start reads `pmset -g batt`, even when another job already holds an
+assertion; on battery below `services.ciRunner.batteryMin` (default 30%) or an
+unreadable battery percentage it fails the job early. Otherwise it starts a
+per-job wrapper around `caffeinate -imsu -t 7200` (two-hour bound), recorded
+with PID, process start time and a unique ownership token in
+`~/.cache/weekenduo-ci/nightly-power-guard-<CI_JOB_ID>.pid`. Overlapping jobs
+therefore have independent assertions. The `post_build_script` runs
+`nightly-power-guard stop`, which releases only that job's assertion after
+verifying the recorded start time and token; unrelated or stale PIDs are never
+terminated, stale records are removed, and repeated stops are idempotent.
+Logs: `/Users/weekenduo-ci/Library/Logs/nightly-power-guard.log`.
 `nightly-power-guard status` prints the current source and battery percentage
-without starting an assertion.
+without starting an assertion and does not need `CI_JOB_ID`. Non-scheduled
+jobs do not call the guard.
 
 After the job, normal macOS idle sleep decides when to sleep (30 minutes on AC,
 10 minutes on battery). The lid must stay open; `caffeinate` does not override
@@ -184,10 +202,15 @@ home-directory deletion. Do not re-enable the GitLab merge gate.
 
 ## Limits
 
-- A rebuild or runner restart interrupts an active job; GitLab may keep it
-  marked running until it times out. The runner waits up to
+- Restarting the runner (for example after a changed or repaired rendered
+  config or a manual kickstart) interrupts an active job; a rebuild whose
+  valid rendered config is unchanged does not restart it. GitLab may keep an
+  interrupted job marked running until it times out. The runner waits up to
   `shutdown_timeout = 420` seconds for the job's own teardown. Drain both
   runners before maintenance; cancel/retry interrupted jobs afterward.
+- The per-job power guard ignores the legacy shared
+  `~/.cache/weekenduo-ci/nightly-power-guard.pid`; an assertion started by an
+  older build expires with its two-hour `caffeinate -t` bound.
 - The Colima lifecycle lock only serializes start/stop operations, not job
   execution. Changing Colima/Lima or invalidating the runtime stamp while a job
   is active lets the next job stop the shared VM underneath it.

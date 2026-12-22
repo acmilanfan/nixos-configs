@@ -216,10 +216,17 @@ performs the fresh Colima start and publishes the stamp. Rebuild:
 sudo darwin-rebuild switch --flake "$HOME/configs/nixos-configs#ci-mini"
 ```
 
-This creates the hidden account, per-user toolchain profile, sops config copy
-daemon and runner LaunchDaemon. If a rebuild or runner restart interrupts an
-active job, GitLab may keep it marked running until it times out; cancel/retry
-it after the maintenance window.
+This creates the hidden account, per-user toolchain profile, root config
+daemon, service-user config publisher and runner LaunchDaemon. The sops
+template stays at its default `/run/secrets/rendered/gitlab-runner-config`; the
+root daemon pipes it to the publisher running as `weekenduo-ci`, which creates
+or repairs `.gitlab-runner` and atomically publishes a regular `0600` config
+owned by `weekenduo-ci`. Stale symlinks, wrong mode/owner and a symlinked
+config directory are repaired even when the bytes match; only a changed or
+repaired config restarts the runner. If a runner restart interrupts an active
+job, GitLab may keep it marked running until it times out; cancel/retry it
+after the maintenance window. A rebuild whose valid rendered config is
+unchanged does not restart the runner.
 
 ## 6. GitLab settings
 
@@ -248,7 +255,10 @@ One backend `develop` schedule is sufficient:
 - timezone UTC
 - variable `WD_CI_E2E=full`
 
-Do not create a duplicate frontend nightly schedule.
+Do not create a duplicate frontend nightly schedule. Scheduled full jobs use
+per-job `nightly-power-guard` assertions keyed by GitLab's numeric
+`CI_JOB_ID`; each start checks power and each stop releases only its own
+two-hour assertion, so no operator action is needed.
 
 ### Publication order
 
@@ -278,9 +288,10 @@ sudo -u weekenduo-ci -H /etc/profiles/per-user/weekenduo-ci/bin/docker info \
 
 Expected:
 
-- runner and config-copy daemons running;
+- runner and config daemon running;
 - config is a regular `weekenduo-ci` `-rw-------` file (not a `/run/secrets`
-  symlink);
+  symlink; the service-user publisher repairs stale links and incorrect
+  metadata even when the content matches);
 - two tokens;
 - Docker ID matches `runtime.json`;
 - GitLab shows both runners online;

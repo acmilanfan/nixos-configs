@@ -7,98 +7,14 @@ let
   profileBin = "/etc/profiles/per-user/${ciUser}/bin";
   backendToken = config.sops.placeholder."gitlab_runner/backend_token";
   frontendToken = config.sops.placeholder."gitlab_runner/frontend_token";
-  nightlyPowerGuard = pkgs.writeShellScriptBin "nightly-power-guard" ''
-    set -u
-
-    state_dir="${ciHome}/.cache/weekenduo-ci"
-    pid_file="$state_dir/nightly-power-guard.pid"
-    log_file="${ciHome}/Library/Logs/nightly-power-guard.log"
-    threshold="${toString cfg.batteryMin}"
-
-    /bin/mkdir -p "$state_dir" "$(/usr/bin/dirname "$log_file")"
-
-    log() {
-      /bin/echo "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$log_file"
-    }
-
-    is_running() {
-      [ -f "$pid_file" ] && /bin/kill -0 "$(/bin/cat "$pid_file")" 2>/dev/null
-    }
-
-    stop() {
-      if is_running; then
-        pid="$(/bin/cat "$pid_file")"
-        if /bin/ps -p "$pid" -o comm= | /usr/bin/grep -q caffeinate; then
-          /bin/kill "$pid" 2>/dev/null || true
-          i=0
-          while /bin/kill -0 "$pid" 2>/dev/null && [ "$i" -lt 5 ]; do
-            /bin/sleep 1
-            i=$((i + 1))
-          done
-          log "stopped caffeinate pid=$pid"
-        else
-          log "pid $pid is not caffeinate; not killing it"
-        fi
-      fi
-      /bin/rm -f "$pid_file"
-    }
-
-    read_battery() {
-      battery="$(/usr/bin/pmset -g batt)"
-      percent="$(/bin/echo "$battery" | /usr/bin/grep -o '[0-9][0-9]*%' | /usr/bin/head -n 1 | /usr/bin/tr -d '%')"
-      if /bin/echo "$battery" | /usr/bin/grep -q "AC Power"; then
-        source="AC"
-      else
-        source="battery"
-      fi
-    }
-
-    if [ "$#" -eq 0 ]; then
-      /bin/echo "usage: $0 start|stop|status" >&2
-      exit 2
-    fi
-
-    case "$1" in
-      start)
-        if is_running; then
-          log "already running pid=$(/bin/cat "$pid_file")"
-          exit 0
-        fi
-        read_battery
-        percent_display="$percent"
-        [ -n "$percent_display" ] || percent_display="unknown"
-        if [ "$source" = "battery" ]; then
-          if [ -z "$percent" ]; then
-            log "refusing nightly run: cannot read battery percentage"
-            /usr/bin/logger -t nightly-power-guard "refusing nightly run: cannot read battery"
-            exit 1
-          fi
-          if [ "$percent" -lt "$threshold" ]; then
-            log "refusing nightly run: battery $percent% below ${toString cfg.batteryMin}%"
-            /usr/bin/logger -t nightly-power-guard "refusing nightly run: battery $percent% below ${toString cfg.batteryMin}%"
-            exit 1
-          fi
-        fi
-        /usr/bin/caffeinate -imsu -t 7200 >> "$log_file" 2>&1 &
-        pid=$!
-        /bin/echo "$pid" > "$pid_file"
-        log "started caffeinate pid=$pid source=$source battery=$percent_display%"
-        ;;
-      stop)
-        stop
-        ;;
-      status)
-        read_battery
-        percent_display="$percent"
-        [ -n "$percent_display" ] || percent_display="unknown"
-        /bin/echo "source=$source battery=$percent_display% threshold=$threshold%"
-        ;;
-      *)
-        /bin/echo "usage: $0 start|stop|status" >&2
-        exit 2
-        ;;
-    esac
-  '';
+  nightlyPowerGuard = pkgs.writeShellScriptBin "nightly-power-guard" (
+    builtins.replaceStrings
+      [ "@CI_HOME@" "@BATTERY_MIN@" ]
+      [ ciHome (toString cfg.batteryMin) ]
+      (builtins.readFile ./nightly-power-guard.sh)
+  );
+  configPublisher = pkgs.writeShellScript "ci-runner-config-publisher"
+    (builtins.readFile ./ci-runner-config-publisher.sh);
   powerGuardStart = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard start || exit 1; fi; ";
   powerGuardStop = "if [ \"$CI_PIPELINE_SOURCE\" = \"schedule\" ] && [ \"$WD_CI_E2E\" = \"full\" ]; then ${nightlyPowerGuard}/bin/nightly-power-guard stop || true; fi";
   # Resolve the current Colima wrapper inside a kernel-held lock, restart the
@@ -245,30 +161,47 @@ in
         };
       };
 
-      # /run/secrets is root-only, so a symlink in the CI home is unreadable
-      # by weekenduo-ci. Copy the rendered config to a real owned file whenever
-      # a new secret generation appears, and restart the runner only when its
-      # content changed. Rebuilding always triggers WatchPaths, but unchanged
-      # secrets must not interrupt active CI jobs.
+      # The sops template stays at its default root-only rendered path. This
+      # root daemon pipes its content to the publisher running as the service
+      # user, so no root write follows a path the service user can replace.
       launchd.daemons."local.weekenduo-ci-config" = {
         script = ''
+          secret=/run/secrets/rendered/gitlab-runner-config
+          pending=/var/run/weekenduo-ci-config.pending
+          helper=${configPublisher}
+
           i=0
-          while [ ! -s /run/secrets/rendered/gitlab-runner-config ] && [ "$i" -lt 150 ]; do
+          while [ ! -s "$secret" ] && [ "$i" -lt 150 ]; do
             /bin/sleep 2
             i=$((i + 1))
           done
-          if [ -s /run/secrets/rendered/gitlab-runner-config ]; then
-            /usr/bin/install -d -m 0700 -o ${ciUser} -g staff ${ciHome}/.gitlab-runner
-            if ! /usr/bin/cmp -s \
-              /run/secrets/rendered/gitlab-runner-config \
-              ${ciHome}/.gitlab-runner/config.toml; then
-              /usr/bin/install -m 0600 -o ${ciUser} -g staff \
-                /run/secrets/rendered/gitlab-runner-config \
-                ${ciHome}/.gitlab-runner/config.toml.new
-              /bin/mv -f ${ciHome}/.gitlab-runner/config.toml.new \
-                ${ciHome}/.gitlab-runner/config.toml
-              /bin/launchctl kickstart -k system/org.nixos.local.weekenduo-ci-runner 2>/dev/null || true
+          if [ ! -s "$secret" ]; then
+            exit 0
+          fi
+
+          had_pending=0
+          if [ -e "$pending" ]; then
+            had_pending=1
+          fi
+          /usr/bin/touch "$pending" || exit 1
+
+          rc=0
+          /usr/bin/sudo -u ${ciUser} -H "$helper" ${ciHome}/.gitlab-runner/config.toml < "$secret" || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
+            if [ "$had_pending" -eq 0 ]; then
+              /bin/rm -f "$pending" || exit 1
             fi
+            exit "$rc"
+          fi
+
+          if [ "$rc" -eq 10 ] || [ "$had_pending" -eq 1 ]; then
+            if /bin/launchctl kickstart -k system/org.nixos.local.weekenduo-ci-runner 2>/dev/null; then
+              /bin/rm -f "$pending" || exit 1
+            else
+              exit 1
+            fi
+          else
+            /bin/rm -f "$pending" || exit 1
           fi
         '';
         serviceConfig = {
@@ -291,17 +224,15 @@ in
       };
 
       sops.templates."gitlab-runner-config" = {
-        path = "${ciHome}/.gitlab-runner/config.toml";
-        owner = ciUser;
-        mode = "0600";
         content = runnerConfig;
       };
 
       # The user exists from the users activation script; sops installs later
       # in postActivation, so create the owned directories before it runs.
+      # .gitlab-runner is created and repaired by the service-user publisher.
       system.activationScripts.postActivation.text = lib.mkBefore ''
         /usr/bin/install -d -m 0700 -o ${ciUser} -g staff \
-          ${ciHome}/.gitlab-runner ${ciHome}/ci-builds ${ciHome}/ci-cache \
+          ${ciHome}/ci-builds ${ciHome}/ci-cache \
           ${ciHome}/ai ${ciHome}/ai/artifacts ${ciHome}/Library/Logs
         /usr/sbin/chown -R ${ciUser}:staff ${ciHome}/ai
 
@@ -309,7 +240,7 @@ in
         # subfolders, so also add the CI home to Spotlight Search Privacy; see
         # docs/ci-runner-setup.md. Without that, mds_stores can saturate the host.
         for p in ${ciHome} ${ciHome}/ci-builds ${ciHome}/ci-cache \
-                 ${ciHome}/ai ${ciHome}/.gitlab-runner ${ciHome}/Library; do
+                 ${ciHome}/ai ${ciHome}/Library; do
           /usr/bin/touch "$p/.metadata_never_index"
           /usr/sbin/chown ${ciUser}:staff "$p/.metadata_never_index"
         done
