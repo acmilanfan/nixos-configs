@@ -109,6 +109,7 @@ local function new_fake_ui()
         end
         function obj:show_menu(choices, placeholder, on_choice)
             fu.calls[#fu.calls + 1] = { "show_menu", choices, placeholder }
+            fu.last_menu = { choices = choices, placeholder = placeholder, on_choice = on_choice }
             return true
         end
         function obj:close_menu()
@@ -147,6 +148,9 @@ local function new_harness(opts)
         assertions = {},
         assertionsError = false,
         prev_shutdown = 0,
+        windowCalls = 0,
+        focusedWindow = nil,
+        focusedWindowError = false,
     }
     local config = deepcopy(real_config)
     config.state_path = opts.state_path or temp_path()
@@ -235,7 +239,13 @@ local function new_harness(opts)
             }
         end,
     }
-    fakeHs.window = { focusedWindow = function() return nil end }
+    fakeHs.window = {
+        focusedWindow = function()
+            f.windowCalls = f.windowCalls + 1
+            if f.focusedWindowError then error("focused boom") end
+            return f.focusedWindow
+        end,
+    }
     fakeHs.screen = {
         watcher = {
             new = function(cb)
@@ -272,6 +282,7 @@ local function new_harness(opts)
             if name == "breaks.config" then return config end
             if name == "breaks.scheduler" then return sched end
             if name == "breaks.ui" then return ui end
+            if opts.nanowm and opts.nanowm[name] ~= nil then return opts.nanowm[name] end
             error("unexpected require: " .. tostring(name))
         end,
     }, { __index = _G })
@@ -608,6 +619,302 @@ test("UI countdown timer triggers immediate tick at zero remaining", function()
     f.ui_timer.fn()
     truthy(#f.fs.tick_calls >= 2, "zero remaining triggers tick")
     eq(f.ui_timer.started, false, "ui timer stops when no active break after tick")
+    f.instance:destroy()
+end)
+
+local function new_fake_agents()
+    local a = { listeners = {}, removed = 0 }
+    function a.onStateChange(fn)
+        a.listeners[#a.listeners + 1] = fn
+        return function()
+            a.removed = a.removed + 1
+            for i = #a.listeners, 1, -1 do
+                if a.listeners[i] == fn then table.remove(a.listeners, i); break end
+            end
+        end
+    end
+    function a.fire(state)
+        for _, fn in ipairs(a.listeners) do fn(state) end
+    end
+    return a
+end
+
+test("agent state hook arms a 60 s response grace and unsubscribes", function()
+    local agents = new_fake_agents()
+    local f = new_harness({ nanowm = { ["nanowm.agents"] = agents } })
+    eq(#agents.listeners, 1, "listener registered")
+    eq(f.fs.tick_calls[1].ctx.snapshot.agent_grace_active, false, "initially inactive")
+    agents.fire("needs-input")
+    f:advance(5)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, true, "grace armed at mono 0")
+    f:advance(55)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, false, "grace expires after 60 s")
+
+    agents.fire("done")
+    f:advance(5)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, true, "done arms grace")
+    f:advance(55)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, false, "done grace expires")
+    agents.fire("idle")
+    f:advance(5)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, false, "idle does not arm")
+    agents.fire("working")
+    f:advance(5)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, false, "working does not arm")
+
+    agents.fire("needs-input")
+    f:advance(5)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, true, "first arm")
+    agents.fire("needs-input")
+    f:advance(55)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, true, "re-arm extends grace")
+    f:advance(5)
+    f.main_timer.fn()
+    eq(f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.agent_grace_active, false, "extended grace expires")
+
+    f.instance:destroy()
+    eq(agents.removed, 1, "unsubscribed on destroy")
+    f.instance:destroy()
+    eq(agents.removed, 1, "unsubscribe idempotent")
+
+    local f2 = new_harness()
+    eq(f2.fs.tick_calls[1].ctx.snapshot.agent_grace_active, false, "missing nanowm.agents degrades to false")
+    f2.instance:destroy()
+end)
+
+test("protected fullscreen uses protected apps, NanoWM state, AX guard, and no AX when unavailable", function()
+    local nmstate = { isFullscreen = false, fullscreenCache = {} }
+    local nmflags = { axBlocked = false }
+    local watchers = { axBlocked = function() return nmflags.axBlocked end }
+    local f = new_harness({ nanowm = {
+        ["nanowm.state"] = nmstate,
+        ["nanowm.watchers"] = watchers,
+    } })
+    local function psnap()
+        f:advance(5)
+        f.main_timer.fn()
+        return f.fs.tick_calls[#f.fs.tick_calls].ctx.snapshot.protected_fullscreen
+    end
+    local protected = "org.mozilla.firefox"
+    f.frontBundle = "com.example.other"
+    nmstate.isFullscreen = true
+    eq(psnap(), false, "unprotected app never protected")
+    f.frontBundle = protected
+    nmflags.axBlocked = true
+    local wc = f.windowCalls
+    eq(psnap(), true, "NanoWM tag fullscreen true even when AX blocked")
+    eq(f.windowCalls, wc, "tag fullscreen did not query window")
+    nmstate.isFullscreen = false
+    eq(psnap(), false, "tag false + ax blocked false")
+    eq(f.windowCalls, wc, "ax blocked skips focusedWindow")
+    nmflags.axBlocked = false
+    f.focusedWindow = nil
+    eq(psnap(), false, "nil focused window false")
+    eq(f.windowCalls, wc + 1, "AX allowed queried focusedWindow")
+    f.focusedWindow = { isFullScreen = function() return true end }
+    eq(psnap(), true, "native fullscreen true")
+    f.focusedWindow = { isFullScreen = function() error("native boom") end }
+    eq(psnap(), false, "native fullscreen error false")
+    f.focusedWindow = { isFullScreen = function() return false end, id = function() return 55 end }
+    nmstate.fullscreenCache = { ["55"] = true }
+    eq(psnap(), true, "NanoWM floating fullscreen cache true")
+    f.focusedWindow = { isFullScreen = function() return false end, id = function() error("id boom") end }
+    eq(psnap(), false, "floating cache id error false")
+    f.focusedWindowError = true
+    eq(psnap(), false, "focusedWindow throw false")
+    f.focusedWindowError = false
+
+    f.sessionProps = { CGSSessionScreenIsLocked = true, kCGSSessionOnConsoleKey = true }
+    nmstate.isFullscreen = false
+    nmstate.fullscreenCache = {}
+    f.focusedWindow = nil
+    wc = f.windowCalls
+    eq(psnap(), false, "unavailable skips AX and returns false")
+    eq(f.windowCalls, wc, "unavailable no focusedWindow call")
+    nmstate.isFullscreen = true
+    eq(psnap(), true, "tag fullscreen cheap even unavailable")
+    f.instance:destroy()
+end)
+
+test("URL commands validate and dispatch whitelisted actions", function()
+    local f = new_harness()
+    truthy(type(f.url_handlers.breaks) == "function", "breaks URL handler bound")
+    local handler = f.url_handlers.breaks
+    local function count() return #f.fs.dispatch_calls end
+    local function last() return f.fs.dispatch_calls[#f.fs.dispatch_calls] end
+    f.fs.default_status.today = { exposure = 3660, completed = { eye = 2, stretch = 0, long = 1 }, manual_rest = 0 }
+
+    handler("hammerspoon://breaks?cmd=status", { cmd = "status" })
+    eq(#f.alerts, 1, "status alert shown")
+    truthy(f.alerts[1].msg:find("Today: ", 1, true) ~= nil, "status summary includes Today:")
+    eq(f.alerts[1].secs, 4, "status alert duration")
+
+    local n = count()
+    handler("", { cmd = "start", type = "stretch" })
+    eq(count(), n + 1, "start dispatched")
+    eq(last().event.kind, "start", "start kind")
+    eq(last().event.break_type, "stretch", "start type")
+    handler("", { cmd = "start", type = "nap" })
+    handler("", { cmd = "start" })
+    eq(count(), n + 1, "invalid start ignored")
+
+    n = count()
+    handler("", { cmd = "presenting", on = "1" })
+    eq(count(), n + 1, "presenting on dispatched")
+    eq(last().event.kind, "presenting", "presenting kind")
+    eq(last().event.on, true, "presenting on true")
+    handler("", { cmd = "presenting", on = "0" })
+    eq(last().event.on, false, "presenting on false")
+    handler("", { cmd = "presenting", on = "yes" })
+    handler("", { cmd = "presenting" })
+    eq(count(), n + 2, "invalid presenting ignored")
+
+    n = count()
+    handler("", { cmd = "observe", on = "1" })
+    eq(last().event.kind, "observe", "observe kind")
+    eq(last().event.on, true, "observe true")
+    handler("", { cmd = "observe", on = "0" })
+    eq(last().event.on, false, "observe false")
+    handler("", { cmd = "observe", on = "2" })
+    handler("", { cmd = "observe" })
+    eq(count(), n + 2, "invalid observe ignored")
+
+    n = count()
+    handler("", { cmd = "postpone" })
+    eq(last().event.kind, "postpone", "postpone")
+    handler("", { cmd = "rested" })
+    eq(last().event.kind, "rested", "rested")
+    handler("", { cmd = "pause" })
+    eq(last().event.kind, "pause", "pause")
+    handler("", { cmd = "resume" })
+    eq(last().event.kind, "resume", "resume")
+    eq(count(), n + 4, "four simple commands")
+    for i = n + 1, n + 4 do
+        eq(f.fs.dispatch_calls[i].event.break_id, nil, "URL dispatch has no break id")
+    end
+
+    n = count()
+    handler("", { cmd = "menu" })
+    truthy(f.ui.last_menu ~= nil, "menu command opens chooser")
+    quiet(function()
+        handler("", { cmd = "unknown" })
+        handler("", {})
+        handler("", nil)
+    end)
+    eq(count(), n, "unknown/missing ignored")
+end)
+
+test("menu lists seven actions, reflects state, dispatches, and refreshes indicator", function()
+    local f = new_harness()
+    local status = { today = { exposure = 60, completed = { eye = 0, stretch = 0, long = 0 }, manual_rest = 0 },
+        paused = false, presenting = false, observe = false, snoozed = false,
+        pending = { break_type = "eye", reason = "call" }, active_break = nil,
+        next_type = "eye", next_remaining = 100 }
+    f.fs.default_status = status
+    local function open_menu()
+        f.ui.last_menu = nil
+        f.instance:menu()
+        return f.ui.last_menu
+    end
+    local function find(menu, uuid)
+        for _, c in ipairs(menu.choices or {}) do
+            if c.uuid == uuid then return c end
+        end
+    end
+    local function last_event() return f.fs.dispatch_calls[#f.fs.dispatch_calls].event end
+    local function indicator_count()
+        local n = 0
+        for _, c in ipairs(f.ui.calls) do if c[1] == "update_indicator" then n = n + 1 end end
+        return n
+    end
+
+    local menu = open_menu()
+    truthy(menu ~= nil, "menu opened")
+    eq(#menu.choices, 7, "seven choices")
+    eq(find(menu, "start_eye").text, "Eye break now", "eye text")
+    eq(find(menu, "start_stretch").text, "Stretch now", "stretch text")
+    eq(find(menu, "start_long").text, "Long break now", "long text")
+    eq(find(menu, "postpone").text, "Postpone 5m", "postpone text")
+    eq(find(menu, "rested").text, "Already rested", "rested text")
+    eq(find(menu, "presenting").text, "Presenting / in a call: On", "presenting label on")
+    eq(find(menu, "pause_resume").text, "Pause until resumed", "pause label")
+    truthy(menu.placeholder:find("Today: ", 1, true) ~= nil, "placeholder summary Today")
+    truthy(menu.placeholder:find("due (call)", 1, true) ~= nil, "placeholder pending reason")
+
+    local ind_before = indicator_count()
+    menu.on_choice(find(menu, "start_eye"))
+    eq(last_event().kind, "start", "start_eye kind")
+    eq(last_event().break_type, "eye", "start_eye type")
+    eq(indicator_count(), ind_before + 1, "indicator refreshed after menu dispatch")
+    local rf = assert(io.open(f.config.state_path, "rb"))
+    local saved_data = rf:read("*a")
+    rf:close()
+    truthy(#saved_data > 0, "state persisted after menu dispatch")
+    menu.on_choice(find(menu, "start_stretch"))
+    eq(last_event().break_type, "stretch", "start_stretch")
+    menu.on_choice(find(menu, "start_long"))
+    eq(last_event().break_type, "long", "start_long")
+    menu.on_choice(find(menu, "postpone"))
+    eq(last_event().kind, "postpone", "postpone event")
+    menu.on_choice(find(menu, "rested"))
+    eq(last_event().kind, "rested", "rested event")
+
+    status.presenting = true
+    menu = open_menu()
+    eq(find(menu, "presenting").text, "Presenting / in a call: Off", "presenting label off")
+    menu.on_choice(find(menu, "presenting"))
+    eq(last_event().kind, "presenting", "presenting toggle kind")
+    eq(last_event().on, false, "presenting toggle off")
+    status.presenting = false
+
+    status.paused = true
+    menu = open_menu()
+    eq(find(menu, "pause_resume").text, "Resume", "resume label")
+    menu.on_choice(find(menu, "pause_resume"))
+    eq(last_event().kind, "resume", "resume event")
+    status.paused = false
+    menu = open_menu()
+    eq(find(menu, "pause_resume").text, "Pause until resumed", "pause label after resume")
+    menu.on_choice(find(menu, "pause_resume"))
+    eq(last_event().kind, "pause", "pause event")
+    f.instance:destroy()
+end)
+
+test("summary formatting and status labels are deterministic", function()
+    local f = new_harness()
+    local fmt = f.init._format_duration
+    eq(fmt(3660), "1h 01m", "3660")
+    eq(fmt(3600), "1h 00m", "3600")
+    eq(fmt(120), "2m", "120")
+    eq(fmt(45), "45s", "45")
+    eq(fmt(0), "0s", "0")
+    local function summary(over)
+        local s = { today = { exposure = 60, completed = { eye = 0, stretch = 0, long = 0 }, manual_rest = 0 },
+            paused = false, presenting = false, observe = false, active_break = nil, pending = nil,
+            next_type = "eye", next_remaining = 120 }
+        for k, v in pairs(over or {}) do s[k] = v end
+        return f.init._summarize_status(s, f.config)
+    end
+    eq(summary({ today = { exposure = 3660, completed = { eye = 2, stretch = 1, long = 1 }, manual_rest = 1 }, paused = true }),
+        "Breaks: paused · Today: 1h 01m screen · 4 breaks (2 eye/1 stretch/1 long) · 1 rests", "paused summary")
+    eq(summary({ presenting = true }),
+        "Breaks: presenting · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "presenting summary")
+    eq(summary({ observe = true }),
+        "Breaks: observing · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "observing summary")
+    eq(summary({ active_break = { break_type = "eye", remaining = 18 } }),
+        "Breaks: break eye 0:18 · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "break summary")
+    eq(summary({ pending = { break_type = "eye", reason = "call" } }),
+        "Breaks: due (call) · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "due summary")
+    eq(summary({ next_type = "stretch", next_remaining = 120 }),
+        "Breaks: next stretch in 2m · Today: 1m screen · 0 breaks (0 eye/0 stretch/0 long) · 0 rests", "next summary")
     f.instance:destroy()
 end)
 

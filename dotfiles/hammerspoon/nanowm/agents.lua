@@ -5,6 +5,22 @@
 
 local M = {}
 
+-- Optional state-change subscribers (used by breaks/ to observe agent activity).
+local stateListeners = {}
+
+function M.onStateChange(fn)
+    if type(fn) ~= "function" then return function() end end
+    stateListeners[#stateListeners + 1] = fn
+    return function()
+        for i = #stateListeners, 1, -1 do
+            if stateListeners[i] == fn then
+                table.remove(stateListeners, i)
+                break
+            end
+        end
+    end
+end
+
 -- Terminal app names (ucomm) we know how to focus
 local TERMINALS = {
     ghostty = true, Ghostty = true,
@@ -377,6 +393,10 @@ function M.onAgentStateChange(agentState, agentName, paneId, where, focused)
     if not agentState or not agentName then return end
     if paneId == "" then paneId = nil end
     if where == "" then where = nil end
+    for _, fn in ipairs(stateListeners) do
+        local ok, err = pcall(fn, agentState, agentName, paneId, where, focused)
+        if not ok then print("[NanoWM] agent state listener error: " .. tostring(err)) end
+    end
     local key = paneId or agentName
 
     -- Only notify once per state transition per agent

@@ -11,6 +11,55 @@ end
 
 M._normalize_idle = normalize_idle
 
+local function format_duration(seconds)
+    seconds = math.max(0, math.floor(tonumber(seconds) or 0))
+    if seconds >= 3600 then
+        return string.format("%dh %02dm", math.floor(seconds / 3600), math.floor((seconds % 3600) / 60))
+    elseif seconds >= 60 then
+        return string.format("%dm", math.floor(seconds / 60))
+    end
+    return string.format("%ds", seconds)
+end
+
+local function format_mmss(seconds)
+    local sec = math.max(0, math.ceil(tonumber(seconds) or 0))
+    return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+end
+
+local function summarize_status(status, config)
+    status = status or {}
+    local today = status.today or {}
+    local completed = today.completed or {}
+    local eye = tonumber(completed.eye) or 0
+    local stretch = tonumber(completed.stretch) or 0
+    local long = tonumber(completed.long) or 0
+    local label
+    if status.paused then
+        label = "paused"
+    elseif status.presenting then
+        label = "presenting"
+    elseif status.observe then
+        label = "observing"
+    elseif type(status.active_break) == "table" then
+        label = string.format("break %s %s",
+            tostring(status.active_break.break_type or "eye"),
+            format_mmss(status.active_break.remaining))
+    elseif type(status.pending) == "table" then
+        label = string.format("due (%s)", tostring(status.pending.reason or "pending"))
+    else
+        label = string.format("next %s in %s",
+            tostring(status.next_type or "eye"),
+            format_duration(status.next_remaining))
+    end
+    return string.format(
+        "Breaks: %s · Today: %s screen · %d breaks (%d eye/%d stretch/%d long) · %d rests",
+        label, format_duration(today.exposure), eye + stretch + long, eye, stretch, long,
+        tonumber(today.manual_rest) or 0)
+end
+
+M._format_duration = format_duration
+M._summarize_status = summarize_status
+
 local function copy_table(v)
     if type(v) ~= "table" then return v end
     local out = {}
@@ -39,12 +88,18 @@ function M.setup()
     local caffeinate_watcher = nil
     local screen_watcher = nil
     local ticks_since_save = 0
+    local agent_grace_until = 0
+    local unsubscribe_agents = nil
     local instance = {}
 
+    local function now_mono()
+        local ok, m = pcall(function() return hs.timer.absoluteTime() / 1000000000 end)
+        if ok and type(m) == "number" and m == m then return m end
+        return 0
+    end
+
     local function clocks()
-        local mono = 0
-        local ok_m, m = pcall(function() return hs.timer.absoluteTime() / 1000000000 end)
-        if ok_m and type(m) == "number" and m == m then mono = m end
+        local mono = now_mono()
         local wall = 0
         local ok_w, w = pcall(function() return hs.timer.secondsSinceEpoch() end)
         if ok_w and type(w) == "number" and w == w then wall = w end
@@ -135,14 +190,46 @@ function M.setup()
         return false
     end
 
+    local function protected_fullscreen(avail)
+        local bundle = foreground_app()
+        if not bundle or type(config.protected_fullscreen_apps) ~= "table"
+            or config.protected_fullscreen_apps[bundle] ~= true then
+            return false
+        end
+        local ok_state, nstate = pcall(require, "nanowm.state")
+        if ok_state and type(nstate) == "table" and nstate.isFullscreen then
+            return true
+        end
+        if avail ~= "available" then return false end
+        local ax_blocked = false
+        local ok_w, watchers = pcall(require, "nanowm.watchers")
+        if ok_w and type(watchers) == "table" and type(watchers.axBlocked) == "function" then
+            local ok_b, blocked = pcall(watchers.axBlocked)
+            if ok_b and blocked == true then ax_blocked = true end
+        end
+        if ax_blocked then return false end
+        local ok_win, win = pcall(function() return hs.window.focusedWindow() end)
+        if not ok_win or not win then return false end
+        local ok_native, native = pcall(function() return win:isFullScreen() end)
+        if ok_native and native == true then return true end
+        if ok_state and type(nstate) == "table" and type(nstate.fullscreenCache) == "table" then
+            local ok_id, wid = pcall(function() return win:id() end)
+            if ok_id and wid ~= nil and nstate.fullscreenCache[tostring(wid)] then
+                return true
+            end
+        end
+        return false
+    end
+
     local function build_snapshot()
+        local avail = availability()
         return {
-            availability = availability(),
+            availability = avail,
             idle_seconds = read_idle(),
             call_active = call_active(),
-            protected_fullscreen = false,
+            protected_fullscreen = protected_fullscreen(avail),
             passive_assertion = passive_assertion(),
-            agent_grace_active = false,
+            agent_grace_active = now_mono() < agent_grace_until,
         }
     end
 
@@ -414,6 +501,81 @@ function M.setup()
         save_state()
     end
 
+    function instance:handle_url(params)
+        if type(params) ~= "table" then return end
+        local cmd = params.cmd
+        if cmd == "menu" then
+            instance:menu()
+        elseif cmd == "status" then
+            local summary = summarize_status(instance:status(), config)
+            pcall(function() hs.alert.show(summary, 4) end)
+        elseif cmd == "start" then
+            local t = params.type
+            if t == "eye" or t == "stretch" or t == "long" then
+                instance:dispatch({ kind = "start", break_type = t })
+            end
+        elseif cmd == "postpone" then
+            instance:dispatch({ kind = "postpone" })
+        elseif cmd == "rested" then
+            instance:dispatch({ kind = "rested" })
+        elseif cmd == "presenting" then
+            if params.on == "1" or params.on == "0" then
+                instance:dispatch({ kind = "presenting", on = params.on == "1" })
+            end
+        elseif cmd == "pause" then
+            instance:dispatch({ kind = "pause" })
+        elseif cmd == "resume" then
+            instance:dispatch({ kind = "resume" })
+        elseif cmd == "observe" then
+            if params.on == "1" or params.on == "0" then
+                instance:dispatch({ kind = "observe", on = params.on == "1" })
+            end
+        else
+            log_error("unknown URL command", cmd)
+        end
+    end
+
+    function instance:menu()
+        local status = instance:status() or {}
+        local choices = {
+            { uuid = "start_eye", text = "Eye break now" },
+            { uuid = "start_stretch", text = "Stretch now" },
+            { uuid = "start_long", text = "Long break now" },
+            { uuid = "postpone", text = "Postpone 5m" },
+            { uuid = "rested", text = "Already rested" },
+            { uuid = "presenting", text = "Presenting / in a call: " .. (status.presenting and "Off" or "On") },
+            { uuid = "pause_resume", text = status.paused and "Resume" or "Pause until resumed" },
+        }
+        local placeholder = summarize_status(status, config)
+        local function on_choice(choice)
+            if type(choice) ~= "table" then return end
+            local id = choice.uuid
+            local event
+            if id == "start_eye" then
+                event = { kind = "start", break_type = "eye" }
+            elseif id == "start_stretch" then
+                event = { kind = "start", break_type = "stretch" }
+            elseif id == "start_long" then
+                event = { kind = "start", break_type = "long" }
+            elseif id == "postpone" then
+                event = { kind = "postpone" }
+            elseif id == "rested" then
+                event = { kind = "rested" }
+            elseif id == "presenting" then
+                local cur = instance:status() or {}
+                event = { kind = "presenting", on = not cur.presenting }
+            elseif id == "pause_resume" then
+                local cur = instance:status() or {}
+                event = { kind = cur.paused and "resume" or "pause" }
+            end
+            if event then instance:dispatch(event) end
+        end
+        if ui then
+            local ok, err = pcall(ui.show_menu, ui, choices, placeholder, on_choice)
+            if not ok then log_error("menu failed", err) end
+        end
+    end
+
     function instance:destroy()
         if closed then return end
         closed = true
@@ -425,6 +587,10 @@ function M.setup()
         end
         if caffeinate_watcher then pcall(caffeinate_watcher.stop, caffeinate_watcher) end
         if screen_watcher then pcall(screen_watcher.stop, screen_watcher) end
+        if unsubscribe_agents then
+            pcall(unsubscribe_agents)
+            unsubscribe_agents = nil
+        end
         if ui then pcall(ui.destroy, ui) end
     end
 
@@ -450,6 +616,25 @@ function M.setup()
     else
         log_error("ui init failed", ui_obj)
     end
+
+    local ok_agents, agents_mod = pcall(require, "nanowm.agents")
+    if ok_agents and type(agents_mod) == "table" and type(agents_mod.onStateChange) == "function" then
+        local ok_reg, unsub = pcall(agents_mod.onStateChange, function(agent_state)
+            if agent_state == "needs-input" or agent_state == "done" then
+                local until_mono = now_mono() + (tonumber(config.agent_grace_seconds) or 60)
+                if until_mono > agent_grace_until then agent_grace_until = until_mono end
+            end
+        end)
+        if ok_reg and type(unsub) == "function" then unsubscribe_agents = unsub end
+    end
+
+    local ok_bind, bind_err = pcall(function()
+        hs.urlevent.bind("breaks", function(_, params)
+            local ok_h, err_h = xpcall(function() instance:handle_url(params or {}) end, debug.traceback)
+            if not ok_h then log_error("url handler failed", err_h) end
+        end)
+    end)
+    if not ok_bind then log_error("url bind failed", bind_err) end
 
     local ok_cw, cw = pcall(function() return hs.caffeinate.watcher.new(wrapped_caffeinate) end)
     if ok_cw and cw then
