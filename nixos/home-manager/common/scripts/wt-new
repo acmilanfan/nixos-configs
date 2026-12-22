@@ -123,6 +123,8 @@ fi
 if [ -z "$agent" ] && [ -n "$interactive" ]; then
   agent=$(printf "shell\nclaude\nopencode\nantigravity" | fzf --prompt="Open with > " --height=6 || true)
 fi
+# --yes also applies to wt-setup's repository hook approval prompt.
+if [ -n "$yes" ]; then exec </dev/null; fi
 if [ -z "$agent" ] || [ "$agent" = none ]; then
   wt-setup "$worktree_path" >&2
   printf '%s\n' "$worktree_path"

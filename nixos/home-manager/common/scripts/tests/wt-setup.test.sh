@@ -261,6 +261,21 @@ check "unattended skip stores no approval" \
 check "setup still links local files when the hook is skipped" \
   test -L "$WT/.env"
 
+# --yes forbids all prompts, including delegated setup on a terminal.
+cat > "$SHIM/wt-setup" <<'SH'
+#!/usr/bin/env bash
+exec bash "$SETUP" "$@"
+SH
+chmod +x "$SHIM/wt-setup"
+cat > "$WORK/new.sh" <<'SH'
+exec bash "$NEW" --yes -C "$1" --branch feat
+SH
+NEW="$SCRIPT_DIR/wt-new" SETUP="$SCRIPT" PATH="$SHIM:$PATH" \
+  python3 "$WORK/pty_run.py" "$WORK/new.sh" "$REPO" $'n\n' > "$WORK/new.out" 2>&1
+check "wt-new --yes completes on a terminal" test $? -eq 0
+check "wt-new --yes skips unapproved hooks without prompting" \
+  bash -c 'grep -q "skipping repository hook" "$1" && ! grep -q "\[y/N\]" "$1"' _ "$WORK/new.out"
+
 run_setup_pty() { # <response>
   PATH="$SHIM:$PATH" python3 "$WORK/pty_run.py" "$SCRIPT" "$WT" "$1" \
     > "$WORK/pty.out" 2> "$WORK/pty.err"
@@ -318,6 +333,13 @@ check "personal hook is used instead of the repo hook" \
 # --- help and direnv activation ------------------------------------------
 
 echo "== documentation and direnv activation =="
+mkdir -p "$WORK/dangling"
+touch "$WORK/dangling/package.json"
+ln -s "$WORK/other-file" "$WORK/dangling/.envrc"
+: > "$DIRENV_LOG"
+PATH="$SHIM:$PATH" bash "$SCRIPT_DIR/tech-envrc" "$WORK/dangling"
+check "tech-envrc does not create the target of an existing symlink" test ! -e "$WORK/other-file"
+check "tech-envrc never trusts a dangling link" no_allow "$WORK/dangling"
 help_out=$(bash "$SCRIPT" --help 2>&1)
 help_rc=$?
 check "--help exits 0" test "$help_rc" -eq 0

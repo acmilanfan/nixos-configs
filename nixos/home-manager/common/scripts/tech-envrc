@@ -6,7 +6,7 @@
 
 d="${1:-.}"
 
-[ -f "$d/.envrc" ] && exit 0
+if [ -e "$d/.envrc" ] || [ -L "$d/.envrc" ]; then exit 0; fi
 
 # Never touch ~/configs (flake has no devshell)
 case "$(cd "$d" 2>/dev/null && pwd -P)" in
@@ -22,7 +22,7 @@ if [ -f "$d/go.mod" ] \
   || [ -f "$d/requirements.txt" ] \
   || [ -f "$d/uv.lock" ] \
   || [ -f "$d/flake.nix" ]; then
-  printf 'use_tech\n' > "$d/.envrc"
+  (set -C; printf 'use_tech\n' > "$d/.envrc") || exit 1
   # We just wrote it (one line, no repo content), so trust it explicitly:
   # direnv has no blanket whitelist; a cloned repo's own .envrc still needs
   # a manual `direnv allow`.
