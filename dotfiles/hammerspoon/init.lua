@@ -153,6 +153,13 @@ if not xdok then
     hs.notify.new({ title = "Hammerspoon", informativeText = "xreal-display: " .. tostring(xderr) }):send()
 end
 
+-- Activity-aware eye/stretch/long break reminders.
+local bok, berr = pcall(function() require("breaks").setup() end)
+if not bok then
+    print("[breaks] load failed:\n" .. tostring(berr))
+    hs.notify.new({ title = "Hammerspoon", informativeText = "breaks: " .. tostring(berr) }):send()
+end
+
 -- =============================================================================
 -- AClock Toggle
 -- =============================================================================
