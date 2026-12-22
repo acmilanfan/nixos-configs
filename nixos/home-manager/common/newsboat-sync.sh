@@ -66,12 +66,17 @@ if ! @flock@ -n 9; then
     exit 1
 fi
 
-# A bare newsboat on the same cache holds "$LOCAL_DB.lock" with its PID.
-if pid=$(cat "$LOCAL_DB.lock" 2>/dev/null) && [ -n "$pid" ] \
-    && kill -0 "$pid" 2>/dev/null; then
-    echo "newsboat-sync: newsboat (PID $pid) already has $LOCAL_DB open, not syncing." >&2
-    exit 1
-fi
+# A bare Newsboat does not take the wrapper lock. Check its PID file again
+# after staging so a new reader cannot go unnoticed for a whole copy.
+check_local_idle() {
+    local pid
+    if pid=$(cat "$LOCAL_DB.lock" 2>/dev/null) && [[ "$pid" =~ ^[1-9][0-9]*$ ]] \
+        && kill -0 "$pid" 2>/dev/null; then
+        echo "newsboat-sync: newsboat (PID $pid) already has $LOCAL_DB open, not syncing." >&2
+        exit 1
+    fi
+}
+check_local_idle
 
 [ ! -e "$CONFLICT" ] || conflict
 REMOTE_BEFORE=$(remote_fingerprint) || { echo "ERROR: cannot inspect $SYNC_DB" >&2; exit 1; }
@@ -89,6 +94,7 @@ if [ -f "$SYNC_DB" ] && { [ ! -f "$LOCAL_DB" ] || [ "$SYNC_DB" -nt "$LOCAL_DB" ]
         exit 1
     fi
     check_remote
+    check_local_idle
     mv -f "$PULL_PART" "$LOCAL_DB" || exit 1
     PULL_PART=""
     echo "newsboat-sync: pulled fresh cache from Nextcloud."
@@ -104,6 +110,7 @@ check_remote
 # Push: only push a healthy local cache and never overwrite a synced copy
 # that was not safely pulled or that changed while newsboat was running.
 [ -f "$LOCAL_DB" ] || exit 0
+check_local_idle
 PUSH_PART=$(mktemp "$SYNC_DB.push.XXXXXX") || exit 1
 if ! cp "$LOCAL_DB" "$PUSH_PART"; then
     echo "ERROR: failed to stage the local cache for upload." >&2
@@ -113,6 +120,11 @@ if ! db_is_healthy "$PUSH_PART"; then
     echo "ERROR: staged local cache is malformed, refusing to upload." >&2
     exit 1
 fi
+if ! cmp -s "$LOCAL_DB" "$PUSH_PART"; then
+    echo "ERROR: local cache changed while staging it; refusing to upload." >&2
+    exit 1
+fi
+check_local_idle
 check_remote
 if ! mv -f "$PUSH_PART" "$SYNC_DB"; then
     echo "ERROR: failed to update the synced copy of the cache." >&2

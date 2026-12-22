@@ -50,7 +50,11 @@ if [ -n "\${FAIL_CP_DEST_MATCH:-}" ] && [[ \$last == *"\$FAIL_CP_DEST_MATCH"* ]]
   echo "cp stub: simulated failure" >&2
   exit 1
 fi
-exec "$REAL_CP" "\$@"
+"$REAL_CP" "\$@" || exit 1
+case "\${DURING_STAGE:-}" in
+  lock) echo "\$PPID" > "\$LOCAL_DB.lock" ;;
+  edit) echo 'concurrent edit' >> "\$LOCAL_DB" ;;
+esac
 SH
 
 cat > "$SHIM/mv" <<SH
@@ -226,6 +230,21 @@ NEWSBOAT_CORRUPT=1 require_fail "corrupt local cache"
 [ "$(cat "$SYNC_DB")" = 'SQLITE_OK synced-old' ] ||
   fail "corrupt local cache overwrote the synced copy"
 grep -q 'malformed' "$OUT" || fail "corrupt local cache was not reported"
+
+for change in lock edit; do
+  reset
+  printf 'SQLITE_OK local-new\n' > "$LOCAL_DB"
+  printf 'SQLITE_OK synced-old\n' > "$SYNC_DB"
+  touch -t 202001010000 "$SYNC_DB"
+  DURING_STAGE=$change require_fail "another local writer during upload: $change"
+  grep -q 'synced-old' "$SYNC_DB" || fail "published a stale snapshot after $change"
+done
+reset
+printf 'SQLITE_OK local-old\n' > "$LOCAL_DB"
+touch -t 202001010000 "$LOCAL_DB"
+printf 'SQLITE_OK synced-new\n' > "$SYNC_DB"
+DURING_STAGE=lock require_fail "another local writer during pull"
+grep -q 'local-old' "$LOCAL_DB" || fail "replaced an open local cache"
 
 # A push copy failure is reported and does not leave a partial synced copy.
 reset

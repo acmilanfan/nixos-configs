@@ -206,9 +206,10 @@ ensure_preset() {
     die "could not build preset $name; $PRESETS_FILE left unchanged"
   fi
   if [[ $old_c != "$new_c" ]]; then
-    printf '%s\n' "$new" >"$PRESETS_FILE.tmp.$$" &&
-      mv -f "$PRESETS_FILE.tmp.$$" "$PRESETS_FILE" ||
+    if ! printf '%s\n' "$new" >"$PRESETS_FILE.tmp.$$" ||
+       ! mv -f "$PRESETS_FILE.tmp.$$" "$PRESETS_FILE"; then
       die "could not write $PRESETS_FILE"
+    fi
     restart_crisp
   fi
 }
@@ -496,6 +497,11 @@ auto_apply() {
   fi
   apply_profile "$last" || die "could not apply saved profile '$last'"
   if [[ -f $INTERNAL_KEEP_FILE ]]; then
+    # Both markers mean a requested reconnect failed or the lid was closed.
+    if [[ -f $INTERNAL_OFF_FILE ]]; then
+      internal_on
+      return
+    fi
     printf 'glasses-profile: built-in display kept on (internal on) until the glasses are unplugged\n'
     return 0
   fi

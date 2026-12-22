@@ -123,6 +123,9 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   'display disconnect' | 'display connect')
+    if [[ ${2} == connect && ${CONNECT_RC:-0} != 0 ]]; then
+      exit "$CONNECT_RC"
+    fi
     if [[ ${2} == disconnect && ${DISCONNECT_RC:-0} != 0 ]]; then
       echo '{"ok":false,"error":"stub disconnect failure"}'
       exit "$DISCONNECT_RC"
@@ -447,6 +450,15 @@ open_lid() {
   jq '.displays += .closed | del(.closed)' \
     "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
 }
+
+# A failed manual reconnect is retried on the next auto event.
+reset_onepro
+run_ok auto
+CONNECT_RC=1 run_fail internal on
+[[ -f $PROFILE_STATE/internal-off && -f $PROFILE_STATE/internal-keep ]] || fail 'lost pending reconnect'
+run_ok auto
+[[ ! -e $PROFILE_STATE/internal-off && -f $PROFILE_STATE/internal-keep ]] || fail 'auto did not finish pending reconnect'
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
 
 # 24. internal on while the glasses are connected survives the auto run that
 # the resulting screen change triggers.
