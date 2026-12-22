@@ -23,16 +23,14 @@ is_owned_assertion() {
   token="$3"
   [ -n "$pid" ] || return 1
   [ -n "$start" ] || return 1
-  [ -n "$token" ] || return 1
-  case "$pid" in
-    *[!0-9]*) return 1 ;;
-  esac
+  [[ "$token" =~ ^nightly-power-guard-${CI_JOB_ID}-[0-9]+-[0-9]+$ ]] || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   /bin/kill -0 "$pid" 2>/dev/null || return 1
   current_start="$(process_start "$pid")"
   [ "$current_start" = "$start" ] || return 1
   args="$(/bin/ps -ww -p "$pid" -o args= 2>/dev/null)" || return 1
   case "$args" in
-    *"$token"*) return 0 ;;
+    *" $token /usr/bin/caffeinate") return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -117,13 +115,17 @@ case "$1" in
       log "failed to start caffeinate job=$CI_JOB_ID"
       exit 1
     fi
-    tmp_pid="${pid_file}.tmp.$$"
+    if ! tmp_pid="$(/usr/bin/mktemp "${pid_file}.tmp.XXXXXX")"; then
+      /bin/kill "$pid" 2>/dev/null || true
+      exit 1
+    fi
     if ! { /bin/echo "pid=$pid" > "$tmp_pid" &&
            /bin/echo "start=$start" >> "$tmp_pid" &&
            /bin/echo "token=$token" >> "$tmp_pid" &&
            /bin/chmod 600 "$tmp_pid" &&
-           /bin/mv -f "$tmp_pid" "$pid_file"; }; then
-      /bin/rm -f "$tmp_pid" "$pid_file"
+           [ ! -d "$pid_file" ] &&
+           /bin/mv -fh "$tmp_pid" "$pid_file"; }; then
+      /bin/rm -f "$tmp_pid"
       /bin/kill "$pid" 2>/dev/null || true
       log "failed to write pid file job=$CI_JOB_ID"
       exit 1

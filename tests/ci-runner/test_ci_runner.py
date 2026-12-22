@@ -379,6 +379,25 @@ class ConfigPublisherBehavior(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(h.kickstarts()), 1)
 
+    def test_directory_link_cannot_redirect_config_and_real_data_is_preserved(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('fixture\n')
+            outside = h.root / 'outside'
+            outside.mkdir()
+            h.config.symlink_to(outside, target_is_directory=True)
+            result = h.run()
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_private_regular(h.config, 'fixture\n')
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('fixture\n')
+            h.config.mkdir()
+            note = h.config / 'notes'
+            note.write_text('keep')
+            self.assertNotEqual(h.run().returncode, 0)
+            self.assertEqual(note.read_text(), 'keep')
+            self.assertEqual(h.kickstarts(), [])
+
     def test_incorrect_mode_is_repaired_even_when_content_matches(self):
         with ConfigPublisherHarness() as h:
             h.secret.write_text('same config\n')
@@ -1164,6 +1183,16 @@ class PowerGuardHarness:
 
 
 class NightlyPowerGuardBehavior(unittest.TestCase):
+    def test_copied_pid_record_does_not_authorize_another_job_to_stop_it(self):
+        with PowerGuardHarness() as h:
+            result = h.run('start', job_id='101')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.wait_caffeinate_calls(1)), 1)
+            h.pid_path('102').write_text(h.pid_path('101').read_text())
+            self.assertEqual(h.run('stop', job_id='102').returncode, 0)
+            self.assertTrue(h.alive(h.read_pid('101')))
+            self.assertEqual(h.run('stop', job_id='101').returncode, 0)
+
     def test_overlapping_jobs_have_independent_assertions_and_idempotent_stop(self):
         with PowerGuardHarness() as h:
             result = h.run('start', job_id='101')
