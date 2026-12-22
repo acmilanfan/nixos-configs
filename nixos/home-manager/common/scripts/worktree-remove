@@ -86,25 +86,18 @@ confirm() {
 # Check for uncommitted changes. `git status --porcelain` covers staged,
 # unstaged, and untracked changes (ignored files excluded) — the same
 # conditions under which `git worktree remove` refuses without --force.
-if [[ -n "$(git -C "$selected" status --porcelain 2>/dev/null)" ]]; then
+# If inspection itself fails, keep the worktree rather than guessing it is clean.
+if ! status_out="$(git -C "$selected" status --porcelain 2>/dev/null)"; then
+  echo "worktree-remove: could not inspect $selected (git status failed); keeping it" >&2
+  exit 1
+fi
+if [[ -n "$status_out" ]]; then
   if [[ -z "$force_opt" ]] && ! confirm "Worktree has uncommitted or untracked changes. Remove anyway?"; then
     echo "Kept: $selected (uncommitted or untracked changes; --force removes it)" >&2
     exit 0
   fi
   force="--force"
 fi
-
-# Kill leftover nvim processes whose cwd is this worktree
-# (prevents orphaned --embed nvim from leaking after tmux kill-session)
-for pid in $(pgrep nvim 2>/dev/null); do
-  # -a (AND) + -d cwd + -F n prints just the cwd record; a plain
-  # `lsof -p "$pid" -F n` lists every open file, so it never equals a path.
-  cwd=$(lsof -a -p "$pid" -d cwd -F n 2>/dev/null | sed -n 's/^n//p')
-  if [[ "$cwd" == "$selected" ]]; then
-    kill "$pid" 2>/dev/null
-    echo "Killed orphaned nvim (PID $pid) in $selected"
-  fi
-done
 
 # Remove the worktree, honouring the dirty flag set above.
 try_remove() {

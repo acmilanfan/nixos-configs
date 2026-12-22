@@ -3,6 +3,7 @@
 # `runOnWorktreeCreate` project scripts). Called by `wt-new`; safe to re-run.
 #
 #   wt-setup [--tmux <session>] [worktree]
+#   wt-setup --help
 #
 # 1. Symlinks the main checkout's local, untracked files into the worktree:
 #    .env, .env.*, .envrc and .claude/settings.local.json (so per-project
@@ -11,12 +12,26 @@
 #    The files from 1 and 2 are added to the repo's info/exclude, so the
 #    worktree stays clean for wt-prune.
 # 3. Runs a setup script, if one exists, from the worktree root:
-#      <worktree>/.wt-setup                 committed to the repo, or
-#      ~/.config/wt-setup/<repo-name>       personal, for repos you don't own
-#    with WT_ROOT (main checkout), WT_PATH and WT_BRANCH set. With --tmux it
-#    runs in a background "setup" window of that session, so the agent can
-#    start right away; the window stays open only if the script fails.
+#      ~/.config/wt-setup/<repo-name>       personal, trusted; takes precedence
+#                                           over a repository hook
+#      <worktree>/.wt-setup                 repository hook (committed)
+#    with WT_ROOT (main checkout), WT_PATH and WT_BRANCH set. Repository hooks
+#    require explicit approval of their exact content before they run;
+#    approvals are stored by content hash under ~/.config/wt-setup/approved/
+#    and must be renewed when the hook changes. Without a terminal an
+#    unapproved repository hook is skipped safely and the rest of setup runs.
+#    Personal hooks never need approval. With --tmux the chosen hook runs in a
+#    background "setup" window of that session, so the agent can start right
+#    away; the window stays open only if the script fails.
 set -euo pipefail
+
+usage() {
+  awk '/^# Bootstrap a freshly created/ { f = 1 } f && !/^#/ { exit } f { sub(/^# ?/, ""); print }' "$0"
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
 
 session=""
 if [ "${1:-}" = "--tmux" ]; then
@@ -37,26 +52,119 @@ common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
 root="$(dirname "$common")"
 repo="$(basename "$root")"
 
-find_script() {
-  if [ -x "$wt/.wt-setup" ]; then
-    echo "$wt/.wt-setup"
-  elif [ -x "$HOME/.config/wt-setup/$repo" ]; then
-    echo "$HOME/.config/wt-setup/$repo"
-  fi
+personal_script="$HOME/.config/wt-setup/$repo"
+repo_script="$wt/.wt-setup"
+approval_root="$HOME/.config/wt-setup/approved"
+
+content_hash() {
+  git hash-object --no-filters -- "$1"
 }
 
-run_script() {
-  local script
-  script="$(find_script)"
-  [ -n "$script" ] || return 0
-  echo "wt-setup: running $script"
+repo_key() {
+  printf '%s\n' "$root" | git hash-object --stdin --no-filters
+}
+
+approval_file() { # <content-hash>
+  local key
+  key="$(repo_key)" || return 1
+  printf '%s/%s/%s' "$approval_root" "$key" "$1"
+}
+
+selected_script=""
+selected_hash=""
+selected_kind=""
+
+select_script() { # [unattended]
+  local unattended="${1:-}" hash marker answer
+  selected_script="" selected_hash="" selected_kind=""
+  if [ -x "$personal_script" ]; then
+    selected_script="$personal_script"
+    selected_kind="personal"
+    return 0
+  fi
+  [ -x "$repo_script" ] || return 0
+  if ! hash="$(content_hash "$repo_script" 2>/dev/null)"; then
+    echo "wt-setup: could not hash repository hook $repo_script; skipping it" >&2
+    return 0
+  fi
+  if ! marker="$(approval_file "$hash" 2>/dev/null)"; then
+    echo "wt-setup: could not locate approval for $repo_script; skipping it" >&2
+    return 0
+  fi
+  if [ -f "$marker" ]; then
+    selected_script="$repo_script"
+    selected_hash="$hash"
+    selected_kind="repo"
+    return 0
+  fi
+  if [ -z "$unattended" ] && [ -t 0 ]; then
+    printf 'wt-setup: repository hook %s has content %s (not yet approved).\n' \
+      "$repo_script" "$hash" >&2
+    if ! read -r -p "Run this repository hook? [y/N] " answer; then
+      answer=""
+    fi
+    case "$answer" in
+      y|Y|yes|YES)
+        if ! mkdir -p "$(dirname "$marker")" || ! : > "$marker"; then
+          echo "wt-setup: could not record approval for $repo_script; skipping it" >&2
+          return 0
+        fi
+        selected_script="$repo_script"
+        selected_hash="$hash"
+        selected_kind="repo"
+        return 0
+        ;;
+      *)
+        echo "wt-setup: repository hook $repo_script was not approved; skipping it" >&2
+        return 0
+        ;;
+    esac
+  fi
+  echo "wt-setup: skipping repository hook $repo_script (not approved; run wt-setup interactively to approve)" >&2
+  return 0
+}
+
+verify_passed_script() {
+  local want="${WT_SETUP_SCRIPT:-}" hash="${WT_SETUP_HASH:-}" current marker
+  selected_script="" selected_hash="" selected_kind=""
+  if [ -z "$want" ]; then
+    select_script unattended
+    return 0
+  fi
+  if [ "$want" = "$personal_script" ] && [ -x "$personal_script" ]; then
+    selected_script="$personal_script"
+    selected_kind="personal"
+    return 0
+  fi
+  if [ "$want" = "$repo_script" ] && [ -x "$repo_script" ] && [ -n "$hash" ]; then
+    if ! current="$(content_hash "$repo_script" 2>/dev/null)" || [ "$current" != "$hash" ]; then
+      echo "wt-setup: repository hook content changed after approval; skipping it" >&2
+      return 0
+    fi
+    if ! marker="$(approval_file "$hash" 2>/dev/null)" || [ ! -f "$marker" ]; then
+      echo "wt-setup: repository hook is no longer approved; skipping it" >&2
+      return 0
+    fi
+    selected_script="$repo_script"
+    selected_hash="$hash"
+    selected_kind="repo"
+    return 0
+  fi
+  echo "wt-setup: refusing unexpected setup script $want" >&2
+  return 0
+}
+
+run_selected_script() {
+  [ -n "$selected_script" ] || return 0
+  echo "wt-setup: running $selected_script"
   cd "$wt"
-  WT_ROOT="$root" WT_PATH="$wt" WT_BRANCH="$(git -C "$wt" branch --show-current)" "$script"
+  WT_ROOT="$root" WT_PATH="$wt" WT_BRANCH="$(git -C "$wt" branch --show-current)" "$selected_script"
 }
 
 if [ -n "$run_only" ]; then
-  run_script
-  exit
+  verify_passed_script
+  run_selected_script
+  exit 0
 fi
 
 if [ "$wt" = "$root" ]; then
@@ -85,9 +193,10 @@ done
 link_local .claude/settings.local.json
 
 # direnv trusts per path, and nothing is whitelisted wholesale. A worktree's
-# linked .envrc is the main checkout's file, so carry over the trust only if
-# the user already allowed it there (allowed: 0 in `direnv status --json`).
-if [ -L "$wt/.envrc" ] && command -v direnv >/dev/null &&
+# linked .envrc is trusted only when it still resolves to the main checkout's
+# .envrc and the user already allowed it there (allowed: 0 in direnv status).
+if [ -L "$wt/.envrc" ] && [ "$wt/.envrc" -ef "$root/.envrc" ] &&
+  command -v direnv >/dev/null &&
   [ "$(cd "$root" && direnv status --json 2>/dev/null | jq -r '.state.foundRC.allowed // empty' 2>/dev/null)" = 0 ]; then
   direnv allow "$wt"
 fi
@@ -106,18 +215,18 @@ esac
 
 # Keep the files made above out of `git status`: otherwise the worktree never
 # looks clean, so wt-prune keeps it and `git add -A` would pick them up. Only
-# our own files are excluded (links into the main checkout, a `use_tech`
-# .envrc); a real .env written in the worktree still counts as a change, so
-# `git worktree remove` won't delete it. info/exclude is shared by all of the
-# repo's worktrees, and these paths are untracked local files in the main
-# checkout too.
+# our own files are excluded (links whose actual target is the main checkout's
+# file, a generated `use_tech` .envrc); a real .env written in the worktree
+# still counts as a change, so `git worktree remove` won't delete it.
+# info/exclude is shared by all of the repo's worktrees.
 exclude="$common/info/exclude"
 exclude_own() {
   local rel="$1" path="$wt/$1"
   if [ -L "$path" ]; then
-    [ "$(readlink "$path")" = "$root/$rel" ] || return 0
+    [ -e "$root/$rel" ] || return 0
+    [ "$path" -ef "$root/$rel" ] || return 0
   elif [ "$rel" = .envrc ] && [ -f "$path" ]; then
-    [ "$(cat "$path")" = use_tech ] || return 0
+    printf 'use_tech\n' | cmp -s - "$path" || return 0
   else
     return 0
   fi
@@ -131,12 +240,17 @@ for f in "$wt"/.env "$wt"/.env.* "$wt"/.envrc "$wt"/.claude/settings.local.json;
   exclude_own "${f#"$wt"/}"
 done
 
-script="$(find_script)"
-[ -n "$script" ] || exit 0
+select_script
+[ -n "$selected_script" ] || exit 0
 if [ -n "$session" ]; then
-  tmux new-window -d -t "$session:" -n setup -c "$wt" \
-    "wt-setup --run-script $(printf '%q' "$wt") || { echo; echo 'wt-setup failed, press enter to close'; read -r _; }"
-  echo "wt-setup: $script running in $session:setup"
+  if [ "$selected_kind" = repo ]; then
+    envprefix="WT_SETUP_SCRIPT=$(printf '%q' "$selected_script") WT_SETUP_HASH=$(printf '%q' "$selected_hash")"
+  else
+    envprefix="WT_SETUP_SCRIPT=$(printf '%q' "$selected_script")"
+  fi
+  cmd="$envprefix wt-setup --run-script $(printf '%q' "$wt") || { echo; echo 'wt-setup failed, press enter to close'; read -r _; }"
+  tmux new-window -d -t "$session:" -n setup -c "$wt" "$cmd"
+  echo "wt-setup: $selected_script running in $session:setup"
 else
-  run_script
+  run_selected_script
 fi

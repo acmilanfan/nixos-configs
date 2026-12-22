@@ -10,9 +10,12 @@
 #  3. The worktree list was parsed with awk '{print $2}', which cut paths at
 #     the first space, so such a worktree was never offered.
 #  4. The force retry passed one --force, but a locked worktree needs two.
+#  5. Removal killed nvim processes in the worktree before git accepted removal.
+#  6. A failed `git status` inspection could look clean and lead to removal.
 #
 # Notes on the harness:
-#  - fzf is stubbed, since selection is interactive.
+#  - fzf and tmux are stubbed, since selection/session handling is interactive;
+#    no real tmux server is queried or killed.
 #  - `read -p` prints its prompt only when stdin is a terminal, so the harness
 #    never asserts on prompt text. Dirty handling is observed instead through a
 #    stubbed `git` that records every `worktree remove` invocation and fails it.
@@ -30,10 +33,12 @@ WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/worktree-remove-test.XXXXXX")" && pwd -P
 ARGS_LOG="$WORK/git-remove-args"
 SHIM="$WORK/shim"
 GIT_SHIM="$WORK/shim-git"
-mkdir -p "$SHIM" "$GIT_SHIM"
+mkdir -p "$SHIM" "$GIT_SHIM" "$WORK/home"
 
+export HOME="$WORK/home"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # fzf stand-in: print the path the test selected, but only if it was among
 # the candidates (as with the real fzf), so list parsing is covered too.
@@ -57,7 +62,11 @@ case " \$* " in
 esac
 exec "$REAL_GIT" "\$@"
 SH
-chmod +x "$SHIM/fzf" "$GIT_SHIM/git"
+cat > "$SHIM/tmux" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$SHIM/fzf" "$SHIM/tmux" "$GIT_SHIM/git"
 
 KILL_LOG="$WORK/kill-log"
 BASH_ENV_FILE="$WORK/bash-env"
@@ -65,11 +74,11 @@ BASH_ENV_FILE="$WORK/bash-env"
 # disabled in the script's own shell.
 printf 'enable -n kill\n' > "$BASH_ENV_FILE"
 
-# pgrep/lsof/kill stand-ins for the orphaned-nvim cleanup: two fake nvim PIDs
-# (verified unused before the case runs), 999991 with its cwd inside $WT and
-# 999992 elsewhere, and kills recorded instead of signalled. The lsof stub
-# mirrors the real formats: `-a -p PID -d cwd -F n` prints only the cwd record,
-# while `-p PID -F n` lists every open file.
+# pgrep/lsof/kill stand-ins: two fake nvim PIDs (verified unused before the
+# case runs), 999991 with its cwd inside $WT and 999992 elsewhere, and any
+# signal recorded instead of sent. The lsof stub mirrors the real formats:
+# `-a -p PID -d cwd -F n` prints only the cwd record, while `-p PID -F n`
+# lists every open file.
 write_proc_shims() {
   local dir=$1
   mkdir -p "$dir"
@@ -294,36 +303,91 @@ case_locked_args() {
     bad "locked retry passes --force twice" "second: $(attempt 2)"
 }
 
-case_nvim_orphan() {
-  echo "== orphaned nvim cleanup =="
+case_no_editor_signals() {
+  echo "== removal does not signal editor processes =="
   local pid
   for pid in 999991 999992; do
     if kill -0 "$pid" 2>/dev/null; then
-      bad "fake nvim PIDs are free" "PID $pid exists; refusing to exercise the kill path"
+      bad "fake editor PIDs are free" "PID $pid exists; refusing to exercise the process shims"
       return
     fi
   done
-  fixture nvim-orphan
+  fixture no-editor-signals
   rm -f "$KILL_LOG"
   write_proc_shims "$WORK/shim-proc"
   run_script 'y\n' '' "$WORK/shim-proc"
   local kills
   kills=$(cat "$KILL_LOG" 2>/dev/null || true)
-  [[ "$kills" == *999991* ]] &&
-    ok "nvim whose cwd is the worktree is killed" ||
-    bad "nvim whose cwd is the worktree is killed" "kills: ${kills:-none}"
-  [[ "$kills" != *999992* ]] &&
-    ok "nvim with an unrelated cwd is left alone" ||
-    bad "nvim with an unrelated cwd is left alone" "kills: $kills"
-  ! listed &&
-    ok "cleanup does not interfere with the removal" ||
-    bad "cleanup does not interfere with the removal" "still listed"
+  [[ -z "$kills" ]] &&
+    ok "no editor process is signalled during removal" ||
+    bad "no editor process is signalled during removal" "signals: $kills"
+  ! listed && [[ ! -d "$WT" ]] &&
+    ok "removal still succeeds without signalling editors" ||
+    bad "removal still succeeds without signalling editors" \
+      "listed=$(listed && echo yes || echo no) dir=$([[ -d "$WT" ]] && echo yes || echo no)"
+}
+
+case_locked_decline_no_signal() {
+  echo "== declined locked removal does not signal editors =="
+  local pid
+  for pid in 999991 999992; do
+    if kill -0 "$pid" 2>/dev/null; then
+      bad "fake editor PIDs are free" "PID $pid exists; refusing to exercise the process shims"
+      return
+    fi
+  done
+  fixture locked-no-signal
+  git -C "$MAIN" worktree lock "$WT"
+  rm -f "$KILL_LOG"
+  write_proc_shims "$WORK/shim-proc"
+  run_script 'n\n' '' "$WORK/shim-proc"
+  local kills
+  kills=$(cat "$KILL_LOG" 2>/dev/null || true)
+  [[ -z "$kills" ]] &&
+    ok "declining a locked worktree signals no editor" ||
+    bad "declining a locked worktree signals no editor" "signals: $kills"
+  listed && [[ -d "$WT" ]] && [[ $RUN_EXIT -ne 0 ]] &&
+    ok "declined locked worktree stays in place" ||
+    bad "declined locked worktree stays in place" "exit $RUN_EXIT stdout: $RUN_OUT"
+}
+
+case_status_failure() {
+  echo "== failed git status keeps the worktree =="
+  fixture status-failure
+  mkdir -p "$WORK/shim-status"
+  cat > "$WORK/shim-status/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" status --porcelain "*) echo "fatal: simulated status failure" >&2; exit 128 ;;
+esac
+exec "$REAL_GIT" "\$@"
+SH
+  chmod +x "$WORK/shim-status/git"
+  rm -f "$ARGS_LOG"
+  run_script '' '' "$WORK/shim-status"
+  [[ "$RUN_OUT" != *"Removed:"* ]] &&
+    ok "failed status is not reported as removed" ||
+    bad "failed status is not reported as removed" "stdout: $RUN_OUT"
+  [[ $RUN_EXIT -ne 0 ]] &&
+    ok "failed status exits non-zero" ||
+    bad "failed status exits non-zero" "exit $RUN_EXIT"
+  [[ "$RUN_ERR" == *"status"* || "$RUN_ERR" == *"inspect"* ]] &&
+    ok "failed status is reported" ||
+    bad "failed status is reported" "stderr: $RUN_ERR"
+  listed && [[ -d "$WT" ]] &&
+    ok "failed status leaves the worktree in place" ||
+    bad "failed status leaves the worktree in place" "worktree is gone"
+  [[ "$(attempts)" == 0 ]] &&
+    ok "failed status does not attempt removal" ||
+    bad "failed status does not attempt removal" "attempts: $(attempts)"
 }
 
 case_untracked_decline
 case_untracked_accept
 case_tracked_decline
-case_nvim_orphan
+case_no_editor_signals
+case_locked_decline_no_signal
+case_status_failure
 case_remove_failure_eof
 case_remove_failure_force
 case_space_in_path
