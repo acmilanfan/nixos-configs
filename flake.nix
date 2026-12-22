@@ -443,6 +443,7 @@
             nixos/home-manager/common/scripts/tests/wt-prune.test.sh \
             nixos/home-manager/common/scripts/tests/wt-setup.test.sh \
             nixos/home-manager/common/scripts/tests/pins.test.sh \
+            nixos/home-manager/common/scripts/tests/newsboat-sync.test.sh \
             nixos/home-manager/common/scripts/tests/worktree-remove.test.sh \
             nixos/home-manager/common/scripts/tests/pr-watch.test.sh \
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \
