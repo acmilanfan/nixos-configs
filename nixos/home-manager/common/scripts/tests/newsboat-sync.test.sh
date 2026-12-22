@@ -33,7 +33,8 @@ if [ -z "${1:-}" ] || [ ! -f "$1" ]; then
   echo "Error: unable to open database" >&2
   exit 1
 fi
-if grep -q '^SQLITE_OK' "$1"; then
+# SQLite accepts a zero-length file as a new database.
+if [ ! -s "$1" ] || grep -q '^SQLITE_OK' "$1"; then
   printf 'ok\n'
 else
   printf '*** in database main ***\n'
@@ -169,6 +170,15 @@ grep -q 'SQLITE_OK local-old' "$LOCAL_DB" || fail "failed pull damaged the local
 if grep -q 'pulled fresh cache' "$OUT"; then fail "failed pull was reported as fresh"; fi
 if grep -q 'pushed local cache' "$OUT"; then fail "failed pull still uploaded"; fi
 grep -qi 'error\|failed' "$OUT" || fail "failed pull did not report an error"
+require_ok "retry after failed pull"
+grep -q 'synced-new' "$LOCAL_DB" || fail "stale local edits won on retry after failed pull"
+
+reset
+printf 'SQLITE_OK local-old\n' > "$LOCAL_DB"
+touch -t 202001010000 "$LOCAL_DB"
+: > "$SYNC_DB"
+require_fail "empty remote is not a cache"
+grep -q 'local-old' "$LOCAL_DB" || fail "empty remote replaced the local cache"
 
 # A remote update while newsboat is running must prevent overwriting it.
 reset
@@ -181,6 +191,10 @@ grep -q 'remote-update' "$SYNC_DB" || fail "remote update was lost"
 if grep -q 'local-edit' "$SYNC_DB"; then fail "local cache overwrote a concurrent remote update"; fi
 if grep -q 'pushed local cache' "$OUT"; then fail "concurrent remote change still uploaded"; fi
 grep -qi 'error\|changed\|refus' "$OUT" || fail "concurrent remote change was not reported"
+touch -t 202001010000 "$SYNC_DB"
+require_fail "unresolved conflict on subsequent launch"
+grep -q 'remote-update' "$SYNC_DB" || fail "retry lost remote update"
+grep -q 'local-edit' "$LOCAL_DB" || fail "retry lost local edit"
 
 # A corrupt synced cache must not replace the local cache or be pushed over.
 reset
