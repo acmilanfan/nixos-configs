@@ -61,7 +61,7 @@
       # bench-llm / llm-tap supersede ai-bench + omlx-context-probe above,
       # whose prompt-processing numbers are invalid (deterministic prompts hit
       # the engine prefix cache, so TTFT measured a cache hit, not a prefill).
-      # See docs/superpowers/specs/2026-08-19-local-llm-prefill-design.md.
+      # See scripts/bench-llm.py and scripts/llm-tap.py.
       # Stdlib-only, so no uvx/openai runtime dependency.
       (writers.writePython3Bin "bench-llm" { flakeIgnore = [ "E501" ]; }
         (lib.readFile ./scripts/bench-llm.py))

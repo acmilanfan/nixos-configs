@@ -45,28 +45,79 @@ case "$cmd" in
     ;;
 
   outdated)
-    plain "$lock" | while IFS=$'\t' read -r name type owner repo ref rev _ts; do
+    failures=()
+    plain_out="$(plain "$lock")"
+    while IFS=$'\t' read -r name type owner repo ref rev _ts; do
+      [ -n "$name" ] || continue
       if [ "$type" != github ]; then
         printf '%-22s (skipped: %s input)\n' "$name" "$type"
         continue
       fi
       [ "$ref" = - ] && ref=""
-      head="$(git ls-remote "https://github.com/$owner/$repo" "${ref:-HEAD}" 2>/dev/null | awk 'NR == 1 { print $1 }')"
-      if [ -z "$head" ]; then
+      remote_head=""
+      if ! remote_head="$(git ls-remote "https://github.com/$owner/$repo" "${ref:-HEAD}" 2>/dev/null | awk 'NR == 1 { print $1 }')"; then
+        remote_head=""
+      fi
+      if [ -z "$remote_head" ]; then
         printf '%-22s ? (ls-remote failed)\n' "$name"
-      elif [ "$head" = "$rev" ]; then
+        failures+=("$name")
+      elif [ "$remote_head" = "$rev" ]; then
         printf '%-22s up to date\n' "$name"
       else
-        printf '%-22s https://github.com/%s/%s/compare/%s...%s\n' "$name" "$owner" "$repo" "${rev:0:12}" "${head:0:12}"
+        printf '%-22s https://github.com/%s/%s/compare/%s...%s\n' "$name" "$owner" "$repo" "${rev:0:12}" "${remote_head:0:12}"
       fi
-    done
+    done <<< "$plain_out"
+    if [ ${#failures[@]} -gt 0 ]; then
+      printf 'pins: %d remote lookup(s) failed: %s\n' "${#failures[@]}" "${failures[*]}" >&2
+      exit 1
+    fi
     ;;
 
   update)
+    plain_out="$(plain "$lock")"
+    names=()
     if [ $# -gt 0 ]; then
-      names=("$@")
+      plain_names=()
+      while IFS= read -r name; do
+        [ -n "$name" ] && plain_names+=("$name")
+      done < <(printf '%s\n' "$plain_out" | cut -f1)
+      invalid=()
+      for arg in "$@"; do
+        valid=false
+        if [ -n "$arg" ]; then
+          for name in "${plain_names[@]}"; do
+            if [ "$name" = "$arg" ]; then
+              valid=true
+              break
+            fi
+          done
+        fi
+        if [ "$valid" = true ]; then
+          names+=("$arg")
+        else
+          invalid+=("$arg")
+        fi
+      done
+      if [ ${#invalid[@]} -gt 0 ]; then
+        msg=""
+        for arg in "${invalid[@]}"; do
+          if [ -z "$arg" ]; then
+            msg+=" ''"
+          else
+            msg+=" $arg"
+          fi
+        done
+        printf 'pins: refusing non-plain or unknown input(s):%s\n' "$msg" >&2
+        exit 1
+      fi
     else
-      mapfile -t names < <(plain "$lock" | cut -f1)
+      while IFS= read -r name; do
+        [ -n "$name" ] && names+=("$name")
+      done < <(printf '%s\n' "$plain_out" | cut -f1)
+    fi
+    if [ ${#names[@]} -eq 0 ]; then
+      printf 'pins: no plain inputs to update in %s\n' "$lock" >&2
+      exit 1
     fi
     before="$(mktemp)"
     trap 'rm -f "$before"' EXIT
