@@ -9,7 +9,7 @@ and convention reference.
 
 - Follow [`AGENTS.md`](AGENTS.md#deployment-commands) before the first rebuild:
   check out the private `secrets/` submodule with `git submodule update --init`,
-  keep only encrypted files there, and prefetch the locked private
+  keep only allowlisted encrypted or non-sensitive files there, and prefetch the locked private
   `wd-org-sync` input before using `sup` on a fresh machine.
 - Remote terminal access (Tailscale + key-only SSH) setup, rollout, and
   security requirements: [`docs/remote-access.md`](docs/remote-access.md).
@@ -36,7 +36,7 @@ and convention reference.
 
 ## Tests
 
-On macOS, `nix flake check --no-write-lock-file --all-systems --keep-going`
+On macOS, `nix flake check --no-write-lock-file --keep-going`
 runs the Darwin checks (add `--no-build` to evaluate without building):
 
 - `darwin-evaluation` — evaluates both Mac configurations without building them.
@@ -56,6 +56,7 @@ Run the pins suite with `bash nixos/home-manager/common/scripts/tests/pins.test.
   (`flake = false`) inputs. Failed remote lookups are reported and summarized
   with a nonzero exit; invalid, non-plain, or empty update sets are refused
   without widening to a broad update.
-- `shell/update-flakes.sh` manages the five Mac/shared devshell locks:
+- `shell/update-flakes.sh --mac-shared` selects the five Mac/shared devshells:
   `--check` verifies them against the root `flake.lock`, and `--sync-only`
-  aligns only those locks without refreshing other inputs.
+  aligns only those locks without refreshing other inputs. Omit `--mac-shared`
+  to operate on every shell. Run the sync after updating root nixpkgs.

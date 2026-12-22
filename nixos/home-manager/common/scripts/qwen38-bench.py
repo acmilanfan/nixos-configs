@@ -22,7 +22,7 @@ The `--ssd-cache` mode is the one part that remains sound (it restarts the
 server between passes), though it does not clear the cache before pass 1.
 
 Kept only so the previous report's provenance stays auditable.
-See docs/superpowers/specs/2026-08-19-local-llm-prefill-design.md.
+See bench-llm.py and llm-tap.py for the replacement benchmarks.
 
 ---
 

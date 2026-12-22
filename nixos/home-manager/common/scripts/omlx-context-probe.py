@@ -17,7 +17,7 @@ The REJECTED/OK ceiling column is still directionally useful: those rejections
 came from oMLX's prefill memory-guard estimate, not real RAM.
 
 Kept only so the previous report's provenance stays auditable.
-See docs/superpowers/specs/2026-08-19-local-llm-prefill-design.md.
+See bench-llm.py and llm-tap.py for the replacement benchmarks.
 
 ---
 

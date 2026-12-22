@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Update the Mac/shared devshell flakes under shell/ and pin their nixpkgs to
+# Update the devshell flakes under shell/ and pin their nixpkgs to
 # the exact revision the root flake.lock uses, so the shells share the system's
 # store paths instead of pulling a second nixpkgs.
 #
-# Only the five Mac/shared flakes are selected: java, go-node, java/darwin,
-# go-node/darwin and python. Linux-only shell/fhs and shell/java/pure are left
-# untouched. The selected flakes declare the same `nixpkgs.url` reference as
+# --mac-shared selects java, go-node, java/darwin, go-node/darwin and python.
+# The selected flakes declare the same `nixpkgs.url` reference as
 # the root flake, so the root's locked node can be copied verbatim. Run after
 # `up` (or any root nixpkgs bump) and commit the locks.
 #
-# Usage: shell/update-flakes.sh [--check | --sync-only] [--populate]
+# Usage: shell/update-flakes.sh [--mac-shared] [--check | --sync-only] [--populate]
+#   --mac-shared  limit the operation to the five Mac/shared devshells
 #   --check      verify the selected locks' nixpkgs node matches the root lock
 #                (read-only; no nix calls)
 #   --sync-only  copy the root's locked nixpkgs node into the selected locks
@@ -21,7 +21,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_LOCK="$SCRIPT_DIR/../flake.lock"
-SHELL_DIRS=(java go-node java/darwin go-node/darwin python)
+SHELL_DIRS=()
 
 MODE=update
 POPULATE=false
@@ -35,6 +35,7 @@ die() { echo "shell/update-flakes: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --mac-shared) SHELL_DIRS=(java go-node java/darwin go-node/darwin python) ;;
     --check)
       [ "$MODE" = update ] || die "choose only one of --check and --sync-only"
       MODE=check
@@ -52,6 +53,14 @@ done
 if [ "$MODE" = check ] && [ "$POPULATE" = true ]; then
   die "--populate cannot be used with --check"
 fi
+if [ "${#SHELL_DIRS[@]}" -eq 0 ]; then
+  # Preserve the original unscoped update, including newly added shells.
+  while IFS= read -r -d '' flake; do
+    dir="${flake%/flake.nix}"
+    SHELL_DIRS+=("${dir#"$SCRIPT_DIR"/}")
+  done < <(find "$SCRIPT_DIR" -name flake.nix -print0)
+  [ "${#SHELL_DIRS[@]}" -gt 0 ] || die "no shell flakes found"
+fi
 
 # Resolve the root flake's actual nixpkgs input node and declared reference.
 [ -f "$ROOT_LOCK" ] || die "root lock not found: $ROOT_LOCK"
@@ -59,7 +68,7 @@ root_key="$(jq -er '.root // "root"' "$ROOT_LOCK")" \
   || die "cannot read root node from $ROOT_LOCK"
 root_input_node="$(jq -er --arg r "$root_key" '.nodes[$r].inputs.nixpkgs | select(type == "string" and length > 0)' "$ROOT_LOCK")" \
   || die "root lock has no nixpkgs input"
-ROOT_NODE_JSON="$(jq -Sc --arg n "$root_input_node" '.nodes[$n] | select(type == "object" and .locked != null)' "$ROOT_LOCK")" \
+ROOT_NODE_JSON="$(jq -eSc --arg n "$root_input_node" '.nodes[$n] | select(type == "object" and (.locked.rev | type == "string") and (.locked.narHash | type == "string"))' "$ROOT_LOCK")" \
   || die "root nixpkgs node '$root_input_node' is missing or unlocked"
 ROOT_REF="$(jq -er --arg n "$root_input_node" '.nodes[$n].original | select(.type == "github" and .owner != null and .repo != null and .ref != null) | "github:\(.owner)/\(.repo)/\(.ref)"' "$ROOT_LOCK")" \
   || die "cannot determine root nixpkgs flake reference"
@@ -85,8 +94,7 @@ sync_lock() { # <dir> <lock> <node>
     tmp=""
     return 1
   fi
-  chmod 644 "$tmp" 2>/dev/null || true
-  if ! mv -- "$tmp" "$lock"; then
+  if ! chmod 644 "$tmp" || ! mv -- "$tmp" "$lock"; then
     rm -f -- "$tmp"
     tmp=""
     return 1
@@ -102,12 +110,15 @@ for rel in "${SHELL_DIRS[@]}"; do
   lock="$dir/flake.lock"
   echo "==> $dir"
 
-  if [ ! -f "$flake" ] || [ ! -f "$lock" ]; then
+  if [ ! -f "$flake" ] || { [ "$MODE" != update ] && [ ! -f "$lock" ]; }; then
     echo "    ERROR: missing flake.nix or flake.lock" >&2
     failures=$((failures + 1))
     continue
   fi
-  if ! grep -qF "nixpkgs.url = \"$ROOT_REF\"" "$flake"; then
+  if ! awk -v ref="\"$ROOT_REF\";" '
+    $1 ~ /^(inputs\.)?nixpkgs\.url$/ && $2 == "=" && $3 == ref { found = 1 }
+    END { exit !found }
+  ' "$flake"; then
     echo "    ERROR: nixpkgs input is not $ROOT_REF" >&2
     failures=$((failures + 1))
     continue
@@ -164,6 +175,7 @@ for rel in "${SHELL_DIRS[@]}"; do
         echo "done."
       else
         echo "FAILED"
+        failures=$((failures + 1))
       fi
     else
       echo "SKIP (no devShell for $SYSTEM)"

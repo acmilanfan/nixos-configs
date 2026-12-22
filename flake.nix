@@ -418,7 +418,7 @@
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
           cd ${./nixos/home-manager/common/opencode}/tests
-          node --test {attention,cli-settings,plugins,research-context,usage-limit,vicinae}.test.mjs
+          node --test {attention,cli-settings,memory-init,plugins,research-context,usage-limit,vicinae}.test.mjs
           touch "$out"
         '';
 
@@ -431,6 +431,8 @@
           cp -R ${self} src
           chmod -R u+w src
           cd src
+          bash shell/update-flakes.sh --mac-shared --check
+          bash shell/test-update-flakes.sh
           for t in \
             tests/kanata/test_kanata_ctl.sh \
             tests/kanata/test_reload_kanata.sh \
@@ -438,7 +440,9 @@
             tests/xreal-wake/test_auth.sh \
             tests/xreal-wake/test_set_password.sh \
             nixos/home-manager/common/scripts/tests/wt-new.test.sh \
+            nixos/home-manager/common/scripts/tests/wt-prune.test.sh \
             nixos/home-manager/common/scripts/tests/wt-setup.test.sh \
+            nixos/home-manager/common/scripts/tests/pins.test.sh \
             nixos/home-manager/common/scripts/tests/worktree-remove.test.sh \
             nixos/home-manager/common/scripts/tests/pr-watch.test.sh \
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \

@@ -10,6 +10,7 @@ let
     pkgs = {
       mcp-nixos = "/fixture/mcp-nixos";
       jq = "/fixture/jq";
+      coreutils = "/fixture/coreutils";
       opencode-agent-memory = "/fixture/memory";
       stdenv.hostPlatform.isDarwin = true;
       runCommand = name: env: script: "/fixture/" + name;
