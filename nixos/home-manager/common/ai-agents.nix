@@ -8,31 +8,8 @@ let
   workMcp = import ./work-mcp.nix { inherit lib pkgs secrets; };
   claudeCode = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code;
 
-  # Write a file through a same-directory temporary file so a failed write
-  # keeps the previous file intact, and a symlink target is never followed.
-  # Backups and writable agent settings are owner-only.
-  privateFileHelpers = ''
-    write_private_file() {
-      local dest="$1" content="$2" dir tmp
-      dir=$(dirname "$dest")
-      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
-      if (umask 077; printf '%s' "$content" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
-        return 0
-      fi
-      rm -f "$tmp"
-      return 1
-    }
-    copy_private_file() {
-      local src="$1" dest="$2" dir tmp
-      dir=$(dirname "$dest")
-      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
-      if (umask 077; cat "$src" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
-        return 0
-      fi
-      rm -f "$tmp"
-      return 1
-    }
-  '';
+  # Shared private atomic write/backup helpers (pinned coreutils mv -fT).
+  privateFileHelpers = import ./private-file-helpers.nix { inherit pkgs; };
 
   # Common hooks to trigger SketchyBar and tmux state
   mkHooks = agent: {
@@ -496,7 +473,7 @@ EOF
         echo ""
         echo "==> ~/.claude/settings.json has drifted from the Nix-managed config (nixos/home-manager/common/ai-agents.nix)."
         echo "    The live file differs from the Nix-managed version and will be replaced."
-        BACKUP="$CLAUDE_DIR/settings.json.drift.$(date +%s).json"
+        BACKUP="$CLAUDE_DIR/settings.json.drift.$(date +%s).$$.json"
         if [[ -v DRY_RUN ]]; then
           echo "    Live version would be backed up to: $BACKUP"
         elif copy_private_file "$CLAUDE_SETTINGS" "$BACKUP"; then
@@ -570,6 +547,7 @@ EOF
   # locked write path, and only when they differ. Entries dropped from the Nix
   # config are removed; servers added by hand are left alone.
   home.activation.claudeMcpServers = lib.mkIf isWork (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    ${privateFileHelpers}
     CLAUDE_DIR="$HOME/.claude"
     CLAUDE_JSON="$HOME/.claude.json"
     MCP_STATE="$CLAUDE_DIR/.nix-mcp-servers"
@@ -581,15 +559,10 @@ EOF
     )
     claude_mcp() { run ${claudeCode}/bin/claude mcp "$@" >/dev/null; }
     claude_mcp_remove() {
-      local name="$1" output
-      if output=$(run ${claudeCode}/bin/claude mcp remove -s user "$name" 2>&1 >/dev/null); then
+      local name="$1"
+      if claude_mcp remove -s user "$name"; then
         return 0
       fi
-      case "$output" in
-        *"not found"*|*"Not found"*|*"No MCP server"*|*"does not exist"*|*"not configured"*|*"No server"*)
-          return 0
-          ;;
-      esac
       echo "Claude Code: removing MCP server $name failed; retried on the next activation" >&2
       return 1
     }
@@ -649,19 +622,10 @@ EOF
       done <<< "$PENDING"
     fi
     if [[ ! -v DRY_RUN ]]; then
-      STATE_TMP=$(mktemp "$CLAUDE_DIR/.nix-mcp-servers.tmp.XXXXXX") || {
-        echo "Claude Code: cannot create a temporary MCP tracking file" >&2
-        exit 1
-      }
-      if (umask 077; printf '%s' "$NEW_STATE" > "$STATE_TMP") \
-        && chmod 600 "$STATE_TMP" \
-        && mv -f "$STATE_TMP" "$MCP_STATE"; then
-        :
-      else
-        rm -f "$STATE_TMP"
+      write_private_file "$MCP_STATE" "$NEW_STATE" || {
         echo "Claude Code: cannot publish MCP tracking file $MCP_STATE" >&2
         exit 1
-      fi
+      }
     fi
   '');
 
@@ -748,7 +712,7 @@ EOF
           echo ""
           echo "==> ~/.gemini/antigravity-cli/settings.json has drifted from the Nix-managed config (nixos/home-manager/common/ai-agents.nix)."
           echo "    The live file differs from the Nix-managed version and will be replaced."
-          AGY_BACKUP="$AGY_DIR/settings.json.drift.$(date +%s).json"
+          AGY_BACKUP="$AGY_DIR/settings.json.drift.$(date +%s).$$.json"
           if [[ -v DRY_RUN ]]; then
             echo "    Live version would be backed up to: $AGY_BACKUP"
           elif copy_private_file "$AGY_SETTINGS" "$AGY_BACKUP"; then
@@ -797,7 +761,7 @@ EOF
         echo ""
         echo "==> ~/.gemini/config/hooks.json has drifted from the Nix-managed config (nixos/home-manager/common/ai-agents.nix)."
         echo "    The live file differs from the Nix-managed version and will be replaced."
-        HOOKS_BACKUP="$AGY_CONFIG_DIR/hooks.json.drift.$(date +%s).json"
+        HOOKS_BACKUP="$AGY_CONFIG_DIR/hooks.json.drift.$(date +%s).$$.json"
         if [[ -v DRY_RUN ]]; then
           echo "    Live version would be backed up to: $HOOKS_BACKUP"
         elif copy_private_file "$AGY_HOOKS" "$HOOKS_BACKUP"; then

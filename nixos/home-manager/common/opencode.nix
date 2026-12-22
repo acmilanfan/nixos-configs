@@ -261,31 +261,8 @@ let
     cp ${./opencode/research-context/index.js} "$out/index.js"
   '';
 
-  # Write a file through a same-directory temporary file so a failed write
-  # keeps the previous file intact, and a symlink target is never followed.
-  # Backups and writable agent settings are owner-only.
-  privateFileHelpers = ''
-    write_private_file() {
-      local dest="$1" content="$2" dir tmp
-      dir=$(dirname "$dest")
-      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
-      if (umask 077; printf '%s' "$content" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
-        return 0
-      fi
-      rm -f "$tmp"
-      return 1
-    }
-    copy_private_file() {
-      local src="$1" dest="$2" dir tmp
-      dir=$(dirname "$dest")
-      tmp=$(mktemp "$dir/.$(basename "$dest").tmp.XXXXXX") || return 1
-      if (umask 077; cat "$src" > "$tmp") && chmod 600 "$tmp" && mv -f "$tmp" "$dest"; then
-        return 0
-      fi
-      rm -f "$tmp"
-      return 1
-    }
-  '';
+  # Shared private atomic write/backup helpers (pinned coreutils mv -fT).
+  privateFileHelpers = import ./private-file-helpers.nix { inherit pkgs; };
 
   # Terminal preferences belong in cli.json, not the server config. Only these
   # fields are managed; keep other preferences changed through the TUI.
@@ -1469,7 +1446,7 @@ EOF
         echo ""
         echo "==> ~/.config/opencode/opencode.json has drifted from the Nix-managed config (nixos/home-manager/common/opencode.nix)."
         echo "    The live file differs from the Nix-managed version and will be replaced."
-        OC_BACKUP="$OPENCODE_DIR/opencode.json.drift.$(date +%s).json"
+        OC_BACKUP="$OPENCODE_DIR/opencode.json.drift.$(date +%s).$$.json"
         if [[ -v DRY_RUN ]]; then
           echo "    Live version would be backed up to: $OC_BACKUP"
         elif copy_private_file "$OPENCODE_SETTINGS" "$OC_BACKUP"; then
@@ -1564,12 +1541,20 @@ EOF
         fi
       fi
     fi
-    if [ "$OC_CLI_WRITE" -eq 1 ] && [ "$OLD_OC_CLI_SETTINGS" != "$NEW_OC_CLI_SETTINGS" ] && [[ ! -v DRY_RUN ]]; then
-      run mkdir -p "$HOME/.config/opencode"
-      write_private_file "$OC_CLI_SETTINGS" "$NEW_OC_CLI_SETTINGS" || {
-        echo "Failed to write $OC_CLI_SETTINGS" >&2
-        exit 1
-      }
+    if [ "$OC_CLI_WRITE" -eq 1 ] && [[ ! -v DRY_RUN ]]; then
+      if [ "$OLD_OC_CLI_SETTINGS" != "$NEW_OC_CLI_SETTINGS" ]; then
+        run mkdir -p "$HOME/.config/opencode"
+        write_private_file "$OC_CLI_SETTINGS" "$NEW_OC_CLI_SETTINGS" || {
+          echo "Failed to write $OC_CLI_SETTINGS" >&2
+          exit 1
+        }
+      elif [ -f "$OC_CLI_SETTINGS" ] && [ ! -L "$OC_CLI_SETTINGS" ]; then
+        # Contents already match, but the file may be readable by others.
+        run chmod 600 "$OC_CLI_SETTINGS" || {
+          echo "Failed to set private permissions on $OC_CLI_SETTINGS" >&2
+          exit 1
+        }
+      fi
     fi
   '';
 

@@ -3,11 +3,13 @@ import { before, test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
+  rm,
   stat,
   symlink,
   unlink,
@@ -91,6 +93,7 @@ async function driftExercise({ activation, target, backupPattern, live, checkNew
   const entries = await readdir(targetDir);
   const backups = entries.filter((name) => backupPattern.test(name));
   assert.equal(backups.length, 1);
+  assert.match(backups[0], /\.drift\.\d+\.\d+\.json$/);
   const backupPath = join(targetDir, backups[0]);
   assert.equal(await readFile(backupPath, "utf8"), original);
   assert.equal((await stat(backupPath)).mode & 0o777, 0o600);
@@ -117,6 +120,21 @@ async function driftExercise({ activation, target, backupPattern, live, checkNew
   assert.equal((await stat(targetPath)).mode & 0o777, 0o600);
   checkNew(JSON.parse(await readFile(targetPath, "utf8")));
   assert.deepEqual((await readdir(targetDir)).filter((name) => backupPattern.test(name)), backups);
+
+  const victimDir = join(home, "victim-dir");
+  await mkdir(victimDir);
+  await writeFile(join(victimDir, "marker.txt"), "VICTIM_DIRECTORY_CONTENT");
+  await unlink(targetPath);
+  await symlink(victimDir, targetPath);
+  const dirLinked = await runActivation(activation, home);
+  assert.doesNotMatch(dirLinked.stdout + dirLinked.stderr, /VICTIM_DIRECTORY_CONTENT/);
+  assert.equal(await readFile(join(victimDir, "marker.txt"), "utf8"), "VICTIM_DIRECTORY_CONTENT");
+  assert.deepEqual(await readdir(victimDir), ["marker.txt"]);
+  assert.equal((await lstat(targetPath)).isFile(), true);
+  assert.equal((await lstat(targetPath)).isSymbolicLink(), false);
+  assert.equal((await stat(targetPath)).mode & 0o777, 0o600);
+  checkNew(JSON.parse(await readFile(targetPath, "utf8")));
+  assert.deepEqual((await readdir(targetDir)).filter((name) => name.startsWith(".")), []);
 }
 
 test("work MCP credentials and github/token are scoped to the work identity", async () => {
@@ -156,6 +174,8 @@ test("home ai-env keeps personal auth and proxy fallback, and clears stale work 
     `printf 'GITHUB_PERSONAL_ACCESS_TOKEN=%s\\n' "$GITHUB_PERSONAL_ACCESS_TOKEN"`,
     `printf 'SELF_HOSTED_BASE_URL=%s\\n' "$SELF_HOSTED_BASE_URL"`,
     `printf 'SELF_HOSTED_API_KEY=%s\\n' "$SELF_HOSTED_API_KEY"`,
+    `printf '_v=%s\\n' "\${_v-__unset__}"`,
+    `printf 'UNRELATED_VARIABLE=%s\\n' "\${UNRELATED_VARIABLE-__unset__}"`,
     ...envNames.map((name) => `printf '${name}=%s\\n' "\${${name}-__unset__}"`),
   ].join("\n");
   const result = await execute("bash", ["-euc", script], {
@@ -163,6 +183,8 @@ test("home ai-env keeps personal auth and proxy fallback, and clears stale work 
       ...process.env,
       HOME: home,
       GITHUB_PERSONAL_ACCESS_TOKEN: "stale-personal",
+      _v: "keep-v",
+      UNRELATED_VARIABLE: "keep-unrelated",
       ...inherited,
     },
     timeout: 10000,
@@ -171,6 +193,8 @@ test("home ai-env keeps personal auth and proxy fallback, and clears stale work 
   assert.equal(lines.GITHUB_PERSONAL_ACCESS_TOKEN, "personal-token");
   assert.equal(lines.SELF_HOSTED_BASE_URL, "https://proxy.fixture/proxy-api/self-hosted/v1");
   assert.equal(lines.SELF_HOSTED_API_KEY, "proxy-key");
+  assert.equal(lines._v, "keep-v");
+  assert.equal(lines.UNRELATED_VARIABLE, "keep-unrelated");
   for (const name of envNames) assert.equal(lines[name], "__unset__", `${name} kept an inherited value`);
 });
 
@@ -201,6 +225,8 @@ test("work ai-env exports work credentials and clears empty or inherited values"
   const inherited = Object.fromEntries(envNames.map((name) => [name, "stale-inherited"]));
   const script = renderPaths(workData.envTemplate.content, home) + "\n" + [
     `printf 'GITHUB_PERSONAL_ACCESS_TOKEN=%s\\n' "$GITHUB_PERSONAL_ACCESS_TOKEN"`,
+    `printf '_v=%s\\n' "\${_v-__unset__}"`,
+    `printf 'UNRELATED_VARIABLE=%s\\n' "\${UNRELATED_VARIABLE-__unset__}"`,
     ...envNames.map((name) => `printf '${name}=%s\\n' "\${${name}-__unset__}"`),
   ].join("\n");
   const result = await execute("bash", ["-euc", script], {
@@ -208,12 +234,16 @@ test("work ai-env exports work credentials and clears empty or inherited values"
       ...process.env,
       HOME: home,
       GITHUB_PERSONAL_ACCESS_TOKEN: "stale-personal",
+      _v: "keep-v",
+      UNRELATED_VARIABLE: "keep-unrelated",
       ...inherited,
     },
     timeout: 10000,
   });
   const lines = parseLines(result.stdout);
   assert.equal(lines.GITHUB_PERSONAL_ACCESS_TOKEN, "work-github-token");
+  assert.equal(lines._v, "keep-v");
+  assert.equal(lines.UNRELATED_VARIABLE, "keep-unrelated");
   for (const name of envNames) assert.equal(lines[name], expected[name], name);
 });
 
@@ -229,8 +259,12 @@ printf '%s\\n' "$*" >> "$CLAUDE_LOG"
 if [ "\${1:-}" = mcp ] && [ "\${2:-}" = remove ]; then
   name="\${5:-}"
   if [ "$name" = removed-fail ] && [ "\${CLAUDE_FAIL_REMOVE:-}" = 1 ]; then
-    echo "simulated failure" >&2
+    echo "No MCP server found with name: $name" >&2
     exit 1
+  fi
+  if [ "$name" = removed-command ] && [ "\${CLAUDE_FAIL_REMOVE:-}" = 1 ]; then
+    echo "claude: command not found" >&2
+    exit 127
   fi
   if [ "$name" = already-gone ]; then
     echo "No MCP server found with name: $name" >&2
@@ -251,9 +285,10 @@ exit 0
     mcpServers: {
       "removed-ok": { type: "http", url: "https://removed-ok.fixture" },
       "removed-fail": { type: "http", url: "https://removed-fail.fixture" },
+      "removed-command": { type: "http", url: "https://removed-command.fixture" },
     },
   }, null, 2));
-  const initial = [...wantNames, "removed-ok", "removed-fail", "already-gone"].join("\n") + "\n";
+  const initial = [...wantNames, "removed-ok", "removed-fail", "removed-command", "already-gone"].join("\n") + "\n";
   await writeFile(statePath, initial);
   const run = (env = {}) => execute("bash", ["-euc", runHelper + rendered], {
     env: { ...process.env, HOME: home, CLAUDE_LOG: log, ...env },
@@ -264,9 +299,12 @@ exit 0
   const log1 = (await readFile(log, "utf8")).trim().split("\n");
   assert(log1.some((line) => line.includes("mcp remove -s user removed-ok")));
   assert(log1.some((line) => line.includes("mcp remove -s user removed-fail")));
+  assert(log1.some((line) => line.includes("mcp remove -s user removed-command")));
+  assert(!log1.some((line) => line.includes("mcp remove -s user already-gone")), "absent entry is not removed through the CLI");
   const state1 = (await readFile(statePath, "utf8")).trim().split("\n").filter(Boolean);
   for (const name of wantNames) assert(state1.includes(name), `missing desired ${name}`);
-  assert(state1.includes("removed-fail"), "failed removal must stay tracked");
+  assert(state1.includes("removed-fail"), "failed removal must stay tracked despite misleading stderr");
+  assert(state1.includes("removed-command"), "failed removal must stay tracked despite not-found stderr");
   assert(!state1.includes("removed-ok"));
   assert(!state1.includes("already-gone"));
   assert.equal((await stat(statePath)).mode & 0o777, 0o600);
@@ -278,8 +316,10 @@ exit 0
   await run();
   const log2 = (await readFile(log, "utf8")).trim().split("\n").slice(log1.length);
   assert(log2.some((line) => line.includes("mcp remove -s user removed-fail")), "retry after failure");
+  assert(log2.some((line) => line.includes("mcp remove -s user removed-command")), "retry after command failure");
   const state2 = (await readFile(statePath, "utf8")).trim().split("\n").filter(Boolean);
   assert(!state2.includes("removed-fail"));
+  assert(!state2.includes("removed-command"));
   assert.deepEqual(new Set(state2), new Set(wantNames));
 });
 
@@ -305,6 +345,98 @@ test("Claude MCP tracking dry runs leave state untouched and call no service", a
     (await readdir(claudeDir)).filter((name) => name.startsWith(".nix-mcp-servers")),
     [".nix-mcp-servers"],
   );
+});
+
+test("Claude MCP tracking replaces directory symlinks and guards actual directories", async () => {
+  const home = await tempHome("claude-mcp-dir-");
+  const claudeDir = join(home, ".claude");
+  await mkdir(claudeDir, { recursive: true });
+  const log = join(home, "claude.log");
+  const stub = join(home, "claude-stub");
+  await writeFile(stub, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "$CLAUDE_LOG"\nexit 0\n`, { mode: 0o755 });
+  const activation = workData.claudeMcpServersActivation;
+  assert(activation.includes(workData.claudePath));
+  const rendered = renderPaths(activation.replaceAll(workData.claudePath, stub), home);
+  const wantMatch = activation.match(/WANT=\$\(cat <<'EOF'\n([\s\S]*?)\nEOF/);
+  assert(wantMatch, "WANT JSON present in activation");
+  const wantNames = Object.keys(JSON.parse(wantMatch[1]));
+  const statePath = join(claudeDir, ".nix-mcp-servers");
+  const run = () => execute("bash", ["-euc", runHelper + rendered], {
+    env: { ...process.env, HOME: home, CLAUDE_LOG: log },
+    timeout: 10000,
+  });
+
+  const victimDir = join(home, "state-victim-dir");
+  await mkdir(victimDir);
+  await writeFile(join(victimDir, "marker.txt"), "VICTIM_STATE_DIRECTORY");
+  await symlink(victimDir, statePath);
+  await run();
+  assert.equal(await readFile(join(victimDir, "marker.txt"), "utf8"), "VICTIM_STATE_DIRECTORY");
+  assert.deepEqual(await readdir(victimDir), ["marker.txt"]);
+  assert.equal((await lstat(statePath)).isFile(), true);
+  assert.equal((await lstat(statePath)).isSymbolicLink(), false);
+  assert.equal((await stat(statePath)).mode & 0o777, 0o600);
+  const state = (await readFile(statePath, "utf8")).trim().split("\n").filter(Boolean);
+  assert.deepEqual(new Set(state), new Set(wantNames));
+
+  await unlink(statePath);
+  await mkdir(statePath);
+  await writeFile(join(statePath, "marker.txt"), "ACTUAL_STATE_DIRECTORY");
+  await assert.rejects(run(), (error) => {
+    assert.match(error.stderr, /cannot publish MCP tracking file/i);
+    return true;
+  });
+  assert.equal(await readFile(join(statePath, "marker.txt"), "utf8"), "ACTUAL_STATE_DIRECTORY");
+  assert.deepEqual(await readdir(statePath), ["marker.txt"]);
+  await rm(statePath, { recursive: true });
+  await run();
+  assert.equal((await lstat(statePath)).isFile(), true);
+  assert.equal((await stat(statePath)).mode & 0o777, 0o600);
+  assert.deepEqual(new Set((await readFile(statePath, "utf8")).trim().split("\n").filter(Boolean)), new Set(wantNames));
+});
+
+test("settings replacement guards actual directories and retries", async () => {
+  const home = await tempHome("actual-directory-");
+  const targetPath = join(home, ".claude/settings.json");
+  await mkdir(targetPath, { recursive: true });
+  await writeFile(join(targetPath, "marker.txt"), "ACTUAL_SETTINGS_DIRECTORY");
+  await assert.rejects(runActivation(homeData.claudeSettingsActivation, home), (error) => {
+    assert.match(error.stderr, /Failed to write/);
+    return true;
+  });
+  assert.equal(await readFile(join(targetPath, "marker.txt"), "utf8"), "ACTUAL_SETTINGS_DIRECTORY");
+  assert.deepEqual(await readdir(targetPath), ["marker.txt"]);
+  await rm(targetPath, { recursive: true });
+  await runActivation(homeData.claudeSettingsActivation, home);
+  assert.equal((await lstat(targetPath)).isFile(), true);
+  assert.equal((await stat(targetPath)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(targetPath, "utf8")).model, "opus");
+});
+
+test("settings backup failure keeps the live file and retries", async () => {
+  const home = await tempHome("backup-failure-");
+  const directory = join(home, ".claude");
+  const targetPath = join(directory, "settings.json");
+  await mkdir(directory, { recursive: true });
+  const original = `${JSON.stringify({ model: "sonnet" }, null, 2)}\n`;
+  await writeFile(targetPath, original, { mode: 0o644 });
+  await chmod(directory, 0o555);
+  try {
+    const result = await runActivation(homeData.claudeSettingsActivation, home);
+    assert.match(result.stderr, /Failed to back up/);
+    assert.equal(await readFile(targetPath, "utf8"), original);
+    assert.equal((await stat(targetPath)).mode & 0o777, 0o644);
+    assert.deepEqual((await readdir(directory)).filter((name) => /drift/.test(name)), []);
+  } finally {
+    await chmod(directory, 0o755);
+  }
+  const retry = await runActivation(homeData.claudeSettingsActivation, home);
+  assert.match(retry.stdout, /has drifted/);
+  assert.equal(JSON.parse(await readFile(targetPath, "utf8")).model, "opus");
+  assert.equal((await stat(targetPath)).mode & 0o777, 0o600);
+  const backups = (await readdir(directory)).filter((name) => /^settings\.json\.drift\.\d+\.\d+\.json$/.test(name));
+  assert.equal(backups.length, 1);
+  assert.equal(await readFile(join(directory, backups[0]), "utf8"), original);
 });
 
 test("Claude settings drift is redacted and uses private atomic backups and replacement", async () => {
@@ -372,6 +504,8 @@ test("Antigravity settings and hooks drift are redacted and use private atomic b
   const hooksBackups = (await readdir(dirname(hooks))).filter((name) => /^hooks\.json\.drift\..*\.json$/.test(name));
   assert.equal(settingsBackups.length, 1);
   assert.equal(hooksBackups.length, 1);
+  assert.match(settingsBackups[0], /\.drift\.\d+\.\d+\.json$/);
+  assert.match(hooksBackups[0], /\.drift\.\d+\.\d+\.json$/);
   assert.equal(await readFile(join(dirname(settings), settingsBackups[0]), "utf8"), settingsOriginal);
   assert.equal(await readFile(join(dirname(hooks), hooksBackups[0]), "utf8"), hooksOriginal);
   assert.equal((await stat(join(dirname(settings), settingsBackups[0]))).mode & 0o777, 0o600);
@@ -425,4 +559,31 @@ test("Antigravity settings and hooks drift are redacted and use private atomic b
     (await readdir(dirname(hooks))).filter((name) => /^hooks\.json\.drift\..*\.json$/.test(name)),
     hooksBackups,
   );
+
+  const settingsDirVictim = join(home, "settings-victim-dir");
+  const hooksDirVictim = join(home, "hooks-victim-dir");
+  await mkdir(settingsDirVictim);
+  await mkdir(hooksDirVictim);
+  await writeFile(join(settingsDirVictim, "marker.txt"), "AGY_SETTINGS_DIR_VICTIM");
+  await writeFile(join(hooksDirVictim, "marker.txt"), "AGY_HOOKS_DIR_VICTIM");
+  await unlink(settings);
+  await unlink(hooks);
+  await symlink(settingsDirVictim, settings);
+  await symlink(hooksDirVictim, hooks);
+  const dirLinked = await runActivation(activation, home);
+  assert.doesNotMatch(dirLinked.stdout + dirLinked.stderr, /AGY_SETTINGS_DIR_VICTIM|AGY_HOOKS_DIR_VICTIM/);
+  assert.deepEqual(await readdir(settingsDirVictim), ["marker.txt"]);
+  assert.deepEqual(await readdir(hooksDirVictim), ["marker.txt"]);
+  assert.equal(await readFile(join(settingsDirVictim, "marker.txt"), "utf8"), "AGY_SETTINGS_DIR_VICTIM");
+  assert.equal(await readFile(join(hooksDirVictim, "marker.txt"), "utf8"), "AGY_HOOKS_DIR_VICTIM");
+  assert.equal((await lstat(settings)).isFile(), true);
+  assert.equal((await lstat(settings)).isSymbolicLink(), false);
+  assert.equal((await lstat(hooks)).isFile(), true);
+  assert.equal((await lstat(hooks)).isSymbolicLink(), false);
+  assert.equal((await stat(settings)).mode & 0o777, 0o600);
+  assert.equal((await stat(hooks)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(settings, "utf8")).unmanaged, undefined);
+  assert.equal(JSON.parse(await readFile(hooks, "utf8")).unmanaged, undefined);
+  assert.deepEqual((await readdir(dirname(settings))).filter((name) => name.startsWith(".")), []);
+  assert.deepEqual((await readdir(dirname(hooks))).filter((name) => name.startsWith(".")), []);
 });

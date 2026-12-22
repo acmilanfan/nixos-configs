@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { lstat, mkdir, mkdtemp, readFile, readdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -78,6 +78,7 @@ test("managed CLI drift warns, redacts unmanaged secrets, and backs up privately
   assert.doesNotMatch(result.stdout + result.stderr, /DUMMY_CLI_DRIFT_SECRET_321/);
   const saved = await backups();
   assert.equal(saved.length, 1);
+  assert.match(saved[0], /^cli\.json\.drift\.\d+\.\d+\.json$/);
   const backup = join(directory, saved[0]);
   assert.equal(await readFile(backup, "utf8"), original);
   assert.equal((await stat(backup)).mode & 0o777, 0o600);
@@ -149,16 +150,114 @@ test("CLI drift dry runs do not write, back up, or prune", options, async () => 
 test("CLI activation replaces a symlink without writing its target", options, async () => {
   const { config, directory, run, backups } = await fixture();
   const victim = join(directory, "victim.txt");
-  await writeFile(victim, "CLI_SYMLINK_TARGET_DO_NOT_TOUCH");
+  await writeFile(victim, "CLI_SYMLINK_TARGET_DO_NOT_TOUCH", { mode: 0o644 });
   await symlink(victim, config);
   const result = await run();
   assert.doesNotMatch(result.stdout + result.stderr, /CLI_SYMLINK_TARGET_DO_NOT_TOUCH/);
   assert.equal(await readFile(victim, "utf8"), "CLI_SYMLINK_TARGET_DO_NOT_TOUCH");
+  assert.equal((await stat(victim)).mode & 0o777, 0o644);
   assert.equal((await lstat(config)).isFile(), true);
   assert.equal((await lstat(config)).isSymbolicLink(), false);
   assert.equal(JSON.parse(await readFile(config, "utf8")).tabs.mode, "off");
   assert.equal((await stat(config)).mode & 0o777, 0o600);
   assert.deepEqual(await backups(), []);
+});
+
+test("CLI activation secures an unchanged readable file without rewriting", options, async () => {
+  const { config, run, backups } = await fixture();
+  await run();
+  const content = await readFile(config, "utf8");
+  const inode = (await stat(config)).ino;
+  await chmod(config, 0o644);
+  const dry = await run(true);
+  assert.doesNotMatch(dry.stdout, /has drifted/);
+  assert.equal((await stat(config)).mode & 0o777, 0o644);
+  const result = await run();
+  assert.doesNotMatch(result.stdout, /has drifted/);
+  assert.equal(await readFile(config, "utf8"), content);
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.equal((await stat(config)).ino, inode);
+  assert.deepEqual(await backups(), []);
+});
+
+test("CLI activation does not chmod or rewrite a matching symlink target", options, async () => {
+  const { config, directory, run, backups } = await fixture();
+  await run();
+  const managed = await readFile(config, "utf8");
+  const victim = join(directory, "victim.txt");
+  await writeFile(victim, managed, { mode: 0o644 });
+  await unlink(config);
+  await symlink(victim, config);
+  const result = await run();
+  assert.equal(await readFile(victim, "utf8"), managed);
+  assert.equal((await stat(victim)).mode & 0o777, 0o644);
+  assert.equal((await lstat(config)).isFile(), true);
+  assert.equal((await lstat(config)).isSymbolicLink(), false);
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.equal(await readFile(config, "utf8"), managed);
+  assert.deepEqual(await backups(), []);
+});
+
+test("CLI activation replaces a directory symlink without writing into the target", options, async () => {
+  const { config, directory, run, backups } = await fixture();
+  const victimDir = join(directory, "victim-dir");
+  await mkdir(victimDir);
+  await writeFile(join(victimDir, "marker.txt"), "CLI_DIRECTORY_VICTIM");
+  await symlink(victimDir, config);
+  await run();
+  assert.equal(await readFile(join(victimDir, "marker.txt"), "utf8"), "CLI_DIRECTORY_VICTIM");
+  assert.deepEqual(await readdir(victimDir), ["marker.txt"]);
+  assert.equal((await lstat(config)).isFile(), true);
+  assert.equal((await lstat(config)).isSymbolicLink(), false);
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(config, "utf8")).tabs.mode, "off");
+  assert.deepEqual(await backups(), []);
+});
+
+test("CLI activation guards actual directories and retries", options, async () => {
+  const { config, directory, run, backups } = await fixture();
+  await mkdir(config);
+  await writeFile(join(config, "marker.txt"), "CLI_ACTUAL_DIRECTORY");
+  await assert.rejects(run(), (error) => {
+    assert.match(error.stderr, /Failed to write/);
+    return true;
+  });
+  assert.equal(await readFile(join(config, "marker.txt"), "utf8"), "CLI_ACTUAL_DIRECTORY");
+  assert.deepEqual(await readdir(config), ["marker.txt"]);
+  await rm(config, { recursive: true });
+  await run();
+  assert.equal((await lstat(config)).isFile(), true);
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(config, "utf8")).tabs.mode, "off");
+  assert.deepEqual(await backups(), []);
+});
+
+test("CLI backup failure keeps live settings and retries", options, async () => {
+  const { config, directory, run, backups } = await fixture();
+  await run();
+  const live = JSON.parse(await readFile(config, "utf8"));
+  live.tabs.mode = "on";
+  const original = JSON.stringify(live);
+  await writeFile(config, original);
+  await chmod(config, 0o644);
+  await chmod(directory, 0o555);
+  try {
+    const result = await run();
+    assert.match(result.stderr, /Failed to back up/);
+    assert.equal(await readFile(config, "utf8"), original);
+    assert.equal((await stat(config)).mode & 0o777, 0o644);
+    assert.deepEqual(await backups(), []);
+  } finally {
+    await chmod(directory, 0o755);
+  }
+  const retry = await run();
+  assert.match(retry.stdout, /has drifted/);
+  assert.equal(JSON.parse(await readFile(config, "utf8")).tabs.mode, "off");
+  assert.equal((await stat(config)).mode & 0o777, 0o600);
+  const saved = await backups();
+  assert.equal(saved.length, 1);
+  assert.match(saved[0], /^cli\.json\.drift\.\d+\.\d+\.json$/);
+  assert.equal(await readFile(join(directory, saved[0]), "utf8"), original);
 });
 
 test("invalid CLI JSON is kept aside and replaced without aborting", options, async () => {

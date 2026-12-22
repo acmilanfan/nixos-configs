@@ -254,8 +254,8 @@ in
               # An empty value clears any inherited value, so a missing or
               # empty secret cannot keep stale credentials in the environment.
               ${lib.concatStrings (lib.mapAttrsToList (key: env: ''
-                ${readSecret "_v" key}; if [ -n "$_v" ]; then export ${env}="$_v"; else unset ${env}; fi
-              '') workMcp.credentials)}unset _v
+                ${readSecret env key}; if [ -n "${"$" + env}" ]; then export ${env}="${"$" + env}"; else unset ${env}; fi
+              '') workMcp.credentials)}
             ''}
           '';
         };
