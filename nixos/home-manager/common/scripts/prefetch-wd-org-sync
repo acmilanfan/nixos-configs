@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Prefetch the locked private wd-org-sync flake input as the current user.
+#
+# `sup` runs nixos-rebuild/darwin-rebuild through sudo, and root's Nix does not
+# read the user's sops-managed GitHub token. Fetching here first puts the locked
+# source in the shared Nix store so the root rebuild can reuse it without
+# giving root a credential.
+set -euo pipefail
+
+lock=${1:-${WD_ORG_SYNC_LOCK:-$HOME/configs/nixos-configs/flake.lock}}
+[[ -f "$lock" ]] || {
+  printf 'prefetch-wd-org-sync: lock file not found: %s\n' "$lock" >&2
+  exit 1
+}
+
+entry=$(jq -er '
+  .nodes["wd-org-sync"].locked
+  | select(.type == "github")
+  | [.owner, .repo, .rev, .narHash] | @tsv
+' "$lock" 2>/dev/null) || {
+  printf 'prefetch-wd-org-sync: wd-org-sync is not a pinned github input in %s\n' "$lock" >&2
+  exit 1
+}
+IFS=$'\t' read -r owner repo rev expected <<< "$entry"
+if [[ -z "$owner" || -z "$repo" || -z "$rev" || -z "$expected" ]]; then
+  printf 'prefetch-wd-org-sync: incomplete wd-org-sync lock entry in %s\n' "$lock" >&2
+  exit 1
+fi
+
+result=$(nix flake prefetch --json "github:${owner}/${repo}/${rev}") || {
+  printf 'prefetch-wd-org-sync: failed to download %s/%s at %s; run as the authenticated user or prefetch it manually once\n' \
+    "$owner" "$repo" "${rev:0:12}" >&2
+  exit 1
+}
+actual=$(jq -er '.hash' <<< "$result" 2>/dev/null) || {
+  printf 'prefetch-wd-org-sync: nix flake prefetch returned no hash\n' >&2
+  exit 1
+}
+if [[ "$actual" != "$expected" ]]; then
+  printf 'prefetch-wd-org-sync: narHash mismatch for %s/%s at %s (expected %s, got %s)\n' \
+    "$owner" "$repo" "${rev:0:12}" "$expected" "$actual" >&2
+  exit 1
+fi

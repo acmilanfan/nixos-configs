@@ -11,17 +11,29 @@ if [[ -L "$ignore" || ( -e "$ignore" && ! -f "$ignore" ) ]]; then
 fi
 
 first=
+second=
 if [[ -f "$ignore" ]]; then
-  IFS= read -r first < "$ignore" || true
-  [[ "${first%$'\r'}" != /.git ]] || exit 0
+  { IFS= read -r first || true; IFS= read -r second || true; } < "$ignore"
+  if [[ "${first%$'\r'}" == /.git && "${second%$'\r'}" == /.wd-org-sync ]]; then
+    exit 0
+  fi
 fi
 
 temp=$(mktemp "$org/.stignore.XXXXXX")
 trap 'rm -f -- "$temp"' EXIT
-{
-  printf '/.git\n'
-  if [[ -f "$ignore" ]]; then
-    cat -- "$ignore"
-  fi
-} > "$temp"
+if [[ "${first%$'\r'}" == /.git ]]; then
+  # Migrate the previous managed header without duplicating /.git.
+  {
+    head -n 1 -- "$ignore"
+    printf '/.wd-org-sync\n'
+    tail -n +2 -- "$ignore"
+  } > "$temp"
+else
+  {
+    printf '/.git\n/.wd-org-sync\n'
+    if [[ -f "$ignore" ]]; then
+      cat -- "$ignore"
+    fi
+  } > "$temp"
+fi
 mv -f -- "$temp" "$ignore"

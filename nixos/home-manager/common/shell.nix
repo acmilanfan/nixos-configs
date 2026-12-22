@@ -49,9 +49,6 @@
       go-shell = "nix develop ~/configs/nixos-configs/shell/go-node";
       python-shell = "nix develop ~/configs/nixos-configs/shell/python";
       fhs-shell = "nix develop ~/configs/nixos-configs/shell/fhs";
-    } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-      # Linux-specific aliases
-      sup = "sudo --preserve-env=SSH_AUTH_SOCK nixos-rebuild switch --flake $HOME/configs/nixos-configs/#$NIX_SYSTEM && hypr-reload-desktop";
     };
     initContent = ''
       if [ -n "$TMUX" ]; then
@@ -71,6 +68,16 @@
         done
         pypi-pins update
       }
+
+      ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+        # `sup [args]`: prefetch the locked private wd-org-sync source as the
+        # normal user before sudo. Root's Nix does not read the user's sops
+        # GitHub token, so a fresh cache cannot fetch the flake input itself.
+        function sup {
+          prefetch-wd-org-sync || return $?
+          sudo --preserve-env=SSH_AUTH_SOCK nixos-rebuild switch --flake "$HOME/configs/nixos-configs/#$NIX_SYSTEM" "$@" && hypr-reload-desktop
+        }
+      ''}
 
       autoload -U colors && colors
       PS1="%B%{$fg[cyan]%}$IN_NIX_SHELL%{$fg[red]%}[%{$fg[yellow]%}%n%{$fg[green]%}@%{$fg[blue]%}%M %{$fg[magenta]%}%~%{$fg[red]%}]%{$reset_color%}$%b "

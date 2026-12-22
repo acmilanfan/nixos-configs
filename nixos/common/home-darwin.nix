@@ -182,7 +182,7 @@ in
   programs.zsh.shellAliases = pkgs.lib.mkMerge [
     {
       # macOS-specific aliases
-      sup = "sudo darwin-rebuild switch --flake $HOME/configs/nixos-configs";
+      # `sup` is a zsh function below so it can prefetch wd-org-sync first.
 
       # macOS system management
       flush-dns = "sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder";
@@ -211,6 +211,16 @@ in
       syncmon = "ghostty-window --title 'SyncMon Dashboard' syncmon";
     }
   ];
+
+  programs.zsh.initContent = lib.mkAfter ''
+    # `sup [args]`: prefetch the locked private wd-org-sync source as the
+    # normal user before sudo. Root's Nix does not read the user's sops GitHub
+    # token, so a fresh cache cannot fetch the flake input itself.
+    function sup {
+      prefetch-wd-org-sync || return $?
+      sudo darwin-rebuild switch --flake "$HOME/configs/nixos-configs" "$@"
+    }
+  '';
 
   # macOS-specific programs configuration
   programs.git = {

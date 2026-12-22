@@ -27,6 +27,11 @@
         text = lib.readFile ./scripts/pins;
       })
       (writeShellApplication {
+        name = "prefetch-wd-org-sync";
+        runtimeInputs = [ jq nix ];
+        text = lib.readFile ./scripts/prefetch-wd-org-sync;
+      })
+      (writeShellApplication {
         name = "agent-checkpoint";
         runtimeInputs = [ git jq ];
         text = lib.readFile ./scripts/agent-checkpoint;
@@ -95,6 +100,7 @@
       qmk-udev-rules
       vlc
       google-chrome
+      xdg-utils # xdg-open for the bridge's interactive browser login on Linux
       android-tools
       mpv
       audacious

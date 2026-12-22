@@ -45,6 +45,16 @@ To apply a configuration on a macOS machine:
 sudo darwin-rebuild switch --flake .#<hostname>
 ```
 
+The everyday `sup` function on both platforms first runs `prefetch-wd-org-sync`
+as the normal user, which fetches the locked private `wd-org-sync` flake input
+with the user's sops-managed GitHub token before invoking `sudo`. Root's Nix
+does not read the user's `nix.conf`, so a fresh-cache rebuild would otherwise
+fail to download that input. Before the wrapper is active on another machine
+(or during initial bootstrap), run
+`nix flake prefetch github:acmilanfan/wd-org-sync/<locked-rev>` once as the
+authenticated user; a fresh machine needs a temporary read-only GitHub token or
+an already-authorized SSH checkout first.
+
 ### VM image
 Build the `vm-hyprland` QEMU image from macOS (uses the nix-darwin Linux builder configured in `darwin/mac-*.nix`):
 ```bash
