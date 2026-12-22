@@ -1017,6 +1017,39 @@ test("display sleep interval is not billed as exposure on wake with real schedul
     f.instance:destroy()
 end)
 
+test("unlock before display wake does not start or credit a break while display sleeps", function()
+    local f = new_harness({
+        real_scheduler = true,
+        config_overrides = {
+            thresholds = { eye = 10, stretch = 1000, long = 2000 },
+            durations = { eye = 10, stretch = 20, long = 30 },
+        },
+    })
+    local const = f.hs.caffeinate.watcher
+    f:advance(5)
+    f.main_timer.fn()
+    f:advance(5)
+    f.main_timer.fn()
+    local st = f.instance:status()
+    eq(st.counters.eye, 10, "break due before lock")
+    eq(st.active_break, nil, "no active break before lock")
+    f.caffeinateWatcher.callback(const.screensDidLock)
+    f.caffeinateWatcher.callback(const.screensDidSleep)
+    f:advance(20) -- 20 s absence so far
+    f.idleRaw = 8
+    f.caffeinateWatcher.callback(const.screensDidUnlock)
+    st = f.instance:status()
+    eq(st.active_break, nil, "no break starts while display is still asleep after unlock")
+    eq(st.counters.eye, 10, "unlock before display wake does not credit or reset absence")
+    f:advance(15) -- 35 s total absence
+    f.caffeinateWatcher.callback(const.screensDidWake)
+    st = f.instance:status()
+    eq(st.today.completed.eye, 0, "no invisible break completion credit")
+    eq(st.active_break, nil, "no break starts on display wake")
+    eq(st.today.natural, 1, "35 s absence credited after display wake")
+    f.instance:destroy()
+end)
+
 test("malformed version-1 saved JSON falls back safely with real scheduler", function()
     local f = new_harness({
         real_scheduler = true,

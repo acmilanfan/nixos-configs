@@ -571,7 +571,7 @@ function M.restore(config, saved, ctx)
     local saved_counters = type(saved.counters) == "table" and saved.counters or {}
     local saved_rotation = type(saved.rotation) == "table" and saved.rotation or {}
     for _, kind in ipairs(TYPES) do
-        s.counters[kind] = finite_int(saved_counters[kind])
+        s.counters[kind] = nonneg(saved_counters[kind])
         s.rotation[kind] = finite_int(saved_rotation[kind])
     end
     if type(saved.control) == "table" then

@@ -764,6 +764,10 @@ test("restore sanitises state, clears transients, clamps expiries, and ignores r
     eq(ro.history["2026-12-21"].exposure, 42, "previous saved day moved to history")
     eq(ro.counters.eye, 12, "counters preserved across rollover")
     eq(ro.control.presenting_until, 0, "presenting cleared at date rollover on restore")
+    local saved_frac = deepcopy(saved)
+    saved_frac.counters.eye = 12.5
+    local rf = scheduler.restore(c, saved_frac, ctx(0, 0, snap(), 1000, DATE))
+    eq(rf.counters.eye, 12.5, "fractional exposure counter preserved on restore")
 
     local fr = scheduler.restore(c, nil, ctx(0, 0, snap(), 1000, DATE))
     eq(fr.counters.eye, 0, "nil saved gives fresh")

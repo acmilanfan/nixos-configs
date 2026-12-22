@@ -477,7 +477,6 @@ function M.setup()
                 flags.screen_locked = true
             elseif event == cw.screensDidUnlock then
                 flags.screen_locked = false
-                flags.display_asleep = false
             elseif event == cw.sessionDidResignActive then
                 flags.session_inactive = true
             elseif event == cw.sessionDidBecomeActive then
