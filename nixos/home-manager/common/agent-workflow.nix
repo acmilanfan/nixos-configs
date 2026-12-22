@@ -71,8 +71,8 @@ in
     };
   }) skillNames);
 
-  # Weekly: remove squash-merged / long-idle empty worktrees, drop agent
-  # checkpoints idle for 14 days. `wt-prune` alone is a dry run.
+  # Weekly: remove clean, idle worktrees with verified remote ancestry.
+  # Squash matches are advisory. Checkpoints and backup refs expire after 14 days.
   launchd.agents.agent-cleanup = lib.mkIf isDarwin {
     enable = true;
     config = {

@@ -17,7 +17,7 @@
 # treated as disposable. A failed fetch, status or inspection keeps the tree.
 # Its base is the default remote branch, or origin/develop when the branch is
 # closer to that (repos where features branch off develop or a QA line).
-# Squash-only matches are reported as advisory and never removed. Branches
+# Squash matches in the last 100 base commits are advisory only. Branches
 # with unmerged commits are kept, as is a worktree on a base branch (or local
 # main/master/develop).
 # --apply also deletes the branch ref conditionally after saving its tip in a
@@ -32,9 +32,12 @@ repos=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) apply=1; shift ;;
-    --idle-days) idle_days="$2"; shift 2 ;;
-    --checkpoint-days) checkpoint_days="$2"; shift 2 ;;
+    --idle-days|--checkpoint-days)
+      [[ "${2:-}" =~ ^(0|[1-9][0-9]{0,5})$ ]] || { echo "Invalid days for $1" >&2; exit 2; }
+      if [ "$1" = --idle-days ]; then idle_days="$2"; else checkpoint_days="$2"; fi
+      shift 2 ;;
     -h|--help) awk '/^# /{p=1} /^set -euo/{if(p) exit} p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) repos+=("$1"); shift ;;
   esac
 done
@@ -104,7 +107,12 @@ extra_bases=(origin/develop)
 
 in_use() {
   local wt="$1" p paths
-  paths="$(tmux list-panes -a -F '#{pane_current_path}' 2>/dev/null || true)"
+  if ! paths="$(LC_ALL=C tmux list-panes -a -F '#{pane_current_path}' 2>&1)"; then
+    case "$paths" in
+      "no server running on "*|"error connecting to "*" (No such file or directory)") return 1 ;;
+      *) return 0 ;; # Unknown state: keep the tree.
+    esac
+  fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     case "$p/" in "$wt"/*) return 0 ;; esac
@@ -266,7 +274,7 @@ remove_worktree() {
     return 0
   fi
   if in_use "$wt"; then
-    say "  kept $wt [$branch] (tmux pane inside)"
+    say "  kept $wt [$branch] (tmux pane inside or inspection failed)"
     return 0
   fi
   if ! now_tip="$(git -C "$repo" rev-parse -q --verify "refs/heads/$branch^{commit}" 2>/dev/null)"; then
@@ -416,7 +424,7 @@ for repo in "${repos[@]}"; do
           elif [[ "$branch" =~ ^(main|master|develop)$ ]] || is_base "$branch"; then
             say "  kept $wt [$branch] (base branch)"
           elif in_use "$wt"; then
-            say "  kept $wt [$branch] (tmux pane inside)"
+            say "  kept $wt [$branch] (tmux pane inside or inspection failed)"
           elif ! tip="$(git -C "$repo" rev-parse -q --verify "refs/heads/$branch^{commit}" 2>/dev/null)"; then
             say "  kept $wt [$branch] (branch ref missing)"
           else

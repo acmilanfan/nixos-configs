@@ -456,6 +456,32 @@ case_ambiguous_remote() {
   fi
 }
 
+case_failed_inspection() {
+  fixture inspection
+  WT="$WORK/inspection/repo-feat"
+  add_wt feat "$WT"
+  PATH_PREFIX="$WORK/broken-tools"
+  mkdir -p "$PATH_PREFIX"
+  printf '#!/usr/bin/env bash\necho "server connection lost" >&2\nexit 1\n' > "$PATH_PREFIX/tmux"
+  chmod +x "$PATH_PREFIX/tmux"
+  run_prune --apply --idle-days 0 "$REPO"
+  if listed_path "$WT" && out_has "tmux"; then
+    ok "unexpected tmux inspection error keeps the worktree"
+  else
+    bad "unexpected tmux inspection error keeps the worktree"
+  fi
+  rm "$PATH_PREFIX/tmux"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$PATH_PREFIX/stat"
+  chmod +x "$PATH_PREFIX/stat"
+  run_prune --apply --idle-days 0 "$REPO"
+  PATH_PREFIX=""
+  if listed_path "$WT" && out_has "activity"; then
+    ok "unreadable activity timestamps keep the worktree"
+  else
+    bad "unreadable activity timestamps keep the worktree"
+  fi
+}
+
 case_backup_expiry() {
   echo "== old backup refs expire after the grace period =="
   fixture expire
@@ -489,6 +515,7 @@ case_ignored_local_data
 case_locked_and_tmux_busy
 case_local_only_merge
 case_ambiguous_remote
+case_failed_inspection
 case_backup_expiry
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
