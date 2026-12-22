@@ -367,14 +367,27 @@ let
       fi
     done
 
-    # Set associations
-    if command -v duti >/dev/null; then
-      duti -s $APP_BUNDLE_ID .org all
-      duti -s $APP_BUNDLE_ID .txt all
-      duti -s $APP_BUNDLE_ID .md all
-      duti -s $APP_BUNDLE_ID .nix all
+    # Set associations through the packaged executable: this shell's PATH is
+    # not updated by the launchctl setenv above, and a bare `command -v duti`
+    # skipped associations on first login.
+    DUTI="${pkgs.duti}/bin/duti"
+    DUTI_FAILED=0
+    if [ -x "$DUTI" ]; then
+      for ext in .org .txt .md .nix; do
+        if ! "$DUTI" -s "$APP_BUNDLE_ID" "$ext" all; then
+          echo "ERROR: duti failed to set the default handler for $ext" >&2
+          DUTI_FAILED=1
+        fi
+      done
+    else
+      echo "ERROR: packaged duti is not executable at $DUTI" >&2
+      DUTI_FAILED=1
     fi
 
+    if [ "$DUTI_FAILED" = 1 ]; then
+      echo "Startup script completed with errors." >&2
+      exit 1
+    fi
     echo "Startup script completed."
   '';
 
@@ -718,18 +731,61 @@ in
     # measured footprint growth is ~0.24 MB/token). Idempotent. The Metal
     # wired limit is per Mac (RAM-dependent): see mac-home.nix.
     echo "Configuring oMLX (prefill speed priority)..."
-    asUser mkdir -p "/Users/${user}/.omlx" 2>/dev/null || true
     asUser ${pkgs.python3}/bin/python3 - "/Users/${user}/.omlx/settings.json" <<'PY' || true
-import json, os, sys
+import json, os, stat, sys, tempfile
+
 path = sys.argv[1]
-data = {}
-if os.path.exists(path):
+
+def refuse(message):
+    print(f"omlx-settings: {message}", file=sys.stderr)
+    sys.exit(1)
+
+if os.path.lexists(path):
+    if not os.path.isfile(path):
+        refuse(f"refusing to modify {path}: not a regular file")
     try:
-        data = json.load(open(path))
-    except Exception:
-        pass
-data.setdefault("scheduler", {})["prefill_priority"] = "speed"
-json.dump(data, open(path, "w"), indent=2)
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except Exception as error:
+        refuse(f"refusing to modify unreadable or malformed settings {path}: {error}")
+    if not isinstance(data, dict):
+        refuse(f"refusing to modify {path}: top-level JSON is not an object")
+    scheduler = data.get("scheduler", {})
+    if not isinstance(scheduler, dict):
+        refuse(f"refusing to modify {path}: scheduler is not a JSON object")
+    data["scheduler"] = scheduler
+else:
+    data = {"scheduler": {}}
+data["scheduler"]["prefill_priority"] = "speed"
+
+directory = os.path.dirname(path) or "."
+fd = None
+tmp = None
+try:
+    os.makedirs(directory, exist_ok=True)
+    mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.isfile(path) else 0o600
+    fd, tmp = tempfile.mkstemp(prefix=".settings.json.", dir=directory)
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        fd = None
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp, path)
+    tmp = None
+except Exception as error:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if tmp is not None:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    refuse(f"could not update {path}: {error}")
 PY
 
     # Setup Kanata configuration
@@ -922,18 +978,26 @@ PY
     if [ -f "$KANATA_UPDATE_FLAG" ] || [ "$KANATA_WAS_MISSING" = 1 ] || [ ! -e "$KANATA_GC_ROOT" ] || ! "$KANATA_LOCAL_BIN" --version >/dev/null 2>&1; then
       echo "Copying kanata-nix binary and pinning its runtime closure..."
       # Pin before copying so the copy can never outlive its dylibs.
-      ln -sfn "${unstable.kanata}" "$KANATA_GC_ROOT"
+      if ! ln -sfn "${unstable.kanata}" "$KANATA_GC_ROOT"; then
+        echo "ERROR: failed to pin kanata-nix runtime closure at $KANATA_GC_ROOT" >&2
+        exit 1
+      fi
       # Sign a new file and rename it into place: kanata may be running, and
       # overwriting a running Mach-O in place gets it killed for an invalid
       # code signature.
-      cp -f ${unstable.kanata}/bin/kanata "$KANATA_LOCAL_BIN.new"
-      chmod 755 "$KANATA_LOCAL_BIN.new"
-      codesign --force -s "kanata-local-codesign" -i "local.kanata.kanata-nix" "$KANATA_LOCAL_BIN.new" 2>/dev/null || true
-      mv -f "$KANATA_LOCAL_BIN.new" "$KANATA_LOCAL_BIN"
-      asUser rm -f "$KANATA_UPDATE_FLAG"
-      KANATA_RESTART=1
-      if [ "$KANATA_WAS_MISSING" = 1 ]; then
-        echo "> Grant Input Monitoring permission to /usr/local/bin/kanata-nix in System Settings"
+      KANATA_TMP="$KANATA_LOCAL_BIN.new.$$"
+      if cp -f ${unstable.kanata}/bin/kanata "$KANATA_TMP" \
+        && chmod 755 "$KANATA_TMP" \
+        && { codesign --force -s "kanata-local-codesign" -i "local.kanata.kanata-nix" "$KANATA_TMP" 2>/dev/null || true; } \
+        && mv -f "$KANATA_TMP" "$KANATA_LOCAL_BIN"; then
+        KANATA_RESTART=1
+        if [ "$KANATA_WAS_MISSING" = 1 ]; then
+          echo "> Grant Input Monitoring permission to /usr/local/bin/kanata-nix in System Settings"
+        fi
+      else
+        rm -f "$KANATA_TMP" 2>/dev/null || true
+        echo "ERROR: failed to install kanata-nix binary at $KANATA_LOCAL_BIN; update flag kept for retry" >&2
+        exit 1
       fi
     else
       # Compare --version output rather than raw bytes: codesign embeds a
@@ -954,22 +1018,53 @@ PY
     # plus which one is active, read as the user. (A changed daemon plist is
     # reloaded by nix-darwin itself.)
     KANATA_STATE=/var/db/nix-kanata-config.sha256
-    KANATA_SUM=$(asUser /bin/bash -c '
+    if ! KANATA_SUM=$(asUser /bin/bash -c '
       cd "$HOME/.config/kanata" 2>/dev/null || exit 0
       readlink active_config.kbd
       for f in *.kbd shared/*.kbd; do
         if [ -f "$f" ]; then echo "$f"; cat "$f"; fi
       done
       exit 0
-    ' | shasum -a 256 | cut -d" " -f1) || KANATA_SUM=unknown
-    if [ "$KANATA_SUM" != "$(cat "$KANATA_STATE" 2>/dev/null)" ]; then
+    ' | shasum -a 256 | cut -d" " -f1); then
+      echo "ERROR: failed to compute the kanata configuration digest" >&2
+      exit 1
+    fi
+    if [ -z "$KANATA_SUM" ]; then
+      echo "ERROR: kanata configuration digest is empty" >&2
+      exit 1
+    fi
+    if [ "$KANATA_SUM" != "$(cat "$KANATA_STATE" 2>/dev/null || true)" ]; then
       KANATA_RESTART=1
     fi
     if [ "$KANATA_RESTART" = 1 ]; then
       echo "Restarting kanata (new binary or config)..."
-      ${kanataCtl}/bin/kanata-ctl restart || true
+      KANATA_FAILED=0
+      if ! ${kanataCtl}/bin/kanata-ctl restart; then
+        echo "ERROR: kanata-ctl restart failed; will retry on the next activation" >&2
+        KANATA_FAILED=1
+      elif ! ${kanataCtl}/bin/kanata-ctl health >/dev/null 2>&1; then
+        echo "ERROR: kanata restarted but is not ready; will retry on the next activation" >&2
+        KANATA_FAILED=1
+      else
+        KANATA_TMP_STATE="$KANATA_STATE.new.$$"
+        if printf '%s\n' "$KANATA_SUM" > "$KANATA_TMP_STATE" \
+          && mv -f "$KANATA_TMP_STATE" "$KANATA_STATE"; then
+          if ! asUser rm -f "$KANATA_UPDATE_FLAG"; then
+            echo "ERROR: failed to clear $KANATA_UPDATE_FLAG after restart" >&2
+            KANATA_FAILED=1
+          fi
+        else
+          rm -f "$KANATA_TMP_STATE" 2>/dev/null || true
+          echo "ERROR: failed to write the kanata configuration stamp $KANATA_STATE" >&2
+          KANATA_FAILED=1
+        fi
+      fi
+      if [ "$KANATA_FAILED" = 1 ]; then
+        # Make the next activation retry even when only the binary changed.
+        rm -f "$KANATA_STATE" 2>/dev/null || true
+        exit 1
+      fi
     fi
-    echo "$KANATA_SUM" > "$KANATA_STATE"
 
     # Power management (balanced: powernap off, wake-on-LAN off, TCPKeepAlive off).
     # Leave disablesleep untouched: `no-sleep on|off` manages that separately.

@@ -96,7 +96,11 @@ if [ "$RELOAD_REQUIRED" = true ]; then
     # standby the device can vanish while the daemon still looks alive. The
     # helper checks with hidutil (ioreg -n exits 0 even when it matches
     # nothing) and prints "restarted" only when it had to kick the daemon.
-    if [ "$($KANATA_CTL ensure-hid)" = "restarted" ]; then
+    if ! hid_result=$($KANATA_CTL ensure-hid); then
+        print_error "Failed to check or repair the Karabiner VirtualHIDDevice daemon."
+        exit 1
+    fi
+    if [ "$hid_result" = "restarted" ]; then
         print_warning "Karabiner VirtualHIDDevice-Daemon restarted; waiting for the virtual keyboard..."
         sleep "$HID_SETTLE_SECONDS"
         print_status "VirtualHIDDevice-Daemon restarted."
@@ -104,7 +108,10 @@ if [ "$RELOAD_REQUIRED" = true ]; then
 
     # 1b. Restart kanata - kickstart -k handles killing and starting
     # This is the fastest way to get the keyboard back.
-    $KANATA_CTL restart
+    if ! $KANATA_CTL restart; then
+        print_error "Failed to restart Kanata."
+        exit 1
+    fi
 
     # 2. Parallel background cleanup of interfering processes
     # The grabber auto-respawns via Karabiner's internal XPC, so pkill alone is

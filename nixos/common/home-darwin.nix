@@ -495,18 +495,54 @@ in
   # Reload Hammerspoon when a rebuild changed any of its files. Nothing else does: the
   # darwin-startup reload only runs when Hammerspoon wasn't running, so a running instance
   # kept the old config after every switch. Compares a hash of ~/.hammerspoon's Lua files
-  # (spoons included) with the one from the last switch, so it reloads once, and only on change.
+  # (spoons included, with filenames so renames are visible) with the one from the last
+  # switch, so it reloads once, and only on change. Stamp only after a successful dispatch
+  # (or when Hammerspoon is not running and will read the new files at launch).
   home.activation.reloadHammerspoon = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     stamp="$HOME/.cache/hammerspoon-config.sha"
     new=$(/usr/bin/find -L "$HOME/.hammerspoon" -name '*.lua' -type f -print0 2>/dev/null \
-      | /usr/bin/sort -z | /usr/bin/xargs -0 /bin/cat 2>/dev/null | /usr/bin/shasum | /usr/bin/cut -c1-40)
+      | /usr/bin/sort -z \
+      | /usr/bin/xargs -0 /usr/bin/shasum -a 256 2>/dev/null \
+      | /usr/bin/shasum -a 256 | /usr/bin/cut -c1-64)
     old=$(/bin/cat "$stamp" 2>/dev/null || true)
     if [ "$new" != "$old" ]; then
-      if /usr/bin/pgrep -x Hammerspoon >/dev/null; then
-        run /usr/bin/open -g "hammerspoon://reload" || true
+      if [[ -v DRY_RUN ]]; then
+        if /usr/bin/pgrep -x Hammerspoon >/dev/null; then
+          run /usr/bin/open -g "hammerspoon://reload" || true
+        fi
+        run /bin/mkdir -p "$HOME/.cache"
+      else
+        running=0
+        if /usr/bin/pgrep -x Hammerspoon >/dev/null; then
+          running=1
+        else
+          pgrep_rc=$?
+          if [ "$pgrep_rc" -ne 1 ]; then
+            echo "reloadHammerspoon: pgrep failed (exit $pgrep_rc); keeping the old stamp" >&2
+            running=2
+          fi
+        fi
+        if [ "$running" != 2 ]; then
+          reload_ok=1
+          if [ "$running" = 1 ]; then
+            if ! run /usr/bin/open -g "hammerspoon://reload"; then
+              echo "reloadHammerspoon: failed to dispatch the reload; keeping the old stamp" >&2
+              reload_ok=0
+            fi
+          fi
+          if [ "$reload_ok" = 1 ]; then
+            tmp="$stamp.tmp.$$"
+            if /bin/mkdir -p "$HOME/.cache" \
+              && printf '%s\n' "$new" > "$tmp" \
+              && /bin/mv -f "$tmp" "$stamp"; then
+              :
+            else
+              /bin/rm -f "$tmp" 2>/dev/null || true
+              echo "reloadHammerspoon: failed to write $stamp" >&2
+            fi
+          fi
+        fi
       fi
-      run /bin/mkdir -p "$HOME/.cache"
-      [[ -v DRY_RUN ]] || echo "$new" > "$stamp"
     fi
   '';
 

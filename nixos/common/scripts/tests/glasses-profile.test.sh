@@ -509,4 +509,44 @@ reset_onepro
 DISCONNECT_RC=4 run_fail internal off
 [[ -f $PROFILE_STATE/internal-off ]] || fail 'failed disconnect removed an existing marker'
 
+# 31. Marker creation failure prevents disconnecting the built-in display.
+reset_onepro
+: >"$WORK/blocked-state"
+GLASSES_PROFILE_STATE="$WORK/blocked-state/state" run_fail internal off
+grep -q 'marker\|state' "$OUT" || fail 'marker creation failure not reported'
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+! grep -q '^crispctl display disconnect' "$LOG" ||
+  fail 'internal off disconnected without a durable restore marker'
+
+# 32. An existing marker path that is not a regular file is also refused.
+reset_onepro
+mkdir -p "$PROFILE_STATE/internal-off"
+run_fail internal off
+grep -q 'marker\|state' "$OUT" || fail 'non-file marker failure not reported'
+assert_jq '.displays[] | select(.isBuiltin) | .connected == true' "$STATE/display.json"
+! grep -q '^crispctl display disconnect' "$LOG" ||
+  fail 'internal off disconnected over a non-file marker'
+
+# 33. Failed keep-on marker creation prevents internal on from acting.
+reset_onepro
+jq '(.displays[] | select(.isBuiltin) | .connected) = false' \
+  "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+: >"$WORK/blocked-state-keep"
+GLASSES_PROFILE_STATE="$WORK/blocked-state-keep/state" run_fail internal on
+grep -q 'marker\|state' "$OUT" || fail 'keep-on marker creation failure not reported'
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+! grep -q '^crispctl display connect' "$LOG" ||
+  fail 'internal on reconnected without a durable keep-on marker'
+
+# 34. A directory at the keep-on marker path is likewise refused.
+reset_onepro
+jq '(.displays[] | select(.isBuiltin) | .connected) = false' \
+  "$STATE/display.json" >"$STATE/display.tmp" && mv "$STATE/display.tmp" "$STATE/display.json"
+mkdir -p "$PROFILE_STATE/internal-keep"
+run_fail internal on
+grep -q 'marker\|state' "$OUT" || fail 'non-file keep marker failure not reported'
+assert_jq '.displays[] | select(.isBuiltin) | .connected == false' "$STATE/display.json"
+! grep -q '^crispctl display connect' "$LOG" ||
+  fail 'internal on reconnected over a non-file keep marker'
+
 echo 'glasses-profile tests passed'

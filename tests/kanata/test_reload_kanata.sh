@@ -19,11 +19,15 @@ fail() {
 cat > "$FIXTURE/kanata-ctl" <<'SH'
 #!/usr/bin/env bash
 printf 'kanata-ctl %s\n' "$*" >> "$CALLS"
-if [ "$1" = ensure-hid ] && [ "${STUB_ENSURE_RESTARTED:-1}" = 1 ]; then
-    printf 'restarted\n'
+if [ "$1" = ensure-hid ]; then
+    [ "${STUB_ENSURE_RC:-0}" = 0 ] || exit "$STUB_ENSURE_RC"
+    if [ "${STUB_ENSURE_RESTARTED:-1}" = 1 ]; then
+        printf 'restarted\n'
+    fi
 fi
 case "$1" in
     health) exit "${STUB_HEALTH_RC:-0}" ;;
+    restart) exit "${STUB_RESTART_RC:-0}" ;;
     tcc-denied) exit 1 ;;
 esac
 SH
@@ -99,6 +103,33 @@ STUB_HEALTH_RC=0 run_check
 grep -q 'Kanata is healthy' "$FIXTURE/out" || fail "no healthy message"
 if grep -q 'kanata-ctl restart' "$CALLS"; then
     fail "healthy grab restarted kanata"
+fi
+
+# A failed restart is an error: propagate non-zero, do not claim success,
+# and do not run the post-reload cleanup.
+: > "$CALLS"
+if STUB_RESTART_RC=1 KANATA_CTL="$FIXTURE/kanata-ctl" HID_SETTLE_SECONDS=0 \
+    bash "$SCRIPT" --force > "$FIXTURE/out" 2>&1; then
+    fail "failed restart reported success"
+fi
+grep -q 'Failed to restart Kanata' "$FIXTURE/out" || fail "failed restart error missing"
+if grep -q 'Reload initiated' "$FIXTURE/out"; then
+    fail "failed restart still printed success"
+fi
+if grep -q 'kanata-ctl neutralize' "$CALLS"; then
+    fail "failed restart still ran neutralize"
+fi
+
+# A failed ensure-hid check is also propagated instead of being treated as an
+# empty (already present) result.
+: > "$CALLS"
+if STUB_ENSURE_RC=1 KANATA_CTL="$FIXTURE/kanata-ctl" HID_SETTLE_SECONDS=0 \
+    bash "$SCRIPT" --force > "$FIXTURE/out" 2>&1; then
+    fail "failed ensure-hid was ignored"
+fi
+grep -q 'Failed to .*VirtualHID\|ensure-hid' "$FIXTURE/out" || fail "ensure-hid error missing"
+if grep -q 'kanata-ctl restart' "$CALLS"; then
+    fail "restart ran after ensure-hid failed"
 fi
 
 echo "reload-kanata: all cases passed"

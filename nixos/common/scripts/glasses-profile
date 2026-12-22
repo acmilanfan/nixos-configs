@@ -213,6 +213,14 @@ ensure_preset() {
   fi
 }
 
+ensure_marker() {
+  local marker=$1
+  [[ -f $marker ]] && return 0
+  [[ -e $marker || -L $marker ]] && return 1
+  mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+  ( set -C; : >"$marker" ) 2>/dev/null || return 1
+}
+
 save_previous() {
   local model=$1
   local file="$STATE_DIR/previous-$model.json"
@@ -385,10 +393,10 @@ internal_off() {
   local name entry uuid connected armed=0
   name=$(xreal_name)
   [[ -n $name ]] || die "no XREAL connected"
-  rm -f "$INTERNAL_KEEP_FILE"
   ensure_crisp
   entry=$(internal_entry)
   if [[ -z $entry ]]; then
+    rm -f "$INTERNAL_KEEP_FILE" 2>/dev/null || true
     warn "no built-in display in Crisp's display list; nothing to disconnect"
     return 0
   fi
@@ -396,29 +404,34 @@ internal_off() {
   if [[ $connected != true ]]; then
     # Do not claim a disconnect the glasses mode did not cause. An existing
     # marker still means an earlier glasses session owns the panel.
+    rm -f "$INTERNAL_KEEP_FILE" 2>/dev/null || true
     printf 'glasses-profile: built-in display already disconnected\n'
     return 0
   fi
   uuid=$(jq -r '.uuid' <<<"$entry")
   # Arm before disconnecting: an interruption between the two steps must not
   # leave a panel that nothing will restore.
-  [[ -f $INTERNAL_OFF_FILE ]] && armed=1
-  mkdir -p "$STATE_DIR"
-  : >"$INTERNAL_OFF_FILE"
+  if [[ -f $INTERNAL_OFF_FILE ]]; then
+    armed=1
+  elif ! ensure_marker "$INTERNAL_OFF_FILE"; then
+    die "could not create restore marker $INTERNAL_OFF_FILE; leaving the built-in display connected"
+  fi
   if ! "$CRISPCTL" display disconnect "$uuid" --json >/dev/null 2>&1; then
-    ((armed)) || rm -f "$INTERNAL_OFF_FILE"
+    ((armed)) || rm -f "$INTERNAL_OFF_FILE" 2>/dev/null || true
     die "Crisp could not disconnect the built-in display"
   fi
+  rm -f "$INTERNAL_KEEP_FILE" 2>/dev/null || true
   printf 'glasses-profile: built-in display disconnected\n'
 }
 
 internal_on() {
   local entry uuid connected
   if [[ -n $(xreal_name) ]]; then
-    mkdir -p "$STATE_DIR"
-    : >"$INTERNAL_KEEP_FILE"
+    if ! ensure_marker "$INTERNAL_KEEP_FILE"; then
+      die "could not create keep-on marker $INTERNAL_KEEP_FILE; leaving the built-in display unchanged"
+    fi
   else
-    rm -f "$INTERNAL_KEEP_FILE"
+    rm -f "$INTERNAL_KEEP_FILE" 2>/dev/null || true
   fi
   ensure_crisp
   entry=$(internal_entry)
