@@ -741,6 +741,8 @@ def refuse(message):
     sys.exit(1)
 
 if os.path.lexists(path):
+    if os.path.islink(path):
+        refuse(f"refusing to modify {path}: symlink")
     if not os.path.isfile(path):
         refuse(f"refusing to modify {path}: not a regular file")
     try:
@@ -972,6 +974,7 @@ PY
     KANATA_UPDATE_FLAG="/Users/${user}/.config/kanata/update-kanata"
     KANATA_GC_ROOT="/nix/var/nix/gcroots/kanata-nix"
     KANATA_LOCAL_BIN="/usr/local/bin/kanata-nix"
+    KANATA_STATE=/var/db/nix-kanata-config.sha256
     KANATA_WAS_MISSING=0
     KANATA_RESTART=0
     [ -f "$KANATA_LOCAL_BIN" ] || KANATA_WAS_MISSING=1
@@ -986,18 +989,29 @@ PY
       # overwriting a running Mach-O in place gets it killed for an invalid
       # code signature.
       KANATA_TMP="$KANATA_LOCAL_BIN.new.$$"
-      if cp -f ${unstable.kanata}/bin/kanata "$KANATA_TMP" \
-        && chmod 755 "$KANATA_TMP" \
-        && { codesign --force -s "kanata-local-codesign" -i "local.kanata.kanata-nix" "$KANATA_TMP" 2>/dev/null || true; } \
-        && mv -f "$KANATA_TMP" "$KANATA_LOCAL_BIN"; then
-        KANATA_RESTART=1
-        if [ "$KANATA_WAS_MISSING" = 1 ]; then
-          echo "> Grant Input Monitoring permission to /usr/local/bin/kanata-nix in System Settings"
-        fi
-      else
+      if ! cp -f ${unstable.kanata}/bin/kanata "$KANATA_TMP" \
+        || ! chmod 755 "$KANATA_TMP" \
+        || ! { codesign --force -s "kanata-local-codesign" -i "local.kanata.kanata-nix" "$KANATA_TMP" 2>/dev/null || true; }; then
         rm -f "$KANATA_TMP" 2>/dev/null || true
         echo "ERROR: failed to install kanata-nix binary at $KANATA_LOCAL_BIN; update flag kept for retry" >&2
         exit 1
+      fi
+      # Invalidate the recorded config digest BEFORE installing the replacement
+      # binary so an interruption before restart still forces a retry even with
+      # no update flag. Refuse the install if invalidation fails.
+      if ! rm -f "$KANATA_STATE"; then
+        rm -f "$KANATA_TMP" 2>/dev/null || true
+        echo "ERROR: failed to invalidate kanata configuration stamp at $KANATA_STATE; refusing to install replacement binary" >&2
+        exit 1
+      fi
+      if ! mv -f "$KANATA_TMP" "$KANATA_LOCAL_BIN"; then
+        rm -f "$KANATA_TMP" 2>/dev/null || true
+        echo "ERROR: failed to install kanata-nix binary at $KANATA_LOCAL_BIN; update flag kept for retry" >&2
+        exit 1
+      fi
+      KANATA_RESTART=1
+      if [ "$KANATA_WAS_MISSING" = 1 ]; then
+        echo "> Grant Input Monitoring permission to /usr/local/bin/kanata-nix in System Settings"
       fi
     else
       # Compare --version output rather than raw bytes: codesign embeds a
@@ -1017,7 +1031,6 @@ PY
     # The config is every .kbd in ~/.config/kanata and its shared/ includes,
     # plus which one is active, read as the user. (A changed daemon plist is
     # reloaded by nix-darwin itself.)
-    KANATA_STATE=/var/db/nix-kanata-config.sha256
     if ! KANATA_SUM=$(asUser /bin/bash -c '
       cd "$HOME/.config/kanata" 2>/dev/null || exit 0
       readlink active_config.kbd

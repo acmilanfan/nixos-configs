@@ -43,12 +43,16 @@ virtual_hid_present() {
 }
 
 # Print "restarted" only when the daemon was actually restarted, so callers
-# can wait for the virtual keyboard to re-register.
+# can wait for the virtual keyboard to re-register. Propagate kickstart
+# failures instead of claiming a restart.
 ensure_hid() {
     if virtual_hid_present; then
         return 0
     fi
-    launchctl kickstart -k "$VHID" 2>/dev/null || true
+    if ! launchctl kickstart -k "$VHID" 2>/dev/null; then
+        echo "kanata-ctl: failed to restart $VHID" >&2
+        return 1
+    fi
     echo restarted
 }
 

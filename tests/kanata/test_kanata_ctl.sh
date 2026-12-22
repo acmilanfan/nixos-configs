@@ -35,6 +35,11 @@ launchctl() {
                 return 1
             fi
             ;;
+        kickstart)
+            if [ "${FAIL_KICKSTART:-0}" = 1 ]; then
+                return 1
+            fi
+            ;;
     esac
     return 0
 }
@@ -69,6 +74,19 @@ out=$(ensure_hid)
 [ "$out" = restarted ] || fail "ensure_hid should report restarted (got '$out')"
 grep -qx 'launchctl kickstart -k system/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon' "$CALLS" \
     || fail "ensure_hid did not kickstart the VirtualHID daemon"
+
+# A failed kickstart must be reported as failure, not as a claimed restart.
+: > "$CALLS"
+HIDUTIL_OUTPUT=""
+FAIL_KICKSTART=1
+if out=$(ensure_hid 2> "$FIXTURE/ensure-hid.err"); then
+    fail "ensure_hid should fail when launchctl kickstart fails"
+fi
+[ -z "$out" ] || fail "ensure_hid claimed restarted after failed kickstart (got '$out')"
+grep -q 'failed to restart' "$FIXTURE/ensure-hid.err" || fail "no ensure_hid failure message"
+grep -qx 'launchctl kickstart -k system/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon' "$CALLS" \
+    || fail "ensure_hid did not attempt kickstart on failure path"
+FAIL_KICKSTART=0
 
 # ensure_hid is silent and does not touch the daemon when the device exists.
 : > "$CALLS"

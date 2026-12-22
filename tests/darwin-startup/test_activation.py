@@ -65,7 +65,9 @@ def make_shasum(shim):
     return write_shim(
         shim / "shasum",
         f"#!{sys.executable}\n"
-        "import hashlib, sys\n"
+        "import hashlib, os, sys\n"
+        "if os.environ.get('FAIL_SHASUM') == '1':\n"
+        "    sys.exit(1)\n"
         "args = sys.argv[1:]\n"
         "if args[:2] == ['-a', '256']:\n"
         "    args = args[2:]\n"
@@ -190,6 +192,23 @@ class ActivationRecoveryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(directory.is_dir())
 
+    def test_omlx_symlink_to_valid_file_is_refused(self):
+        _, script = self.omLX_script()
+        target = self.work / "real-settings.json"
+        original = '{"model": "target", "scheduler": {"prefill_priority": "quality"}}\n'
+        target.write_text(original)
+        target_inode = target.stat().st_ino
+        link = self.work / "settings.json"
+        link.symlink_to(target)
+        result = self.run_omlx(script, link)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to modify", result.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(target))
+        self.assertEqual(target.read_text(), original)
+        self.assertEqual(target.stat().st_ino, target_inode)
+        self.assertEqual(list(self.work.glob(".settings.json.*")), [])
+
     def test_omlx_readonly_directory_preserves_valid_settings(self):
         if os.geteuid() == 0:
             self.skipTest("permission failure needs a non-root user")
@@ -255,7 +274,7 @@ class ActivationRecoveryTests(unittest.TestCase):
         return home, pkg, ctl, log
 
     def run_kanata_snippet(self, snippet, home, pkg, ctl, log,
-                           restart_rc=0, health_rc=0):
+                           restart_rc=0, health_rc=0, fail_shasum=False):
         # Replace the Nix-store package/helper paths with fixture stubs.
         pkg_match = re.search(r'ln -sfn "([^"]+)" "\$KANATA_GC_ROOT"', snippet)
         original_pkg = pkg_match.group(1)
@@ -282,6 +301,7 @@ class ActivationRecoveryTests(unittest.TestCase):
             "KANATA_STUB_LOG": str(log),
             "STUB_RESTART_RC": str(restart_rc),
             "STUB_HEALTH_RC": str(health_rc),
+            "FAIL_SHASUM": "1" if fail_shasum else "0",
         })
         return subprocess.run(
             [BASH, "-euo", "pipefail", "-c", script],
@@ -406,6 +426,73 @@ class ActivationRecoveryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(flag.exists())
         self.assertIn("kanata-ctl restart", log.read_text())
+
+    def test_kanata_digest_invalidated_before_install(self):
+        snippet, _, _ = self.kanata_snippet()
+        home, pkg, ctl, log = self.prepare_kanata_fixture()
+        local_bin = self.work / "usr" / "local" / "bin" / "kanata-nix"
+        state = self.work / "var" / "db" / "nix-kanata-config.sha256"
+        flag = home / ".config" / "kanata" / "update-kanata"
+
+        # Establish the initial binary and stamp.
+        result = self.run_kanata_snippet(snippet, home, pkg, ctl, log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        # A failed digest invalidation refuses installation, keeps the broken
+        # binary, update flag and invalid path intact, and cleans the staging
+        # binary.
+        write_shim(local_bin, "#!/bin/sh\nexit 1\n")
+        write_shim(pkg / "bin" / "kanata", "#!/bin/sh\necho 'kanata 2.0.0'\n")
+        flag.touch()
+        state.unlink()
+        state.mkdir()
+        (state / "keep").write_text("not a stamp\n")
+        log.write_text("")
+        result = self.run_kanata_snippet(snippet, home, pkg, ctl, log)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalidate", result.stderr)
+        self.assertEqual(local_bin.read_text(), "#!/bin/sh\nexit 1\n")
+        self.assertTrue(flag.exists())
+        self.assertTrue(state.is_dir())
+        self.assertEqual(log.read_text(), "")
+        self.assertEqual(
+            list((self.work / "usr" / "local" / "bin").glob("kanata-nix.new.*")),
+            [], "failed invalidation left a staging binary",
+        )
+
+        # Removing the broken stamp path lets the repair proceed normally.
+        (state / "keep").unlink()
+        state.rmdir()
+        log.write_text("")
+        result = self.run_kanata_snippet(snippet, home, pkg, ctl, log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2.0.0", local_bin.read_text())
+        self.assertFalse(flag.exists())
+        self.assertTrue(state.is_file())
+
+        # Interrupt after installing a replacement binary but before restart
+        # (digest step fails). There is no update flag: the pre-install
+        # invalidation must still make the next activation retry the restart.
+        write_shim(local_bin, "#!/bin/sh\nexit 1\n")
+        write_shim(pkg / "bin" / "kanata", "#!/bin/sh\necho 'kanata 3.0.0'\n")
+        self.assertFalse(flag.exists())
+        log.write_text("")
+        result = self.run_kanata_snippet(
+            snippet, home, pkg, ctl, log, fail_shasum=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("3.0.0", local_bin.read_text())
+        self.assertFalse(state.exists(), "digest was not invalidated before install")
+        self.assertEqual(log.read_text(), "")
+
+        log.write_text("")
+        result = self.run_kanata_snippet(snippet, home, pkg, ctl, log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            log.read_text().splitlines(),
+            ["kanata-ctl restart", "kanata-ctl health"],
+        )
+        self.assertTrue(state.is_file())
 
     def hammerspoon_setup(self):
         home = self.work / "home"
