@@ -456,6 +456,22 @@ case_ambiguous_remote() {
   fi
 }
 
+case_hidden_changes() {
+  fixture hidden
+  WT="$WORK/hidden/repo-feat"
+  add_wt feat "$WT"
+  local tracked
+  tracked="$(git -C "$WT" ls-files | head -1)"
+  git -C "$WT" update-index --assume-unchanged "$tracked" || exit 1
+  printf 'local change\n' >> "$WT/$tracked"
+  run_prune --apply --idle-days 0 "$REPO"
+  if listed_path "$WT" && grep -q 'local change' "$WT/$tracked"; then
+    ok "hidden edits on assume-unchanged paths survive"
+  else
+    bad "hidden edits on assume-unchanged paths survive"
+  fi
+}
+
 case_failed_inspection() {
   fixture inspection
   WT="$WORK/inspection/repo-feat"
@@ -516,6 +532,7 @@ case_locked_and_tmux_busy
 case_local_only_merge
 case_ambiguous_remote
 case_failed_inspection
+case_hidden_changes
 case_backup_expiry
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

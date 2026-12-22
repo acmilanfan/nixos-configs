@@ -166,6 +166,16 @@ lines=$(wc -l < "$REPO/.git/info/exclude")
 run_setup
 check "re-run adds no duplicate lines" test "$(wc -l < "$REPO/.git/info/exclude")" -eq "$lines"
 
+rm "$WT/.env.local" "$WT/.claude/settings.local.json"
+ln -s "$WORK/alternate.env" "$WT/.env.local"
+rmdir "$WT/.claude"
+mkdir "$WORK/outside"
+ln -s "$WORK/outside" "$WT/.claude"
+run_setup
+check "preserve a replacement link even when its target is absent" test "$(readlink "$WT/.env.local")" = "$WORK/alternate.env"
+check "do not write through a .claude directory symlink" test ! -L "$WORK/outside/settings.local.json"
+rm "$WT/.claude"
+
 echo X=1 > "$WT/.env.test"
 check "a real .env file in the worktree still shows" status_is "?? .env.test"
 rm "$WT/.env.test"

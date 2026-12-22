@@ -264,12 +264,12 @@ link_local() {
   [ -e "$src" ] || return 0
   # only files git doesn't track; tracked ones come with the checkout
   git -C "$root" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && return 0
-  if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-    return 0
-  fi
-  [ "$(readlink "$dst" 2>/dev/null)" = "$src" ] && return 0
+  # A branch may supply a .claude symlink or the user may have redirected
+  # a link since the last setup. Neither is ours to modify.
+  if [ "$rel" = .claude/settings.local.json ] && [ -L "$wt/.claude" ]; then return 0; fi
+  if [ -e "$dst" ] || [ -L "$dst" ]; then return 0; fi
   mkdir -p "$(dirname "$dst")"
-  ln -sfn "$src" "$dst"
+  ln -s "$src" "$dst"
   echo "wt-setup: linked $rel"
 }
 

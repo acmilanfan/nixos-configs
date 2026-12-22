@@ -23,7 +23,8 @@
 # --apply also deletes the branch ref conditionally after saving its tip in a
 # recoverable ref under refs/wt-prune-backup/<epoch>/<branch>; backup refs
 # older than 14 days are pruned. Checkpoints idle for --checkpoint-days
-# (default 14) are dropped too. Without --apply nothing changes (dry run).
+# (default 14) are dropped too. Dry runs fetch but do not remove worktrees,
+# local branches, checkpoints or backup refs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -184,7 +185,15 @@ state_reason=""
 local_state() {
   local wt="$1" root="$2" status line rel
   state_reason=""
-  if ! status="$(git -C "$wt" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"; then
+  # Lowercase tags mark assume-unchanged paths. S marks skip-worktree.
+  # Git status and worktree remove both overlook edits on these paths.
+  if ! git -C "$wt" ls-files -v 2>/dev/null | LC_ALL=C awk '/^[a-zS] / { hidden=1 } END { exit hidden }'; then
+    state_reason="hidden or unreadable index entries"
+    return 1
+  fi
+  # Status must not refresh the very index timestamp used to infer activity.
+  # Treat warnings (e.g. unreadable directories) as unknown local state.
+  if ! status="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none 2>&1)"; then
     state_reason="git status failed"
     return 2
   fi
