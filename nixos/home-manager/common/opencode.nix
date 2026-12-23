@@ -306,11 +306,25 @@ let
       (toString researchContextPlugin)
     ];
 
-    provider = localProviders // (if isWork then remoteProviders else { }) // {
-      # Built-in provider; preserve max as the model default. Explicit agent
-      # variants (for example hybrid-explore's low) override this setting.
-      "opencode-go".models."deepseek-v4.1-flash".options.reasoningEffort = "max";
-    };
+    provider =
+      localProviders
+      // (if isWork then remoteProviders else { })
+      // {
+        # Built-in provider; preserve max as the model default. Explicit agent
+        # variants (for example hybrid-explore's low) override this setting.
+        "opencode-go".models."deepseek-v4.1-flash".options.reasoningEffort = "max";
+      }
+      // lib.optionalAttrs (!isWork) {
+        # Personal OpenAI subscription experiment: start GPT-6.3 Astra at a
+        # 500K input window (628K total with 128K output). OpenCode's OpenAI
+        # context-cap plugin otherwise caps Astra at 272K. Work keeps its
+        # internal OpenAI proxy unchanged.
+        openai.models."gpt-6.3-astra".limit = {
+          context = 628000;
+          input = 500000;
+          output = 128000;
+        };
+      };
 
     # Work: point at the existing hand-written ~/Work/CLAUDE.md (kept outside
     # the repo, never committed). Home: a small generic AGENTS.md we manage.
