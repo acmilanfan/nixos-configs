@@ -1208,11 +1208,11 @@
     "wd-org-sync": {
       "flake": false,
       "locked": {
-        "lastModified": 1797980003,
-        "narHash": "sha256-YhlvioZzp2YlRemvY1B7dvEtQYSBTyDkkhKKgyRjXPM=",
+        "lastModified": 1798025004,
+        "narHash": "sha256-tqtt+uGilCgIyPCuIq31WZvVTDogi4yZDJ61qX7NFCg=",
         "owner": "acmilanfan",
         "repo": "wd-org-sync",
-        "rev": "fafe48f4b968d83b02972b93a041fd3e4d62d9cf",
+        "rev": "c73455a9718d7837fe74d228c066475fef12f94a",
         "type": "github"
       },
       "original": {
