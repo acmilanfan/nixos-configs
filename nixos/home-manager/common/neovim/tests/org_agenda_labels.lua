@@ -193,7 +193,7 @@ local function screen_row_ascii(row_1based)
   return table.concat(cells)
 end
 local screen = screen_row_ascii(row + 1)
-local _, title_end = screen:find("Labeled task", 1, true)
+local title_start, title_end = screen:find("Labeled task", 1, true)
 local label_start = screen:find("Home", 1, true)
 local label_end = screen:find("Work", 1, true)
 label_end = label_end + #"Work" - 1
@@ -212,6 +212,28 @@ assert(
 )
 assert(label_start > title_end, "label was not moved right of title: " .. screen)
 assert(tag_start >= label_end + 3, "label not right-aligned before tags: " .. screen)
+
+-- Selecting/highlighting the line must keep its background behind the label
+-- and the alignment padding.
+local agenda_win = assert(vim.fn.bufwinid(buf))
+vim.api.nvim_set_current_win(agenda_win)
+vim.api.nvim_win_set_cursor(agenda_win, { 1, 0 })
+vim.wo[agenda_win].cursorline = false
+vim.cmd("redraw")
+local label_attr_off = vim.fn.screenattr(row + 1, label_start)
+local pad_attr_off = vim.fn.screenattr(row + 1, title_end + 1)
+vim.wo[agenda_win].cursorline = true
+vim.api.nvim_win_set_cursor(agenda_win, { row + 1, 0 })
+vim.cmd("redraw")
+local base_attr = vim.fn.screenattr(row + 1, title_start)
+assert(base_attr ~= 0, "cursorline highlight was not active")
+local label_attr = vim.fn.screenattr(row + 1, label_start)
+assert(label_attr ~= label_attr_off, "label highlight overrides selected-line background")
+local pad_attr = vim.fn.screenattr(row + 1, title_end + 1)
+assert(pad_attr ~= pad_attr_off, "label alignment padding overrides selected-line background")
+local text_hl = vim.api.nvim_get_hl(0, { name = "WdAgendaLabelText" })
+assert(text_hl.bg == nil, "label text highlight must be background-transparent")
+vim.wo[agenda_win].cursorline = false
 
 -- Inline replacement in the dated agenda must not leave a shifted extmark.
 check_inline_replacement(row, unrow)

@@ -74,6 +74,17 @@ local function normalize_color(value)
   return nil
 end
 
+local LABEL_TEXT_GROUP = "WdAgendaLabelText"
+
+local function ensure_text_highlight()
+  local ok, normal = pcall(vim.api.nvim_get_hl, 0, { name = "Normal", link = false })
+  local attrs = {}
+  if ok and type(normal) == "table" and type(normal.fg) == "number" then
+    attrs.fg = normal.fg
+  end
+  vim.api.nvim_set_hl(0, LABEL_TEXT_GROUP, attrs)
+end
+
 local function ensure_highlight(color)
   local group = "WdAgendaLabelDot_" .. color:sub(2)
   if not hl_groups[color] then
@@ -227,23 +238,23 @@ local function build_chunks(labels, max_width)
     local prefix_width = display_width(prefix)
     if used + prefix_width + 1 > max_width then
       if i > 1 and max_width - used >= display_width(" …") then
-        append(" …", "Normal")
+        append(" …", LABEL_TEXT_GROUP)
       end
       break
     end
     local name_width = display_width(label.name)
     if used + prefix_width + name_width <= max_width then
-      append(separator, "Normal")
+      append(separator, LABEL_TEXT_GROUP)
       append("●", dot_group)
-      append(" " .. label.name, "Normal")
+      append(" " .. label.name, LABEL_TEXT_GROUP)
     else
       local name = truncate_display(label.name, max_width - used - prefix_width)
       if name == "" then
         break
       end
-      append(separator, "Normal")
+      append(separator, LABEL_TEXT_GROUP)
       append("●", dot_group)
-      append(" " .. name, "Normal")
+      append(" " .. name, LABEL_TEXT_GROUP)
       local remaining = #labels - i
       if remaining > 0 then
         local tail = " +" .. tostring(remaining)
@@ -251,7 +262,7 @@ local function build_chunks(labels, max_width)
           tail = " …"
         end
         if max_width - used >= display_width(tail) then
-          append(tail, "Normal")
+          append(tail, LABEL_TEXT_GROUP)
         end
       end
       break
@@ -341,7 +352,7 @@ local function decorate_lines(bufnr, lines, cache)
           local target_start = window_width - tags_width - 2 - label_width
           local prefix = target_start - content_width - 1
           if prefix > 0 then
-            table.insert(chunks, 1, { string.rep(" ", prefix), "Normal" })
+            table.insert(chunks, 1, { string.rep(" ", prefix), LABEL_TEXT_GROUP })
           end
           pcall(vim.api.nvim_buf_set_extmark, bufnr, namespace, row - 1, 0, {
             virt_text = chunks,
@@ -400,6 +411,7 @@ function M.refresh()
   if not hooks_registered then
     M.setup()
   end
+  ensure_text_highlight()
   local loaded = package.loaded["orgmode"]
   if type(loaded) ~= "table" or type(loaded.setup) ~= "function" then
     return
@@ -422,6 +434,7 @@ function M.clear()
 end
 
 function M.refresh_highlights()
+  ensure_text_highlight()
   local cache = read_cache()
   for color in pairs(cache.colors) do
     ensure_highlight(color)
@@ -484,6 +497,7 @@ function M.setup()
     end)
   end
   local group = vim.api.nvim_create_augroup("WdAgendaLabels", { clear = true })
+  ensure_text_highlight()
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = group,
     callback = function()
