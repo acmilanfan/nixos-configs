@@ -107,14 +107,16 @@ whoami() {
 }
 
 # Only type into a pane that runs an agent, and only while it waits for us.
+# The foreground process decides: @agent_state outlives a killed agent, and
+# the text and Enter would then run in the shell it left behind.
 agent_pane() {
-  local cmd st
-  st="$(tmux show -pqv -t "$pane" @agent_state 2>/dev/null || true)"
-  [ -n "$st" ] && return 0
-  cmd="$(tmux display -p -t "$pane" '#{pane_current_command}' 2>/dev/null || true)"
-  case "$cmd" in claude|.claude-wrapped|opencode|.opencode-wrapped|opencode2|.opencode2-wrapped) return 0 ;; esac
+  # macOS tmux cuts names to 15 characters: .opencode2-wrapped -> .opencode2-wrap
+  case "$(tmux display -p -t "$pane" '#{pane_current_command}' 2>/dev/null || true)" in
+    claude|.claude-wrap*|opencode|.opencode-wrap*|opencode2|.opencode2-wrap*|agy|antigravity) return 0 ;;
+  esac
   return 1
 }
+agent_marked() { [ -n "$(tmux show -pqv -t "$pane" @agent_state 2>/dev/null || true)" ]; }
 agent_idle() {
   case "$(tmux show -pqv -t "$pane" @agent_state 2>/dev/null || true)" in
     running|needs-input) return 1 ;;
@@ -244,10 +246,10 @@ while :; do
 
   if [ -n "$pending" ]; then
     if ! agent_pane; then
-      log "pane $pane no longer runs an agent, stopping"
-      exit 0
-    fi
-    if agent_idle; then
+      agent_marked || { log "pane $pane no longer runs an agent, stopping"; exit 0; }
+      # an agent that opened an editor, or a marker left by a killed one
+      log "pane $pane has no agent in the foreground, holding: $pending"
+    elif agent_idle; then
       deliver "[pr-watch] PR #$number: ${pending% } Take a look and act on it if needed; the watcher keeps running."
       pending=""
       wakes=$((wakes + 1))

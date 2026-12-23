@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression test for ../pr-watch's comment wakes.
+# Regression tests for ../pr-watch: comment wakes, and which panes it types into.
 #
 # A failed read of the inline review comments (REST) on the first cycle used
 # to leave them out of the "already seen" set, so a comment from before the
@@ -10,6 +10,10 @@
 #   2: inline comments work: rc1 must stay quiet
 #   3: rc2 arrives: it must be announced
 #   4: the PR is closed, which ends the watch
+#
+# The pane cases replay the same cycles with another foreground process and
+# @agent_state marker: a marker outlives a killed agent, so on its own it must
+# never get text and Enter typed into the shell that is left.
 #
 # Usage: bash nixos/home-manager/common/scripts/tests/pr-watch.test.sh
 set -uo pipefail
@@ -45,8 +49,8 @@ SH
 cat > "$SHIM/tmux" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
-  display) case "$*" in *pane_current_command*) echo claude ;; *pane_in_mode*) echo 0 ;; *) echo ;; esac ;;
-  show) echo done ;;
+  display) case "$*" in *pane_current_command*) echo "${PANE_CMD-claude}" ;; *pane_in_mode*) echo 0 ;; *) echo ;; esac ;;
+  show) echo "${PANE_STATE-done}" ;;
   send-keys) shift; printf '%s\n' "$*" >> "$WORK/typed" ;;
 esac
 SH
@@ -72,6 +76,33 @@ check "watch ends when the PR closes" test "$code" -eq 0
 check "failed inline read is logged" grep -q 'comments skipped this cycle' "$WORK/log"
 check "exactly one comment wake" test "$(typed 'new comment from')" -eq 1
 check "the new comment is the one announced" grep -q 'new comment from bob: please fix' "$WORK/typed"
+
+# pane_case <dir> <pane_current_command> <@agent_state>
+pane_case() {
+  local dir="$WORK/$1"
+  mkdir -p "$dir"
+  WORK="$dir" PANE_CMD="$2" PANE_STATE="$3" XDG_STATE_HOME="$dir/state" PATH="$SHIM:$PATH" \
+    bash "$SCRIPT_DIR/pr-watch" --pane %1 --interval 0 --foreground > "$dir/log" 2>&1
+}
+not_typed() { [ ! -e "$WORK/$1/typed" ]; }
+woken() { grep -q 'new comment from bob' "$WORK/$1/typed" 2>/dev/null; }
+
+pane_case stale-shell zsh idle
+check "a stale marker does not get text typed into a shell" not_typed stale-shell
+check "a marked pane without an agent holds the message" grep -q 'holding' "$WORK/stale-shell/log"
+
+pane_case plain-shell zsh ""
+check "an unmarked shell gets nothing typed" not_typed plain-shell
+check "an unmarked shell ends the watch" grep -q 'no longer runs an agent, stopping' "$WORK/plain-shell/log"
+
+# macOS tmux cuts the names to 15 characters
+i=0
+for cmd in claude .claude-wrapped opencode .opencode-wrapped .opencode-wrapp \
+  opencode2 .opencode2-wrapped .opencode2-wrap agy antigravity; do
+  i=$((i + 1))
+  pane_case "agent-$i" "$cmd" ""
+  check "an unmarked $cmd pane is woken" woken "agent-$i"
+done
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if (( fail > 0 )); then
