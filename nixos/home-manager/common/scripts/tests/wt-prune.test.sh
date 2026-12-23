@@ -165,34 +165,97 @@ case_whitespace_distinct_squash() {
   fi
 }
 
-case_real_squash_advisory() {
-  echo "== real squash is report-only =="
+case_idle_squash_removed_with_backup() {
+  echo "== idle exact squash is removed with a recoverable backup ref =="
   fixture squash
   WT="$WORK/squash/repo-feat"
   add_wt feat "$WT"
   commit_old "$WT" a.py $'def f():\n    print("hello world")\n'
   commit_main_a_py $'def f():\n    print("hello world")\n'
+  tip=$(git -C "$REPO" rev-parse refs/heads/feat)
+
+  run_prune --apply "$REPO"
+  if listed_path "$WT" && branch_exists feat && out_has "3d"; then
+    ok "a fresh squash-merged worktree is kept under the default idle policy"
+  else
+    bad "a fresh squash-merged worktree is kept under the default idle policy"
+  fi
 
   run_prune --idle-days 0 "$REPO"
-  if out_has "squash" && out_has "advisory" && ! out_has "would remove" &&
-    listed_path "$WT" && branch_exists feat; then
-    ok "dry run reports a real squash as advisory, not removable"
+  if out_has "would remove" && out_has "squash" && listed_path "$WT" &&
+    branch_exists feat && [ -z "$(backups)" ]; then
+    ok "dry run reports an idle squash without deleting it"
   else
-    bad "dry run reports a real squash as advisory, not removable" \
-      "stdout: $RUN_OUT"
+    bad "dry run reports an idle squash without deleting it"
   fi
 
   run_prune --apply --idle-days 0 "$REPO"
-  if out_has "squash" && out_has "advisory" &&
-    listed_path "$WT" && [ -d "$WT" ] && branch_exists feat; then
-    ok "apply keeps a squash-only branch and worktree"
+  if ! listed_path "$WT" && [ ! -d "$WT" ] && ! branch_exists feat; then
+    ok "apply removes an idle squash-merged worktree and branch"
   else
-    bad "apply keeps a squash-only branch and worktree" "stdout: $RUN_OUT"
+    bad "apply removes an idle squash-merged worktree and branch"
   fi
-  if [ -z "$(backups)" ]; then
-    ok "a squash-only match leaves no backup ref"
+  if [ "$(backups)" = "$tip" ]; then
+    ok "the squashed branch tip is kept in a backup ref"
   else
-    bad "a squash-only match leaves no backup ref" "backups: $(backups)"
+    bad "the squashed branch tip is kept in a backup ref"
+  fi
+}
+
+case_reverted_squash_kept() {
+  echo "== a squash that was reverted upstream is kept =="
+  fixture reverted
+  WT="$WORK/reverted/repo-feat"
+  add_wt feat "$WT"
+  commit_old "$WT" a.py $'def f():\n    print("hello world")\n'
+  commit_main_a_py $'def f():\n    print("hello world")\n'
+  git -C "$REPO" revert --no-edit HEAD >/dev/null
+  git -C "$REPO" push -q origin main
+  run_prune --apply --idle-days 0 "$REPO"
+  if listed_path "$WT" && [ -d "$WT" ] && branch_exists feat && [ -z "$(backups)" ]; then
+    ok "a reverted squash keeps the worktree and branch"
+  else
+    bad "a reverted squash keeps the worktree and branch"
+  fi
+}
+
+case_maven_target() {
+  echo "== Maven target/ is disposable only next to a tracked pom.xml =="
+  fixture maven
+  printf 'target\n' > "$REPO/.gitignore"
+  mkdir -p "$REPO/module"
+  printf '<project/>\n' | tee "$REPO/pom.xml" > "$REPO/module/pom.xml"
+  git -C "$REPO" add .
+  GIT_AUTHOR_DATE="$OLD_DATE" GIT_COMMITTER_DATE="$OLD_DATE" git -C "$REPO" commit -qm maven
+  git -C "$REPO" push -q origin main
+  git -C "$REPO" fetch -q origin
+
+  local built="$WORK/maven/repo-built" stray="$WORK/maven/repo-stray" linked="$WORK/maven/repo-linked"
+  add_wt built "$built"
+  mkdir -p "$built/target/classes" "$built/module/target"
+  touch "$built/target/classes/A.class" "$built/module/target/x.jar"
+  add_wt stray "$stray"
+  mkdir -p "$stray/notes/target"
+  printf 'mine\n' > "$stray/notes/target/notes.txt"
+  add_wt linked "$linked"
+  mkdir -p "$WORK/maven/elsewhere"
+  ln -s "$WORK/maven/elsewhere" "$linked/target"
+
+  run_prune --apply --idle-days 0 "$REPO"
+  if ! listed_path "$built" && [ ! -d "$built" ]; then
+    ok "root and module target/ folders do not block removal"
+  else
+    bad "root and module target/ folders do not block removal"
+  fi
+  if listed_path "$stray" && [ -f "$stray/notes/target/notes.txt" ]; then
+    ok "a target/ folder without a tracked pom.xml is kept"
+  else
+    bad "a target/ folder without a tracked pom.xml is kept"
+  fi
+  if listed_path "$linked" && [ -L "$linked/target" ]; then
+    ok "a target symlink is kept"
+  else
+    bad "a target symlink is kept"
   fi
 }
 
@@ -519,7 +582,9 @@ case_backup_expiry() {
 }
 
 case_whitespace_distinct_squash
-case_real_squash_advisory
+case_idle_squash_removed_with_backup
+case_reverted_squash_kept
+case_maven_target
 case_merged_idle_removed_with_backup
 case_fresh_merged_retained_by_default_idle
 case_failed_fetch

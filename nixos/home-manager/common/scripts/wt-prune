@@ -8,18 +8,20 @@
 # roots (~/Projects, ~/IdeaProjects, ~/Work/IdeaProjects, ~/configs).
 # A linked worktree is removed only if origin fetched cleanly so the remote
 # base refs are fresh, it is clean, unlocked and no tmux pane is inside it,
-# its branch tip is an ancestor of a fresh remote base (origin/HEAD,
-# origin/main, origin/master or origin/develop), and it has been idle for
-# --idle-days (default 3).
+# its branch is merged into a fresh remote base (origin/HEAD, origin/main,
+# origin/master or origin/develop), and it has been idle for --idle-days
+# (default 3). Merged means the tip is an ancestor of the base, or one of the
+# last 100 base commits is an exact squash of the branch (same files, same
+# blobs) that the base has not reverted since.
 # Clean means no tracked/untracked changes and no unknown ignored files:
 # only verified links to the main checkout's local files (.env, .env.*,
-# .envrc, .claude/settings.local.json) and a generated `use_tech` .envrc are
-# treated as disposable. A failed fetch, status or inspection keeps the tree.
+# .envrc, .claude/settings.local.json), a generated `use_tech` .envrc and
+# Maven's target/ next to a tracked pom.xml are treated as disposable. A failed
+# fetch, status or inspection keeps the tree.
 # Its base is the default remote branch, or origin/develop when the branch is
 # closer to that (repos where features branch off develop or a QA line).
-# Squash matches in the last 100 base commits are advisory only. Branches
-# with unmerged commits are kept, as is a worktree on a base branch (or local
-# main/master/develop).
+# Branches with unmerged commits are kept, as is a worktree on a base branch
+# (or local main/master/develop).
 # --apply also deletes the branch ref conditionally after saving its tip in a
 # recoverable ref under refs/wt-prune-backup/<epoch>/<branch>; backup refs
 # older than 14 days are pruned. Checkpoints idle for --checkpoint-days
@@ -139,13 +141,16 @@ last_activity() {
 # Exact squash-only probe: compare the branch's net raw diff (full blob IDs,
 # no rename folding) with commits already on the remote base. Unlike
 # git-cherry/patch-id this is whitespace-sensitive, so it cannot match a
-# distinct branch. Report-only; never used to authorize deletion.
+# distinct branch. A path the base has back at its old content means the
+# squash was (partly) reverted: the branch may be needed again, so no match.
 strict_squash_match() {
-  local repo="$1" base="$2" tip="$3" mb want c parent sig
+  local repo="$1" base="$2" tip="$3" mb want c parent sig changed
   mb="$(git -C "$repo" merge-base "$base" "$tip" 2>/dev/null)" || return 1
   [ "$mb" != "$tip" ] || return 1
   want="$(git -C "$repo" diff-tree -r --no-renames --full-index --no-abbrev --raw "$mb" "$tip" 2>/dev/null)" || return 1
   [ -n "$want" ] || return 1
+  changed="$(git -C "$repo" diff-tree -r --no-renames --name-only "$mb" "$base" 2>/dev/null)" || return 1
+  if grep -qvxFf <(printf '%s\n' "$changed") <<<"$(cut -f2- <<<"$want")"; then return 1; fi
   while IFS= read -r c; do
     [ -n "$c" ] || continue
     parent="$(git -C "$repo" rev-parse -q --verify "$c^1^{commit}" 2>/dev/null)" || continue
@@ -177,6 +182,13 @@ is_generated_envrc() {
   printf 'use_tech\n' | cmp -s - "$path"
 }
 
+is_maven_target() {
+  local wt="$1" rel="${2%/}"
+  case "$rel" in target|*/target) ;; *) return 1 ;; esac
+  [ -d "$wt/$rel" ] && [ ! -L "$wt/$rel" ] || return 1
+  git -C "$wt" ls-files --error-unmatch -- "${rel%target}pom.xml" >/dev/null 2>&1
+}
+
 state_reason=""
 
 # 0: clean / only verified disposable ignored files
@@ -202,7 +214,8 @@ local_state() {
     case "$line" in
       '!! '*)
         rel="${line#!! }"
-        if is_managed_link "$wt" "$root" "$rel" || is_generated_envrc "$wt" "$rel"; then
+        if is_managed_link "$wt" "$root" "$rel" || is_generated_envrc "$wt" "$rel" ||
+          is_maven_target "$wt" "$rel"; then
           continue
         fi
         state_reason="unknown ignored files"
@@ -266,8 +279,9 @@ remove_worktree() {
   if ! advertised="$(git -C "$repo" ls-remote --exit-code origin "$remote_ref" 2>/dev/null)" ||
      ! base_tip="$(git -C "$repo" rev-parse -q --verify "refs/remotes/$base^{commit}" 2>/dev/null)" ||
      [ "$advertised" != "$base_tip"$'\t'"$remote_ref" ] ||
-     ! git -C "$repo" merge-base --is-ancestor "$tip" "$base_tip" 2>/dev/null; then
-    say "  kept $wt [$branch] (could not confirm current remote ancestry)"
+     ! { git -C "$repo" merge-base --is-ancestor "$tip" "$base_tip" 2>/dev/null ||
+         strict_squash_match "$repo" "$base_tip" "$tip"; }; then
+    say "  kept $wt [$branch] (could not confirm the merge on the current remote)"
     return 0
   fi
   if [ -z "$apply" ]; then
@@ -463,26 +477,27 @@ for repo in "${repos[@]}"; do
                 if [ -z "$count_ok" ] || [ -z "$ahead" ]; then
                   say "  kept $wt [$branch] (could not compare with remote bases)"
                 else
-                  merged_base=""
+                  merged_base="" how=merged
                   for b in "${bases[@]}"; do
                     if git -C "$repo" merge-base --is-ancestor "$tip" "refs/remotes/$b" 2>/dev/null; then
                       merged_base="$b"
                       break
                     fi
                   done
+                  if [ -z "$merged_base" ] && strict_squash_match "$repo" "refs/remotes/$base" "$tip"; then
+                    merged_base="$base" how=squash-merged
+                  fi
                   if [ -n "$merged_base" ]; then
                     if ! last="$(last_activity "$wt" "$repo" "$tip")"; then
                       say "  kept $wt [$branch] (could not read activity time)"
                     else
                       idle=$(( (now - last) / 86400 ))
                       if [ "$idle" -ge "$idle_days" ]; then
-                        remove_worktree "$repo" "$main_root" "$wt" "$branch" "$tip" "$merged_base" "merged into $merged_base, idle ${idle}d"
+                        remove_worktree "$repo" "$main_root" "$wt" "$branch" "$tip" "$merged_base" "$how into $merged_base, idle ${idle}d"
                       else
-                        say "  kept $wt [$branch] (merged into $merged_base, idle ${idle}d < ${idle_days}d)"
+                        say "  kept $wt [$branch] ($how into $merged_base, idle ${idle}d < ${idle_days}d)"
                       fi
                     fi
-                  elif strict_squash_match "$repo" "refs/remotes/$base" "$tip"; then
-                    say "  kept $wt [$branch] (squash-only match in $base; advisory, not removed)"
                   else
                     say "  kept $wt [$branch] ($ahead commit$([ "$ahead" -eq 1 ] || echo s) not in $base)"
                   fi
