@@ -12,7 +12,8 @@ need to be a Git repository.
   `docs/<project>/superpowers/specs/`, never a checkout's `docs/superpowers/`.
   This user preference overrides skill path/commit defaults; planning documents
   are not staged or committed unless explicitly requested. OpenCode loads the
-  Nix-managed `~/ai/instructions/planning.md` on both home and work machines.
+  Nix-managed `~/ai/instructions/planning.md` on both home and work machines;
+  Claude Code gets the same text as `~/.claude/rules/planning.md`.
 - `instructions/`: shared guidance fragments, read only when explicitly referenced
   or linked from a project's instructions. This README describes the layout.
 - `models/`: local model downloads and caches; not agent memory.

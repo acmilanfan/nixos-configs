@@ -203,22 +203,26 @@ let
     };
     permissions = {
       allow = [ "Bash(mkdir:*)" ];
+      # `//` anchors at the filesystem root: `./` covers only the folder a
+      # session starts in, and most work happens in repos outside it.
       deny = [
-        "Read(./.env)"
-        "Read(./.env.*)"
+        "Read(//**/.env)"
+        "Read(//**/.env.*)"
         "Read(./secrets/**)"
-        "Read(~/.aws/**)"
-        "Read(~/.zshrc)"
-        "Read(~/.bashrc)"
         "Bash(npm:*)"
         "Bash(npx:*)"
-      ];
+        # Production Jenkins administration; builds, approvals and stops stay.
+        "mcp__*-prod-jenkins__run_groovy_script"
+        "mcp__*-prod-jenkins__set_item_config"
+        "mcp__*-prod-jenkins__set_node_config"
+      ] ++ map (path: "Read(${path})") (import ./agent-secret-paths.nix);
       ask = [ ];
     };
     model = "opus";
     theme = "custom:nightfox";
     # Per-model effort, as written by `/effort` (keyed by full model id).
     modelSettings = {
+      "claude-opus-5-6".effortLevel = "high";
       "claude-opus-5-5".effortLevel = "high";
       "claude-sonnet-5-5".effortLevel = "high";
       "claude-sonnet-5".effortLevel = "high";

@@ -369,11 +369,10 @@ let
       };
       # Public host, but OAuth login is required on first use
       # (`opencode auth login` or in-session prompt) — see plan verification.
-      # The old /v1/sse endpoint is deprecated after 30 June 2026; using the
-      # streamable-HTTP /v1/mcp endpoint instead.
+      # /v1/mcp is removed on 2027-03-01.
       atlassian = {
         type = "remote";
-        url = "https://mcp.atlassian.com/v1/mcp";
+        url = "https://mcp.atlassian.com/v2/mcp";
       };
       sonarqube = {
         type = "local";
@@ -405,22 +404,16 @@ let
     permission = {
       external_directory = "ask";
       execute = "ask";
-      read = {
-        ".env" = "deny";
-        ".env.*" = "deny";
+      # Credentials a (possibly Telegram-driven) session must never read,
+      # even after an external_directory approval.
+      read = builtins.listToAttrs (map (name: { inherit name; value = "deny"; })
+        (import ./agent-secret-paths.nix)) // {
+        # V2 matches the whole path and `*` crosses `/`: a bare ".env" would
+        # only match the one in the workspace root.
+        "*.env" = "deny";
+        "*.env.*" = "deny";
+        "*.env.example" = "allow";
         "secrets/**" = "deny";
-        "~/.aws/**" = "deny";
-        "~/.zshrc" = "deny";
-        "~/.bashrc" = "deny";
-        # Credentials a (possibly Telegram-driven) session must never read,
-        # even after an external_directory approval.
-        "~/.ssh/**" = "deny";
-        "~/.gnupg/**" = "deny";
-        "~/.config/sops-nix/**" = "deny";
-        "~/.config/opencode/service.json" = "deny";
-        "~/.local/state/opencode/service.json" = "deny";
-        "~/.local/share/opencode/auth.json" = "deny";
-        "~/.local/share/opencode/mcp-auth.json" = "deny";
         "${if pkgs.stdenv.hostPlatform.isDarwin then "~/Library/Application Support" else "~/.config"}/opencode-telegram-bot/**" = "deny";
       };
       bash = {
@@ -1656,6 +1649,10 @@ EOF
       security and rollout guides) may stay in the repository. Do not move it merely
       because this rule relocates Superpowers plans/specs.
   '';
+
+  # Claude Code loads every file in ~/.claude/rules; opencode gets the same text
+  # through `instructions`.
+  home.file.".claude/rules/planning.md".text = config.home.file."ai/instructions/planning.md".text;
 
   # Note: agentConverter is a bare writers.writePython3 script (a file, not a
   # package with bin/), so it's invoked directly by path from the activation
