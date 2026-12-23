@@ -94,7 +94,8 @@ in
       tg2kobo
       yazi
 
-      (pass.withExtensions (exts: [ exts.pass-otp ]))
+      # Use the overlayed pass-otp so its accountname patch applies.
+      (pass.withExtensions (_: [ pkgs.passExtensions.pass-otp ]))
       gnupg
       pinentry_mac
       # Nvim scratchpad: bare `nvim` (not a store path) so the configured

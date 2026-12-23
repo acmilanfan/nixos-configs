@@ -16,8 +16,8 @@ in
   home.packages = [
     pkgs.quickshell
     quickshellShell
-    pkgs.pass
-    pkgs.passExtensions.pass-otp
+    # Use the overlayed pass-otp inside the pass wrapper so the extension loads.
+    (pkgs.pass.withExtensions (_: [ pkgs.passExtensions.pass-otp ]))
     unstable.nwg-dock-hyprland
     pkgs.xournalpp
   ];

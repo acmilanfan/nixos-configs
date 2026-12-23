@@ -411,6 +411,17 @@
           assert nixpkgs.lib.all (host: host.system.drvPath != "") (builtins.attrValues self.darwinConfigurations);
           pkgs.runCommand "darwin-evaluation" { } "touch $out";
 
+        # pass-otp rejects otpauth labels without an issuer:account colon.
+        pass-otp-tests = pkgs.runCommand "pass-otp-tests" { } ''
+          export HOME="$TMPDIR"
+          pass=${pkgs.pass.withExtensions (_: [ pkgs.passExtensions.pass-otp ])}/bin/pass
+          "$pass" otp validate 'otpauth://totp/alice@example.com?secret=JBSWY3DPEHPK3PXP'
+          "$pass" otp validate 'otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP'
+          "$pass" otp validate 'otpauth://totp/Example:alice@example.com:443?secret=JBSWY3DPEHPK3PXP'
+          ! "$pass" otp validate 'otpauth://totp/?secret=JBSWY3DPEHPK3PXP'
+          touch "$out"
+        '';
+
         opencode-tests = pkgs.runCommand "opencode-tests" {
           nativeBuildInputs = with pkgs; [ bash jq nodejs_22 ];
           OPENCODE_TEST_CLI_ACTIVATION = pkgs.writeText "cli-activation.sh" activation.opencodeCliSettings.data;

@@ -45,6 +45,18 @@ final: prev: {
     '';
   });
 
+  # pass-otp's label regex leaves BASH_REMATCH[4] empty for bare labels such as
+  # otpauth://totp/alice@example.com, so `pass otp` dies "missing accountname".
+  # Make the inner capture non-optional; group numbering is unchanged.
+  passExtensions = prev.passExtensions // {
+    pass-otp = prev.passExtensions.pass-otp.overrideAttrs (old: {
+      patchPhase = (old.patchPhase or "") + ''
+        substituteInPlace otp.bash \
+          --replace-fail '(([^:?]+)?(:([^:?]*))?)' '(([^:?]*)(:([^:?]*))?)'
+      '';
+    });
+  };
+
   syncmon = final.callPackage ./pkgs/syncmon.nix { };
 
   tg2kobo = final.callPackage ./pkgs/tg2kobo.nix { };
