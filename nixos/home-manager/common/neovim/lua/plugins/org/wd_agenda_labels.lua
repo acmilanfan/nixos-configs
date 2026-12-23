@@ -332,11 +332,21 @@ local function decorate_lines(bufnr, lines, cache)
         local available = window_width - content_width - tags_width - 2
         local chunks = build_chunks(cache.items[wd_id], available)
         if chunks then
+          local label_width = 0
+          for _, chunk in ipairs(chunks) do
+            label_width = label_width + display_width(chunk[1])
+          end
+          -- Anchor the label column just before the right-aligned Org tags by
+          -- padding after the title (eol extmark avoids right_align stacking).
+          local target_start = window_width - tags_width - 2 - label_width
+          local prefix = target_start - content_width - 1
+          if prefix > 0 then
+            table.insert(chunks, 1, { string.rep(" ", prefix), "Normal" })
+          end
           pcall(vim.api.nvim_buf_set_extmark, bufnr, namespace, row - 1, 0, {
             virt_text = chunks,
             virt_text_pos = "eol",
             hl_mode = "combine",
-            priority = 100,
           })
         end
       end

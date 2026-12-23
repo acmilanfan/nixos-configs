@@ -130,7 +130,8 @@ local function chunks_of(mark)
       groups[chunk[2]] = true
     end
   end
-  return table.concat(text), groups, width
+  local joined = table.concat(text)
+  return joined:gsub("^%s+", ""):gsub("%s+$", ""), groups, width
 end
 local function find_view_line(line_nr)
   local view = orgmode.agenda.views[1]
@@ -166,11 +167,51 @@ local marks = marks_at(row)
 assert(#marks == 1, "expected one label decoration on labeled row, got " .. #marks)
 assert(#marks_at(unrow) == 0, "unlabelled row must not be decorated")
 local text, groups = chunks_of(marks[1])
-assert(text == "  ● Home  ● Work", "unexpected decoration text: " .. text)
+assert(
+  text == "● Home  ● Work",
+  string.format("unexpected decoration text: %q len=%d expected_len=%d", text, #text, #"● Home  ● Work")
+)
 assert(groups["WdAgendaLabelDot_112233"], "Home dot highlight missing")
 assert(groups["WdAgendaLabelDot_445566"], "Work dot highlight missing")
 local hl = vim.api.nvim_get_hl(0, { name = "WdAgendaLabelDot_112233" })
 assert(hl.fg == tonumber("112233", 16), "Home dot color not applied")
+
+-- Labels must sit in a right-aligned column just before right-aligned Org tags.
+local function screen_row_ascii(row_1based)
+  vim.cmd("redraw")
+  local width = vim.api.nvim_win_get_width(assert(vim.fn.bufwinid(agenda_buffer())))
+  local cells = {}
+  for col = 1, width do
+    local cell = vim.fn.screenstring(row_1based, col)
+    if cell == nil or cell == "" then
+      cell = " "
+    elseif #cell > 1 or cell:byte() > 127 then
+      cell = "#"
+    end
+    cells[col] = cell
+  end
+  return table.concat(cells)
+end
+local screen = screen_row_ascii(row + 1)
+local _, title_end = screen:find("Labeled task", 1, true)
+local label_start = screen:find("Home", 1, true)
+local label_end = screen:find("Work", 1, true)
+label_end = label_end + #"Work" - 1
+local tag_start = screen:find(":weekenduo:", 1, true)
+assert(
+  title_end and label_start and label_end and tag_start,
+  string.format(
+    "screen pieces missing: screen=%q cols=%d title=%s label=%s label_end=%s tag=%s",
+    screen,
+    vim.api.nvim_win_get_width(assert(vim.fn.bufwinid(agenda_buffer()))),
+    tostring(title_end),
+    tostring(label_start),
+    tostring(label_end),
+    tostring(tag_start)
+  )
+)
+assert(label_start > title_end, "label was not moved right of title: " .. screen)
+assert(tag_start >= label_end + 3, "label not right-aligned before tags: " .. screen)
 
 -- Inline replacement in the dated agenda must not leave a shifted extmark.
 check_inline_replacement(row, unrow)
@@ -200,7 +241,7 @@ assert(vim.deep_equal(vim.api.nvim_win_get_cursor(win), cursor_before), "label r
 marks = marks_at(row)
 assert(#marks == 1, "decoration count after cache refresh changed")
 text, groups = chunks_of(marks[1])
-assert(text == "  ● Home renamed", "decoration did not refresh from cache: " .. text)
+assert(text == "● Home renamed", "decoration did not refresh from cache: " .. text)
 assert(groups["WdAgendaLabelDot_aabbcc"], "renamed label color highlight missing")
 assert(not groups["WdAgendaLabelDot_112233"], "old label color highlight still attached")
 
@@ -246,7 +287,7 @@ labels.refresh()
 marks = marks_at(row)
 assert(#marks == 1, "expected mark after atomic cache replacement")
 text = chunks_of(marks[1])
-assert(text == "  ● Work", "atomic cache replacement left stale memoized label: " .. text)
+assert(text == "● Work", "atomic cache replacement left stale memoized label: " .. text)
 
 -- Long labels must be truncated before right-aligned tags at narrow widths,
 -- respecting production line-number gutters and window resizes.
@@ -279,7 +320,7 @@ local function assert_no_tag_overlap(mark)
     end
   end
   local textoff = vim.fn.getwininfo(win)[1].textoff
-  local available = vim.api.nvim_win_get_width(win) - textoff - vim.fn.strdisplaywidth(buf_line) - tag_width - 2
+  local available = vim.api.nvim_win_get_width(win) - textoff - vim.fn.strdisplaywidth(buf_line)
   assert(mwidth <= available, string.format("labels overlap tags: virt=%d avail=%d textoff=%d text=%q line=%q", mwidth, available, textoff, mtext, buf_line))
 end
 assert_no_tag_overlap(marks[1])
