@@ -411,14 +411,17 @@
           assert nixpkgs.lib.all (host: host.system.drvPath != "") (builtins.attrValues self.darwinConfigurations);
           pkgs.runCommand "darwin-evaluation" { } "touch $out";
 
-        # pass-otp rejects otpauth labels without an issuer:account colon.
+        # Accept bare and issuer-prefixed accounts, but reject an empty label.
         pass-otp-tests = pkgs.runCommand "pass-otp-tests" { } ''
           export HOME="$TMPDIR"
           pass=${pkgs.pass.withExtensions (_: [ pkgs.passExtensions.pass-otp ])}/bin/pass
           "$pass" otp validate 'otpauth://totp/alice@example.com?secret=JBSWY3DPEHPK3PXP'
           "$pass" otp validate 'otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP'
           "$pass" otp validate 'otpauth://totp/Example:alice@example.com:443?secret=JBSWY3DPEHPK3PXP'
-          ! "$pass" otp validate 'otpauth://totp/?secret=JBSWY3DPEHPK3PXP'
+          if "$pass" otp validate 'otpauth://totp/?secret=JBSWY3DPEHPK3PXP'; then
+            echo "pass-otp unexpectedly accepted an empty account label" >&2
+            exit 1
+          fi
           touch "$out"
         '';
 

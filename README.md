@@ -22,7 +22,7 @@ and convention reference.
 - Keep credentials in the encrypted `secrets/` submodule and never interpolate
   them into Nix strings; see [`AGENTS.md`](AGENTS.md#key-components--configurations).
 - Closed-lid macOS operation and battery implications:
-  [`AGENTS.md`](AGENTS.md#closed-lid-operation-on-macos).
+  [`darwin/AGENTS.md`](darwin/AGENTS.md#closed-lid-operation-on-macos).
 - Remote access availability, security, and rollback:
   [`docs/remote-access.md`](docs/remote-access.md#availability-security-and-rollback).
 - XREAL lid-closed wake on `mac-home`: [`docs/xreal-wake.md`](docs/xreal-wake.md).
@@ -32,7 +32,7 @@ and convention reference.
 - Configuration rollback: `sudo nixos-rebuild switch --rollback` on NixOS, or
   `sudo darwin-rebuild --rollback` on macOS. Pinned Homebrew definitions are not
   an exact installed-state rollback; see
-  [`AGENTS.md`](AGENTS.md#homebrew-updates-macos).
+  [`darwin/AGENTS.md`](darwin/AGENTS.md#homebrew-updates-macos).
 
 ## Tests
 
@@ -41,6 +41,7 @@ runs the Darwin checks (add `--no-build` to evaluate without building):
 
 - `darwin-evaluation` — evaluates both Mac configurations without building them.
 - `opencode-tests` — OpenCode Node test suites.
+- `pass-otp-tests` — accepts bare and issuer-prefixed accounts and rejects empty labels.
 - `script-tests` — stubbed shell suites for macOS-side scripts.
 
 Build one directly with `nix build --no-link --no-write-lock-file .#checks.aarch64-darwin.script-tests`
