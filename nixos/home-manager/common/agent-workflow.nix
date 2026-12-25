@@ -11,6 +11,12 @@ let
   inherit (pkgs.stdenv.hostPlatform) isDarwin isLinux;
   home = config.home.homeDirectory;
 
+  aiWorkspace = pkgs.writeShellApplication {
+    name = "ai-workspace";
+    runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.gnutar pkgs.gzip ];
+    text = lib.readFile ./scripts/ai-workspace;
+  };
+
   wtPrune = pkgs.writeShellApplication {
     name = "wt-prune";
     runtimeInputs = [ pkgs.git ];
@@ -61,7 +67,7 @@ let
   cleanupLog = "${home}/Library/Logs/agent-cleanup.log";
 in
 {
-  home.packages = [ wtPrune wtNew prWatch aiBranchName agentSend ];
+  home.packages = [ wtPrune wtNew prWatch aiBranchName agentSend aiWorkspace ];
 
   home.file = lib.listToAttrs (map (name: {
     name = ".claude/skills/${name}";

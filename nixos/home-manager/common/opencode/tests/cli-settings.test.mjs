@@ -10,11 +10,11 @@ const execute = promisify(execFile);
 // Use the actual Nix-evaluated activation, not a duplicate of its shell logic.
 const activation = process.env.OPENCODE_TEST_CLI_ACTIVATION;
 const options = { skip: !activation && "Set OPENCODE_TEST_CLI_ACTIVATION to the evaluated activation script" };
-const artifacts = join(homedir(), "ai/artifacts/nixos-configs/opencode-cli-tests");
+const scratch = join(homedir(), "ai/scratch/nixos-configs/opencode-cli-tests");
 
 async function fixture() {
-  await mkdir(artifacts, { recursive: true });
-  const home = await mkdtemp(join(artifacts, "settings-"));
+  await mkdir(scratch, { recursive: true });
+  const home = await mkdtemp(join(scratch, "settings-"));
   const directory = join(home, ".config/opencode");
   await mkdir(directory, { recursive: true });
   const config = join(directory, "cli.json");

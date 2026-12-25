@@ -9,15 +9,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const execute = promisify(execFile);
-const artifacts = join(homedir(), "ai/artifacts/nixos-configs/context7-tests");
+const scratch = join(homedir(), "ai/scratch/nixos-configs/context7-tests");
 const ciphertext = "context7:\n  apiKey: ENC[fixture]\n";
 const generation = createHash("sha256").update(ciphertext).digest("hex");
 const runHelper = 'run() { if [[ -v DRY_RUN ]]; then echo "$@"; else "$@"; fi; };\n';
 let data;
 
 before(async () => {
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(join(artifacts, "evaluation-"));
+  await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(join(scratch, "evaluation-"));
   const secrets = join(root, "secrets.yaml");
   await writeFile(secrets, ciphertext);
   const result = await execute("nix", ["eval", "--impure", "--json", "--file",
@@ -27,7 +27,7 @@ before(async () => {
 });
 
 async function fixture() {
-  const home = await mkdtemp(join(artifacts, "activation-"));
+  const home = await mkdtemp(join(scratch, "activation-"));
   for (const [directory, marker, key] of [
     ["previous", "previous-generation", "previous-context7-secret"],
     ["next", generation, "current-context7-secret"],

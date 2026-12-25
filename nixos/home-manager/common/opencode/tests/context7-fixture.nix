@@ -46,7 +46,11 @@ let
     else "@SECRET:${key}@";
 
   config = {
-    home = { inherit username; homeDirectory = "/fixture"; };
+    home = {
+      inherit username;
+      homeDirectory = "/fixture";
+      file = opencode.home.file;
+    };
     customSops = { enable = true; secretsFile = /. + secretsFile; };
     ai-agents = { extraTrustedWorkspaces = [ ]; antigravity.remoteControl = false; };
     sops = {
@@ -97,6 +101,15 @@ in {
   generationTemplate = generation;
   workCredentials = workMcp.credentials;
   opencodeActivation = opencode.home.activation.opencodeSettings.data;
+  workspaceActivation = activation opencode "opencodeWorkspace";
+  workspaceOrder = map (entry: entry.name) (lib.hm.dag.topoSort {
+    writeBoundary = lib.hm.dag.entryAnywhere "";
+    linkGeneration = lib.hm.dag.entryAfter [ "writeBoundary" ] "";
+    inherit (opencode.home.activation) opencodeWorkspace;
+  }).result;
+  workspaceRules = map (path: opencode.home.file.${path}.text or null) [
+    "ai/instructions/planning.md" ".claude/rules/planning.md" ".gemini/AGENTS.md"
+  ];
   opencodeCliActivation = opencode.home.activation.opencodeCliSettings.data;
   opencodeWorkAssetsActivation = activation opencode "opencodeWorkAssets";
   claudeSettingsActivation = agents.home.activation.claudeSettings.data;

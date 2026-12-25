@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const execute = promisify(execFile);
-const artifacts = join(homedir(), "ai/artifacts/nixos-configs/mac-shared-audit/activation-safety");
+const scratch = join(homedir(), "ai/scratch/nixos-configs/activation-safety");
 const fixturePath = fileURLToPath(new URL("./context7-fixture.nix", import.meta.url));
 const runHelper = 'run() { if [[ -v DRY_RUN ]]; then echo "$@"; else "$@"; fi; };\n';
 const ciphertext = "context7:\n  apiKey: ENC[fixture]\n";
@@ -29,8 +29,8 @@ let workData;
 let generation;
 
 before(async () => {
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(join(artifacts, "evaluation-"));
+  await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(join(scratch, "evaluation-"));
   const secretsFile = join(root, "secrets.yaml");
   await writeFile(secretsFile, ciphertext);
   const evaluate = async (username) => {
@@ -46,7 +46,7 @@ before(async () => {
 });
 
 async function tempHome(prefix) {
-  return mkdtemp(join(artifacts, prefix));
+  return mkdtemp(join(scratch, prefix));
 }
 
 async function writeSecretFiles(home, values) {
@@ -72,6 +72,71 @@ async function runActivation(script, home, { env = {}, dryRun = false } = {}) {
     timeout: 10000,
   });
 }
+
+test("workspace activation protects existing notes, creates private scratch, and respects dry-run", async () => {
+  const home = await tempHome("workspace-");
+  const root = join(home, "ai");
+  const script = homeData.workspaceActivation;
+  await runActivation(script, home, { dryRun: true });
+  assert.deepEqual(await readdir(home), []);
+  await mkdir(join(root, "docs"), { recursive: true });
+  await chmod(root, 0o755);
+  await chmod(join(root, "docs"), 0o755);
+  await writeFile(join(root, "docs/README.md"), "user index");
+  await runActivation(script, home);
+  await runActivation(script, home);
+  for (const dir of ["", "docs", "artifacts", "scratch"]) {
+    assert.equal((await stat(join(root, dir))).mode & 0o777, 0o700, dir || "ai");
+  }
+  assert.equal(await readFile(join(root, "docs/README.md"), "utf8"), "user index");
+});
+
+test("workspace validation runs before Home Manager links instructions", () => {
+  for (const data of [homeData, workData]) {
+    assert.deepEqual(data.workspaceOrder, ["writeBoundary", "opencodeWorkspace", "linkGeneration"]);
+  }
+});
+
+test("workspace activation refuses linked private directories without changing their targets", async () => {
+  for (const dir of ["ai", "ai/docs", "ai/artifacts", "ai/scratch", "ai/instructions"]) {
+    const home = await tempHome("workspace-link-");
+    const target = await tempHome("unrelated-");
+    await chmod(target, 0o755);
+    await mkdir(dirname(join(home, dir)), { recursive: true });
+    await symlink(target, join(home, dir));
+    await assert.rejects(runActivation(workData.workspaceActivation, home));
+    assert.equal((await stat(target)).mode & 0o777, 0o755);
+    assert.deepEqual(await readdir(target), []);
+  }
+});
+
+test("a directory moved during activation cannot redirect chmod to another directory", async () => {
+  const home = await tempHome("workspace-move-");
+  const target = join(home, "unrelated");
+  await mkdir(target);
+  await chmod(target, 0o755);
+  const command = `
+    chmod() {
+      if [[ ! -e "$HOME/original" ]]; then
+        mv "$HOME/ai" "$HOME/original"
+        ln -s "$HOME/unrelated" "$HOME/ai"
+      fi
+      command chmod "$@"
+    }
+  `;
+  await assert.rejects(runActivation(command + homeData.workspaceActivation, home));
+  assert.ok((await stat(join(home, "original"))).isDirectory());
+  assert.equal((await stat(target)).mode & 0o777, 0o755);
+  assert.deepEqual(await readdir(target), []);
+});
+
+test("both profiles give all three clients the same workspace policy", () => {
+  for (const { workspaceRules: [source, claude, gemini] } of [homeData, workData]) {
+    assert.ok(source);
+    assert.equal(claude, source);
+    assert.equal(gemini, source);
+  }
+});
 
 function parseLines(stdout) {
   return Object.fromEntries(stdout.trim().split("\n").map((line) => {

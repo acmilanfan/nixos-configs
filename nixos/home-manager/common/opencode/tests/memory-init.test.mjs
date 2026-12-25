@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url";
 
 const execute = promisify(execFile);
 const initializer = fileURLToPath(new URL("../memory-init.sh", import.meta.url));
-const artifacts = join(homedir(), "ai/artifacts/nixos-configs/opencode-memory-tests");
+const scratch = join(homedir(), "ai/scratch/nixos-configs/opencode-memory-tests");
 
 async function fixture() {
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(join(artifacts, "seed-"));
+  await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(join(scratch, "seed-"));
   const seeds = join(root, "seeds");
   const memory = join(root, "memory");
   await mkdir(seeds);

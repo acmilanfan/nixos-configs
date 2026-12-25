@@ -1,24 +1,68 @@
 # AI workspace and memory
 
-`~/ai` is an archive, not an automatically loaded memory database. It does not
-need to be a Git repository.
+Start with `~/ai/docs/README.md` or the relevant project index when resuming.
+Use the main checkout's name for `<project>` across linked worktrees. Check
+`git worktree list --porcelain` if the canonical checkout is unclear. Never
+infer the repo by splitting a hyphenated worktree name. Use a task name or
+date below the project to keep concurrent work separate.
 
 - `projects/`: throwaway scratch clones only. Real projects stay in their normal
   directories or `wt-new` worktree siblings.
 - `docs/<project>/`: research, design notes, and detailed handoffs that should
-  survive removing a worktree. Include verified state, remaining work, and links
-  to evidence; do not copy the entire transcript.
+  survive removing a worktree. Use `research/` for investigations and `handoffs/`
+  for verified state, revision, remaining work and links to evidence. Keep
+  `README.md` short: active work, decisions, open issues and useful links.
   Superpowers plans/specs belong in `docs/<project>/superpowers/plans/` and
   `docs/<project>/superpowers/specs/`, never a checkout's `docs/superpowers/`.
   This user preference overrides skill path/commit defaults; planning documents
   are not staged or committed unless explicitly requested. OpenCode loads the
   Nix-managed `~/ai/instructions/planning.md` on both home and work machines;
-  Claude Code gets the same text as `~/.claude/rules/planning.md`.
+  Claude Code gets the same text as `~/.claude/rules/planning.md` and
+  Antigravity as `~/.gemini/AGENTS.md`.
 - `instructions/`: shared guidance fragments, read only when explicitly referenced
   or linked from a project's instructions. This README describes the layout.
 - `models/`: local model downloads and caches; not agent memory.
-- `artifacts/<project>/`: logs, benchmarks, transcripts, and debug output. Keep
-  these out of Git and link to useful evidence rather than loading whole logs.
+- `artifacts/<project>/<task>/`: reports, logs, patches and diagnostic evidence.
+  Redact credentials and keep raw output out of Git. Review logs and recordings
+  after 90 days; retain unique evidence and anything linked from a handoff.
+- `scratch/<project>/<task>/`: disposable test homes, dependency caches and
+  build outputs. Save summaries and reproduction steps in artifacts first.
+  Add `.keep` to protect an ongoing investigation from the review list.
+
+## Maintenance
+
+Home Manager keeps `~/ai`, `docs/`, `artifacts/` and `scratch/` owner-only
+(0700). It refuses symlinks at those paths. The index files remain user-owned.
+
+- `ai-workspace report` lists artifact sizes and scratch tasks without any
+  modifications in 30 days. It skips linked task roots, `.keep` and `.git`.
+  Nothing is deleted. Check for active sessions and unique files before cleanup.
+- `ai-workspace backup` writes separate `docs.tar.gz` and `memory.tar.gz`
+  archives and `SHA256SUMS` to a new private `~/ai-backups/` directory. It
+  includes global OpenCode memory, the home workspace, `~/org`, immediate
+  projects under `~/Projects`, `~/IdeaProjects`, `~/Work/IdeaProjects`,
+  `~/configs` and `~/org`, and standard OpenCode worktrees. Check custom
+  workspace locations separately. Archive symlinks are stored as links.
+  Run before reorganizing notes or deleting worktrees. There is no automatic
+  expiry, remote upload or protection from loss of the disk.
+- To restore, run `sha256sum -c SHA256SUMS` inside the snapshot, extract with
+  `tar -xzf docs.tar.gz -C <empty-private-directory>` (likewise for memory),
+  and compare the home-relative paths before copying selected files back.
+  A snapshot without a valid checksum file is incomplete.
+
+## Choosing and measuring agents
+
+Use Build for coding. For a short question or review, give the scope and ask
+for findings only. For a smaller prompt the existing `local` profile omits
+the Superpowers bootstrap, web and delegation; check the selected model first.
+It still permits editing and MCP subject to permissions. `research` is for
+web-only work. Keep hybrid opt-in: `/hybrid` explicitly selects its lead model.
+
+For a comparison, use matching tasks on the same revision and lead model.
+Record elapsed working time, input/output and cache tokens including child
+sessions, correction rounds, and independently verified acceptance checks.
+Save a small table under the project's artifacts. Session update timestamps
+include idle time; historical usage alone cannot establish correctness or speed.
 
 ## OpenCode memory
 

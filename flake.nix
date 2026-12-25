@@ -463,6 +463,7 @@
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \
             nixos/home-manager/common/scripts/tests/prefetch-wd-org-sync.test.sh \
             nixos/home-manager/common/scripts/tests/ai-agent-list.test.sh \
+            nixos/home-manager/common/scripts/tests/ai-workspace.test.sh \
             nixos/home-manager/common/scripts/tests/hypr-focus-other-monitor.test.sh \
             nixos/common/scripts/tests/glasses-profile.test.sh \
             nixos/common/scripts/tests/glasses-mode.test.sh \

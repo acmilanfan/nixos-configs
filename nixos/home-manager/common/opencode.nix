@@ -1411,8 +1411,6 @@ print("model_settings: default=%s" % want)
   workAssetsDir = "$HOME/.cache/opencode-work-assets";
   superpowersDir = "$HOME/.cache/opencode-superpowers";
 
-  aiWorkspaceDirs = [ "projects" "docs" "instructions" "models" "artifacts" ];
-
   opencodeSettingsJson = builtins.toJSON opencodeSettings;
 in
 {
@@ -1622,12 +1620,6 @@ EOF
       - Local model providers (`omlx`, `mtplx`, `ollama`, `ds4`) are
         on-demand: run `ai-models` (or the specific `serve-*` script)
         first, then select the provider.
-      - Real project work happens in-place (project root, or a `wt-new`
-        worktree sibling) — never stage it under `~/ai/projects/`.
-      - Write scratch/debug output (logs, transcripts, one-off dumps) to
-        `~/ai/artifacts/<project-name>/` instead of the repo working tree or
-        `/tmp`, so it survives past the session. See `~/ai/instructions/README.md`
-        for the full folder convention.
       - Maintain small memory blocks with the memory tools when there is a
         durable preference, verified recurring fix, or useful handoff pointer.
         Keep project/company details out of global memory, never store secrets,
@@ -1645,28 +1637,26 @@ EOF
   # Shared by home and work: user storage preferences override skill defaults.
   # Keep this separate from the pinned upstream skills so updates cannot erase it.
   home.file."ai/instructions/planning.md".text = ''
-    # Planning document storage — user preference
+    # Workspace preferences (override skill defaults)
 
-    These user preferences override skill defaults for document paths and commits.
-
-    - Save all Superpowers plans and specs outside project checkouts under
-      `~/ai/docs/<project-name>/superpowers/plans/` and
-      `~/ai/docs/<project-name>/superpowers/specs/` respectively.
-    - Do not create repository-local `docs/superpowers/`, copies, or symlinks back
-      to the archive. This applies even when a skill names that path explicitly.
-    - Do not stage or commit these planning documents, or require a planning-only
-      commit before implementation, unless the user explicitly requests otherwise.
-      Ask for design/plan approval using the external archive path instead.
-    - Preserve existing archive files; use a distinct task path rather than
-      overwriting another plan. Move existing repository documents only with approval.
-    - Normal maintained project documentation (setup, architecture, integration,
-      security and rollout guides) may stay in the repository. Do not move it merely
-      because this rule relocates Superpowers plans/specs.
+    - Work in the checkout or a sibling worktree. Use the main repo's name
+      across worktrees: `git rev-parse --path-format=absolute --git-common-dir`
+      normally points to its `.git`. For nonstandard layouts check the main checkout.
+    - Keep Superpowers plans/specs only in `~/ai/docs/<repo>/superpowers/{plans,specs}/`.
+      Use unique paths for approval. No checkout copies, symlinks, staging or commits
+      unless explicitly requested. Preserve existing files; ask before moving repo docs.
+      Keep maintained operational docs in the repo.
+    - For continuity consult `~/ai/docs/<repo>/README.md` as needed. Link durable
+      handoffs there. Save evidence in `~/ai/artifacts/<repo>/<task>/`, disposable
+      test homes, builds and caches in `~/ai/scratch/<repo>/<task>/`.
+    - Keep simple questions and read-only reviews focused. Skip implementation
+      planning for these. Use the full workflow for substantive changes.
   '';
 
   # Claude Code loads every file in ~/.claude/rules; opencode gets the same text
   # through `instructions`.
   home.file.".claude/rules/planning.md".text = config.home.file."ai/instructions/planning.md".text;
+  home.file.".gemini/AGENTS.md".text = config.home.file."ai/instructions/planning.md".text;
 
   # Note: agentConverter is a bare writers.writePython3 script (a file, not a
   # package with bin/), so it's invoked directly by path from the activation
@@ -1695,9 +1685,29 @@ EOF
     ocNemotron
   ];
 
-  # Workspace + opencode asset directories always exist, reproducibly.
-  home.activation.opencodeWorkspace = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    run mkdir -p ${lib.concatStringsSep " " (map (d: "$HOME/ai/${d}") aiWorkspaceDirs)}
+  # Validate the archive before Home Manager links its instruction files.
+  home.activation.opencodeWorkspace = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+    (
+      cd -P "$HOME"
+      homeRoot=$PWD
+      for dir in ai ai/docs ai/artifacts ai/scratch ai/instructions; do
+        if [[ -L "$dir" || ( -e "$dir" && ( ! -d "$dir" || ! -O "$dir" ) ) ]]; then
+          echo "Expected an owned, unlinked directory: $HOME/$dir" >&2
+          exit 1
+        fi
+        run mkdir -p -m 700 "$dir"
+        if [[ ! -v DRY_RUN ]]; then
+          # Pin the directory as cwd, so a rename cannot redirect chmod.
+          (
+            cd -P "$dir"
+            [[ "$PWD" == "$homeRoot/$dir" && -O . ]] || exit 1
+            chmod 700 .
+            [[ ! -L "$homeRoot/$dir" && . -ef "$homeRoot/$dir" ]] || exit 1
+          )
+        fi
+      done
+      run mkdir -p ai/projects ai/models
+    )
     run mkdir -p "$HOME/.config/opencode/skills" "$HOME/.config/opencode/plugins"
     run mkdir -p "$HOME/.config/opencode/agent" "$HOME/.config/opencode/command"
   '';

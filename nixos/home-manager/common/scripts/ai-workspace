@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Manual storage inventory and private recovery copies. No expiry or deletion.
+set -euo pipefail
+umask 077
+cd -P "$HOME"
+root=$PWD
+shopt -s nullglob
+
+require_directory() {
+  if [[ ! -d $1 || ! -O $1 || $(cd -P "$1" && pwd) != "$root/$1" ]]; then
+    printf 'Expected an owned, unlinked directory: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
+report() {
+  printf 'Evidence by project (KiB); review logs over 90 days manually:\n'
+  local dir recent
+  if [[ -d ai/artifacts ]]; then
+    require_directory ai/artifacts
+    for dir in ai/artifacts/*; do
+      if [[ -d $dir && ! -L $dir ]]; then du -sk "$dir"; fi
+    done
+  fi
+  printf 'Scratch inactive for 30 days (KiB); verify no sessions use it:\n'
+  [[ -d ai/scratch ]] || return 0
+  require_directory ai/scratch
+  local project
+  for project in ai/scratch/*; do
+    [[ -d $project && ! -L $project ]] || continue
+    for dir in "$project"/*; do
+      [[ -d $dir && ! -L $dir ]] || continue
+      recent=$(find "$dir" \( -mtime -30 -o -name .keep -o -name .git \) -print -quit)
+      if [[ -z $recent ]]; then du -sk "$dir"; fi
+    done
+  done
+}
+
+backup() {
+  require_directory ai/docs
+  local dir snapshot
+  local -a memory=()
+  shopt -s dotglob
+  # Include worktree-local notes with their original home-relative paths.
+  for dir in .config/opencode/memory .opencode/memory org/.opencode/memory \
+      {Projects,IdeaProjects,Work/IdeaProjects,configs,org}/*/.opencode/memory \
+      .local/share/opencode/worktree/*/*/.opencode/memory; do
+    [[ -e $dir || -L $dir ]] || continue
+    require_directory "$dir"
+    memory+=("$dir")
+  done
+  if ((${#memory[@]} == 0)); then
+    echo "No writable memory directories found" >&2
+    exit 1
+  fi
+  if [[ ! -e ai-backups && ! -L ai-backups ]]; then mkdir ai-backups; fi
+  require_directory ai-backups
+  # Use cwd for chmod and snapshot creation; never reopen a replaced parent.
+  cd -P ai-backups
+  [[ $PWD == "$root/ai-backups" && -O . ]] || exit 1
+  chmod 700 .
+  [[ ! -L $root/ai-backups && . -ef $root/ai-backups ]] || exit 1
+  snapshot=$(mktemp -d "./$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
+  cd -P "$snapshot"
+  tar -czf docs.tar.gz -C "$root" ai/docs
+  tar -czf memory.tar.gz -C "$root" "${memory[@]}"
+  tar -tzf docs.tar.gz >/dev/null
+  tar -tzf memory.tar.gz >/dev/null
+  sha256sum docs.tar.gz memory.tar.gz > SHA256SUMS
+  printf '%s\n' "$PWD"
+}
+
+require_directory ai
+case "${1:-report}" in
+  report) report ;;
+  backup) backup ;;
+  *) echo 'Usage: ai-workspace [report|backup]' >&2; exit 2 ;;
+esac
