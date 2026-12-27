@@ -45,6 +45,20 @@ final: prev: {
     '';
   });
 
+  # IOSurfaceRef is already a pointer type. Fix the extra indirection that
+  # Clang rejects when building gfxstream for Colima's krunkit backend.
+  gfxstream =
+    if final.stdenv.hostPlatform.isDarwin && prev.gfxstream.version == "0.1.2" then
+      prev.gfxstream.overrideAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          substituteInPlace host/gl/glestranslator/EGL/MacNative.m \
+            --replace-fail 'IOSurfaceRef* surface = (IOSurfaceRef*)iosurface;' \
+                           'IOSurfaceRef surface = (IOSurfaceRef)iosurface;'
+        '';
+      })
+    else
+      prev.gfxstream;
+
   # pass-otp's label regex leaves BASH_REMATCH[4] empty for bare labels such as
   # otpauth://totp/alice@example.com, so `pass otp` dies "missing accountname".
   # Make the inner capture non-optional; group numbering is unchanged.
