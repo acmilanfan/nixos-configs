@@ -574,7 +574,31 @@ in
     # nix-homebrew derives version metadata from its own lockfile even when
     # brew-src follows another input. Use the actual source directly, without
     # stamping that stale release version onto our newer Homebrew checkout.
-    package = inputs.homebrew-brew // { name = "brew-${inputs.homebrew-brew.shortRev}"; };
+    package =
+      let
+        brew = inputs.homebrew-brew;
+        ruby = pkgs.ruby_4_0;
+        jsonLock = builtins.match
+          ".*\n  json \\(([0-9.]+)\\) sha256=([0-9a-f]{64})\n.*"
+          (builtins.readFile "${brew}/Library/Homebrew/Gemfile.lock");
+        json = pkgs.buildRubyGem {
+          inherit ruby;
+          gemName = "json";
+          version = builtins.elemAt jsonLock 0;
+          source.sha256 = builtins.elemAt jsonLock 1;
+        };
+      in
+      assert lib.assertMsg (jsonLock != null) "Homebrew's Gemfile.lock must pin the JSON gem with a SHA-256 checksum";
+      pkgs.runCommandLocal "brew-${brew.shortRev}" { } ''
+        cp -R ${brew} "$out"
+
+        # nix-homebrew uses Nix Ruby, whose default JSON is too old for
+        # bottle attestations. Supply Homebrew's locked gem on its vendor path.
+        rubyApiVersion="$(${ruby}/bin/ruby -rrubygems -e 'print Gem.ruby_api_version')"
+        gems="$out/Library/Homebrew/vendor/bundle/ruby/$rubyApiVersion/gems"
+        chmod u+w "$gems"
+        ln -sT "${json}/${ruby.gemPath}/gems/json-${json.version}" "$gems/json-${json.version}"
+      '';
     mutableTaps = false;
     taps = {
       "homebrew/homebrew-core" = inputs.homebrew-core;
