@@ -131,6 +131,26 @@ state_file_present() {
   [ -e "$STATE_FILE" ] || [ -L "$STATE_FILE" ]
 }
 
+# Keep the verified original available to the EXIT trap as well as main.
+# Only a missing file can fall back to memory; never replace corrupt state.
+hold_orig=
+power_state_pending() {
+  [ -n "$hold_orig" ] || state_file_present
+}
+
+original_sleep_value() {
+  local saved
+  if state_file_present; then
+    saved=$(read_state) || return 1
+    [ -z "$hold_orig" ] || [ "$saved" = "$hold_orig" ] || return 1
+    printf '%s\n' "$saved"
+  elif [ -n "$hold_orig" ]; then
+    printf '%s\n' "$hold_orig"
+  else
+    return 1
+  fi
+}
+
 # Prints the saved original 0/1 only if the state file is a regular file with a
 # valid value; returns nonzero otherwise.
 read_state() {
@@ -541,13 +561,14 @@ clear_state_file() {
     log "ERROR: saved state $STATE_FILE still exists after removal"
     return 1
   fi
+  hold_orig=
   return 0
 }
 
 # Restore pmset only; the state file stays until the caller clears it.
 restore_sleep_value() {
   local orig now
-  if ! orig=$(read_state); then
+  if ! orig=$(original_sleep_value); then
     log "ERROR: cannot restore SleepDisabled: missing or invalid $STATE_FILE"
     return 1
   fi
@@ -650,9 +671,9 @@ attach() {
   if ! preflight_attach; then
     return 2
   fi
-  if state_file_present; then
-    if ! orig=$(read_state); then
-      log "ERROR: saved SleepDisabled state is invalid or symlinked; refusing to overwrite $STATE_FILE"
+  if power_state_pending; then
+    if ! orig=$(original_sleep_value); then
+      log "ERROR: saved SleepDisabled state is invalid, changed or symlinked; refusing to overwrite $STATE_FILE"
       return 1
     fi
     reused=1
@@ -663,11 +684,17 @@ attach() {
       return 1
     fi
     orig=$current
-    if ! write_state "$orig"; then
-      log "ERROR: could not persist original SleepDisabled=$orig; not setting hold"
-      return 1
-    fi
   fi
+  if state_file_present; then
+    [ "$(read_state)" = "$orig" ] || {
+      log "ERROR: saved state changed before attaching; not setting hold"
+      return 1
+    }
+  elif ! write_state "$orig"; then
+    log "ERROR: could not persist original SleepDisabled=$orig; not setting hold"
+    return 1
+  fi
+  hold_orig=$orig
   info=$(ioreg -p IOUSB -w0 -l 2>/dev/null |
     grep -m 1 -B 2 -A 2 '"idVendor" = 13080' | tr '\n' ';')
   power_restore_done=0
@@ -707,14 +734,15 @@ attach() {
   power_release_done=0
   sleep_restore_done=0
   session_cleanup_complete=0
+  sleep_orig=$orig
   log "ATTACH: Screen Sharing auth hold active"
   return 0
 }
 
-# Returns 0 when fully detached/restored, 2 when XREAL/lid returned and the
-# hold was reacquired during teardown, 1 when restoration remains pending.
+# Consume one detach decision, even when the guards inhibit forced sleep.
 maybe_sleep_after_detach() {
-  local orig=$1 current ext i ext_unknown
+  local orig=$1 current ext i ext_unknown usb
+  sleep_orig=
   if [ "$orig" != 0 ]; then
     log "DETACH: original SleepDisabled=$orig was not 0; not forcing sleep"
     return 0
@@ -735,12 +763,17 @@ maybe_sleep_after_detach() {
     ext_unknown=1
     ext=unknown
   fi
-  if wanted_active; then
-    log "DETACH: XREAL/lid active before sleep; aborting sleep"
-    return 0
-  fi
   if ! lid_closed; then
     log "DETACH: lid open; leaving system awake"
+    return 0
+  fi
+  # A failed USB query is not evidence that the glasses are gone.
+  if ! usb=$(ioreg -p IOUSB -w0 -l 2>/dev/null); then
+    log "DETACH: cannot confirm XREAL absence; not forcing sleep"
+    return 0
+  fi
+  if [[ "$usb" == *'"idVendor" = 13080'* ]]; then
+    log "DETACH: XREAL/lid active before sleep; aborting sleep"
     return 0
   fi
   if [ "$ext_unknown" = 1 ] || [ "$ext" = unknown ]; then
@@ -768,7 +801,7 @@ maybe_sleep_after_detach() {
 # hold was reacquired during teardown, 1 when restoration remains pending.
 detach() {
   local orig wait_rc session_cleanup_failed power_ok
-  if ! orig=$(read_state); then
+  if ! orig=$(original_sleep_value); then
     log "ERROR: DETACH without a valid saved SleepDisabled; refusing to guess or sleep"
     stop_auth_hold
     session_cleanup_complete=0
@@ -786,7 +819,7 @@ detach() {
       return 2
     fi
     log "ERROR: reattach during teardown failed"
-    if ! state_file_present && [ "$session_cleanup_complete" = 1 ]; then
+    if ! power_state_pending && [ "$session_cleanup_complete" = 1 ]; then
       log "DETACH: rollback already restored power state"
       return 0
     fi
@@ -801,7 +834,7 @@ detach() {
       return 2
     fi
     log "ERROR: reattach before restore failed"
-    if ! state_file_present && [ "$session_cleanup_complete" = 1 ]; then
+    if ! power_state_pending && [ "$session_cleanup_complete" = 1 ]; then
       log "DETACH: rollback already restored power state"
       return 0
     fi
@@ -823,7 +856,7 @@ detach() {
         return 2
       fi
       log "ERROR: reattach during GUI session cleanup failed"
-      if ! state_file_present && [ "$session_cleanup_complete" = 1 ]; then
+      if ! power_state_pending && [ "$session_cleanup_complete" = 1 ]; then
         log "DETACH: rollback already restored power state"
         return 0
       fi
@@ -855,7 +888,7 @@ cleanup() {
   CLEANED=1
   log "EXIT: stopping probe"
   stop_auth_hold
-  if state_file_present; then
+  if power_state_pending; then
     local ok=0
     # Restore power before the potentially slow GUI logout wait so launchd's
     # exit timeout cannot kill cleanup after changing power settings.
@@ -878,8 +911,8 @@ cleanup() {
 main() {
   local current state_orig present lid wanted poll_count attached restore_pending suppressed
   local attach_failures prereq_failures restore_failures missing_ticks
-  local next_attach next_restore now rc delay p hold_ready_since orig_before arc
-  local prereq_restore recovery_started_since pending_restore_orig sleep_orig
+  local next_attach next_restore now rc delay p hold_ready_since arc
+  local prereq_restore recovery_started_since sleep_orig
   local session_cleanup_complete session_cleanup_failures next_session_cleanup
   local power_ok power_restore_done power_release_done sleep_restore_done
 
@@ -917,9 +950,10 @@ main() {
   stop_auth_hold
   current=$(sleep_disabled 2>/dev/null || echo unknown)
   state_orig=none
+  hold_orig=
   if state_file_present; then
     if state_orig=$(read_state 2>/dev/null); then
-      :
+      hold_orig=$state_orig
     else
       state_orig=invalid
     fi
@@ -932,8 +966,9 @@ main() {
 
   attached=0
   restore_pending=0
-  pending_restore_orig=
-  sleep_orig=
+  # A rollback may finish power restoration before unplug or GUI cleanup.
+  # Keep the sleep decision separate from ownership of the power setting.
+  sleep_orig=$hold_orig
   power_restore_done=0
   power_release_done=0
   sleep_restore_done=0
@@ -990,7 +1025,14 @@ main() {
         wanted=1
       fi
     fi
-    if [ "$wanted" = 0 ]; then
+    # Count absence during recovery and suppression too. A single missing
+    # poll must not replenish the budget or cancel a retry deadline.
+    if [ "$wanted" = 1 ]; then
+      missing_ticks=0
+    else
+      missing_ticks=$((missing_ticks + 1))
+    fi
+    if [ "$missing_ticks" -eq "$DEBOUNCE_TICKS" ]; then
       attach_failures=0
       prereq_failures=0
       next_attach=0
@@ -1026,13 +1068,11 @@ main() {
             if [ "$arc" = 0 ]; then
               restore_pending=0
               attached=1
-              missing_ticks=0
               restore_failures=0
               next_restore=0
               hold_ready_since=0
               prereq_restore=0
               recovery_started_since=0
-              pending_restore_orig=
               log "RESTORE: reacquired hold instead of restoring"
             elif [ "$arc" = 2 ]; then
               prereq_failures=$((prereq_failures + 1))
@@ -1044,7 +1084,7 @@ main() {
               attach_failures=$((attach_failures + 1))
               delay=$(retry_delay "$attach_failures" "$ATTACH_RETRY_SECONDS")
               next_attach=$((now + delay))
-              if state_file_present; then
+              if power_state_pending; then
                 restore_pending=1
                 restore_failures=$((restore_failures + 1))
                 delay=$(retry_delay "$restore_failures" "$RESTORE_RETRY_SECONDS")
@@ -1071,10 +1111,8 @@ main() {
           fi
         fi
       elif [ "$now" -ge "$next_restore" ]; then
-        orig_before=$(read_state 2>/dev/null || true)
         power_ok=0
-        if [ "${power_restore_done:-0}" = 1 ] &&
-           [ ! -e "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
+        if [ "${power_restore_done:-0}" = 1 ] && ! power_state_pending; then
           :
         elif ! restore_power_state; then
           power_ok=1
@@ -1082,7 +1120,6 @@ main() {
         if [ "$power_ok" = 0 ] && [ "$session_cleanup_complete" = 1 ]; then
           restore_pending=0
           attached=0
-          missing_ticks=0
           restore_failures=0
           prereq_failures=0
           next_restore=0
@@ -1091,12 +1128,7 @@ main() {
             suppressed=0
           fi
           recovery_started_since=0
-          sleep_orig=${orig_before:-$pending_restore_orig}
-          pending_restore_orig=
           log "RESTORE: pending hold restored and cleared"
-          if [ -n "$sleep_orig" ]; then
-            maybe_sleep_after_detach "$sleep_orig"
-          fi
         else
           if [ "$session_cleanup_complete" != 1 ]; then
             log "ERROR: RESTORE: GUI session cleanup still pending; power restoration will not repeat once complete"
@@ -1111,13 +1143,16 @@ main() {
         fi
       fi
     elif [ "$attached" = 0 ]; then
-      if state_file_present; then
+      if power_state_pending; then
+        if [ -z "$hold_orig" ]; then
+          hold_orig=$(read_state 2>/dev/null || true)
+          sleep_orig=$hold_orig
+        fi
         if [ "$session_cleanup_complete" = 1 ]; then
           attached=1
           log "ERROR: found saved state without tracked hold; reconciling"
         else
           restore_pending=1
-          pending_restore_orig=$(read_state 2>/dev/null || true)
           next_restore=$now
           log "ERROR: saved state present but GUI session cleanup is incomplete; blocking reattach"
         fi
@@ -1129,11 +1164,9 @@ main() {
           prereq_failures=0
           attached=1
           hold_ready_since=0
-          missing_ticks=0
           next_attach=0
           recovery_started_since=0
           prereq_restore=0
-          pending_restore_orig=
         elif [ "$arc" = 2 ]; then
           prereq_failures=$((prereq_failures + 1))
           delay=$(retry_delay "$prereq_failures" "$PREFLIGHT_RETRY_SECONDS")
@@ -1142,9 +1175,9 @@ main() {
         else
           prereq_failures=0
           attach_failures=$((attach_failures + 1))
-          if state_file_present; then
+          if power_state_pending; then
             restore_pending=1
-            pending_restore_orig=$(read_state 2>/dev/null || true)
+            sleep_orig=$hold_orig
             next_restore=$now
             restore_failures=0
             log "ERROR: attach failed with saved state present; restoring power state"
@@ -1168,16 +1201,11 @@ main() {
         stop_auth_hold
         attached=0
         hold_ready_since=0
-        missing_ticks=0
-        if logout_xrealwake_session; then
-          session_cleanup_complete=1
-        else
-          session_cleanup_complete=0
-          next_session_cleanup=0
-          log "ERROR: GUI session cleanup failed after saved state loss; retrying"
-        fi
+        session_cleanup_complete=0
+        next_session_cleanup=0
+        restore_pending=1
+        next_restore=$now
       elif [ "$wanted" = 1 ]; then
-        missing_ticks=0
         if auth_hold_ready; then
           recovery_started_since=0
           if [ "$hold_ready_since" = 0 ]; then
@@ -1197,7 +1225,6 @@ main() {
             if [ "$recovery_started_since" -ne 0 ] &&
                [ "$now" -ge $((recovery_started_since + PREFLIGHT_RECOVERY_GRACE_SECONDS)) ]; then
               log "HOLD: prerequisites unavailable beyond grace; restoring power and continuing prerequisite checks"
-              pending_restore_orig=$(read_state 2>/dev/null || true)
               if restore_hold; then
                 attached=0
                 restore_pending=0
@@ -1206,7 +1233,6 @@ main() {
                 prereq_restore=0
                 recovery_started_since=0
                 hold_ready_since=0
-                pending_restore_orig=
                 log "RESTORE: recovery grace restored power state"
               else
                 attached=0
@@ -1236,7 +1262,6 @@ main() {
                   attached=0
                   session_cleanup_complete=0
                   restore_pending=1
-                  pending_restore_orig=$(read_state 2>/dev/null || true)
                   next_restore=$now
                   restore_failures=0
                   log "HOLD: repeated hold loss ($attach_failures); restoring power state and suppressing until XREAL unplugs or lid opens"
@@ -1246,7 +1271,6 @@ main() {
                   if [ "$arc" = 0 ]; then
                     next_attach=0
                     hold_ready_since=0
-                    pending_restore_orig=
                     log "HOLD: recovered authenticated hold"
                   elif [ "$arc" = 2 ]; then
                     attach_failures=$((attach_failures - 1))
@@ -1256,10 +1280,9 @@ main() {
                     next_attach=$((now + delay))
                     log "HOLD: prerequisites disappeared; rechecking in ${delay}s"
                   else
-                    if state_file_present; then
+                    if power_state_pending; then
                       attached=0
                       restore_pending=1
-                      pending_restore_orig=$(read_state 2>/dev/null || true)
                       next_restore=$now
                       restore_failures=0
                       log "ERROR: recovery failed with saved state present; restoring power state"
@@ -1284,15 +1307,11 @@ main() {
         fi
       else
         hold_ready_since=0
-        missing_ticks=$((missing_ticks + 1))
         if [ "$missing_ticks" -ge "$DEBOUNCE_TICKS" ] && [ "$now" -ge "$next_restore" ]; then
-          pending_restore_orig=$(read_state 2>/dev/null || true)
           detach
           rc=$?
           if [ "$rc" = 0 ]; then
             attached=0
-            pending_restore_orig=
-            missing_ticks=0
             restore_failures=0
             next_restore=0
             attach_failures=0
@@ -1304,7 +1323,6 @@ main() {
             recovery_started_since=0
           elif [ "$rc" = 2 ]; then
             attached=1
-            pending_restore_orig=
             missing_ticks=0
             restore_failures=0
             next_restore=0
@@ -1316,7 +1334,6 @@ main() {
             recovery_started_since=0
           else
             attached=0
-            missing_ticks=0
             restore_pending=1
             restore_failures=$((restore_failures + 1))
             delay=$(retry_delay "$restore_failures" "$RESTORE_RETRY_SECONDS")
@@ -1325,6 +1342,12 @@ main() {
           fi
         fi
       fi
+    fi
+
+    if [ -n "$sleep_orig" ] && [ "$missing_ticks" -ge "$DEBOUNCE_TICKS" ] &&
+       [ "$attached" = 0 ] && [ "$restore_pending" = 0 ] &&
+       [ "$power_restore_done" = 1 ] && [ "$session_cleanup_complete" = 1 ]; then
+      maybe_sleep_after_detach "$sleep_orig"
     fi
 
     if [ "$MAX_POLLS" -gt 0 ] && [ "$poll_count" -ge "$MAX_POLLS" ]; then

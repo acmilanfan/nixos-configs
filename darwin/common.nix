@@ -495,8 +495,8 @@ in
         [ $((now - at)) -ge 0 ] && [ $((now - at)) -lt 60 ] || continue
         [ $((now - last)) -ge 60 ] || continue
         last=$now
-        echo "$(date) kanata re-grabbed after losing its output; restarting it to clear held keys"
-        ${kanataCtl}/bin/kanata-ctl restart || true
+        echo "$(date) kanata re-grabbed after losing its output; requesting restart to clear held keys"
+        ${kanataCtl}/bin/kanata-ctl restart-regrab || true
       done
     '';
     serviceConfig = {

@@ -234,6 +234,69 @@ grep -qx 'launchctl bootstrap system /Library/LaunchDaemons/local.kanata.plist' 
     || fail "restart with a stale lock did not start kanata"
 [ ! -e "$KANATA_LOCK" ] || fail "lock not released after restart"
 
+# Both automatic callers see the same broken process. Block the first
+# bootout until the other caller actually waits on the real directory lock.
+overlap() (
+    local first=$1 second=$2
+    : > "$CALLS"
+    rm -f "$FIXTURE/stopping" "$FIXTURE/waiting"
+    echo 111 > "$FIXTURE/pid"
+    await_file() {
+        local i
+        for ((i=0; i<200; i++)); do
+            [ -e "$1" ] && return 0
+            /bin/sleep 0.01
+        done
+        return 1
+    }
+    pgrep() { cat "$FIXTURE/pid" 2>/dev/null; }
+    ioreg() {
+        [ -d "$KANATA_LOCK" ] || return 1
+        cat "$FIXTURE/lib-ok.txt"
+    }
+    sleep() {
+        if [ "$1" = 0.1 ]; then
+            touch "$FIXTURE/waiting"
+            /bin/sleep 0.01
+        fi
+    }
+    launchctl() {
+        echo "$1" >> "$CALLS"
+        case "$1" in
+            bootout)
+                touch "$FIXTURE/stopping"
+                await_file "$FIXTURE/waiting" || exit 1
+                rm -f "$FIXTURE/pid" ;;
+            bootstrap) echo 75297 > "$FIXTURE/pid" ;;
+        esac
+    }
+    main "$first" &
+    local worker=$!
+    await_file "$FIXTURE/stopping" || fail "$first did not start recovery"
+    main "$second" || fail "$second failed while waiting for $first"
+    wait "$worker" || fail "$first failed"
+    [ "$(grep -cx bootout "$CALLS")" = 1 ] || fail "$first + $second stopped twice"
+    [ "$(grep -cx bootstrap "$CALLS")" = 1 ] || fail "$first + $second started twice"
+)
+overlap restart-if-needed restart-regrab
+overlap restart-regrab restart-if-needed
+
+# A genuinely missing process still needs to be brought back.
+: > "$CALLS"
+RUNNING=0
+main restart-if-needed || fail "missing process was not restarted"
+grep -q '^launchctl bootstrap' "$CALLS" || fail "missing process was skipped"
+
+# Native recovery can repair the grab before a queued wake check runs. A
+# fresh re-grab on that same PID still needs to clear held keys (#2224).
+: > "$CALLS"
+IOREG_FIXTURE="$FIXTURE/lib-ok.txt"
+main restart-if-needed || fail "healthy wake check failed"
+! grep -q '^launchctl' "$CALLS" || fail "healthy wake restarted"
+main restart-regrab || fail "fresh re-grab failed"
+main restart || fail "forced restart failed"
+[ "$(grep -c '^launchctl bootstrap' "$CALLS")" = 2 ] || fail "re-grab or force was skipped"
+
 # The installed entrypoint still dispatches (and does not run from a source).
 if bash "$SCRIPT" > /dev/null 2> "$FIXTURE/usage"; then
     fail "kanata-ctl without arguments should exit non-zero"

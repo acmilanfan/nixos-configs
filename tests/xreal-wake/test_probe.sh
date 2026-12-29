@@ -12,13 +12,17 @@ mkdir -p "$SHIM" "$STATE_DIR" "$FAKE_BIN"
 
 export TEST_WORK="$WORK"
 
-cleanup() {
+cleanup_fixture() {
+  if [ -n "${MAIN_PID:-}" ] && jobs -pr | grep -qx "$MAIN_PID"; then
+    kill "$MAIN_PID" 2>/dev/null || true
+    wait "$MAIN_PID" 2>/dev/null || true
+  fi
   if declare -F stop_auth_hold >/dev/null 2>&1; then
     stop_auth_hold >/dev/null 2>&1 || true
   fi
   rm -rf "$WORK"
 }
-trap cleanup EXIT
+trap cleanup_fixture EXIT
 
 cat > "$SHIM/pmset" <<'SH'
 #!/bin/bash
@@ -56,6 +60,7 @@ cat > "$SHIM/ioreg" <<'SH'
 #!/bin/bash
 case "$*" in
   "-p IOUSB -w0 -l")
+    if [ -f "$TEST_WORK/usb_fail" ]; then exit 1; fi
     if [ -f "$TEST_WORK/xreal_present" ]; then
       cat <<'EOF'
 +-o XREAL@00110000  <class IOUSBHostDevice>
@@ -382,7 +387,7 @@ reset_case() {
   chmod 600 "$WORK/secret/password"
   rm -f "$WORK"/pmset.log "$WORK"/pmset_value "$WORK"/pm.log "$WORK"/hid.log \
     "$WORK"/auth.args "$WORK"/auth.pid "$WORK"/auth.status \
-    "$WORK"/xreal_present "$WORK"/lid_closed "$WORK"/ext_count "$WORK"/ext_fail \
+    "$WORK"/xreal_present "$WORK"/lid_closed "$WORK"/ext_count "$WORK"/ext_fail "$WORK"/usb_fail \
     "$WORK"/screensharingd_present "$WORK"/hid_fail "$WORK"/pm_fail_wake \
     "$WORK"/pm_fail_release "$WORK"/pmset_fail_read "$WORK"/pmset_fail_set \
     "$WORK"/pmset_fail_restore "$WORK"/pmset_fail_restore_once "$WORK"/pmset_omit \
@@ -418,6 +423,7 @@ reset_case() {
   power_release_done=0
   sleep_restore_done=0
   session_cleanup_complete=0
+  hold_orig=
 }
 
 present_xreal() { touch "$WORK/xreal_present"; }
@@ -459,6 +465,93 @@ wait_pid_gone() {
   done
   ! kill -0 "$pid" 2>/dev/null
 }
+
+# Advance one real watcher poll at a time. Leave the client readiness and
+# teardown waits alone; only the interval between polls drives these events.
+replay() (
+  local scenario=$1 tick=0
+  MAX_POLLS=$2
+  POLL_SECONDS=fixture
+  DEBOUNCE_TICKS=4
+  echo 1000 > "$WORK/fake_epoch"
+  present_xreal
+  set_lid_closed
+  sleep() {
+    if [ "$1" != fixture ]; then
+      command sleep "$@"
+      return
+    fi
+    tick=$((tick + 1))
+    case "$scenario:$tick" in
+      lost:1|exit:1) rm -f "$STATE_FILE" ;;
+      lost:5) cat "$STATE_FILE" > "$WORK/recovered"; absent_xreal ;;
+      flap:1|flap:3|flap:5|flap:7|flap:9)
+        rm -f "$READY_FILE"
+        absent_xreal ;;
+      flap:2|flap:4|flap:6|flap:8|flap:10) present_xreal ;;
+      flap:11) absent_xreal ;;
+      flap:15) present_xreal ;;
+      rollback*:1) rm -f "$READY_FILE"; touch "$WORK/auth_reject" ;;
+      rollback*:2)
+        absent_xreal
+        case "$scenario" in
+          rollback-lid) set_lid_open ;;
+          rollback-monitor) set_ext 1 ;;
+          rollback-user) echo 1 > "$WORK/pmset_value" ;;
+          rollback-unknown) touch "$WORK/usb_fail" ;;
+        esac ;;
+      rollback-gui:6) rm -f "$WORK/bootout_fail" ;;
+    esac
+    if file_has "$WORK/pmset.log" '^sleepnow$'; then
+      echo "$tick" >> "$WORK/slept-by"
+    fi
+  }
+  rm -f "$WORK/slept-by"
+  main
+)
+
+for original in 0 1; do
+  reset_case
+  echo "$original" > "$WORK/pmset_value"
+  replay lost 11
+  assert_eq "lost state re-persists original $original while attached" "$original" "$(cat "$WORK/recovered")"
+  assert_eq "lost state restores original $original after recovery" "$original" "$(cat "$WORK/pmset_value")"
+  assert_eq "lost state releases once ($original)" 1 "$(count_lines '^release$' "$WORK/pm.log")"
+  assert_eq "lost state sleeps only for original 0 ($original)" "$((1 - original))" "$(count_lines '^sleepnow$' "$WORK/pmset.log")"
+  check "lost state leaves no GUI session ($original)" test ! -e "$WORK/xrealwake_gui_session"
+done
+
+reset_case
+replay exit 2
+assert_eq "exit with lost state restores original" 0 "$(cat "$WORK/pmset_value")"
+assert_eq "exit with lost state releases once" 1 "$(count_lines '^release$' "$WORK/pm.log")"
+
+reset_case
+replay flap 11
+assert_eq "single missing polls cannot replenish three-hold budget" 3 "$(count_lines '^wake$' "$WORK/pm.log")"
+assert_eq "suppression releases once" 1 "$(count_lines '^release$' "$WORK/pm.log")"
+check "brief absences never force sleep" file_lacks "$WORK/pmset.log" '^sleepnow$'
+reset_case
+replay flap 16
+assert_eq "confirmed unplug restores retry budget" 4 "$(count_lines '^wake$' "$WORK/pm.log")"
+
+for scenario in rollback rollback-gui rollback-lid rollback-monitor rollback-user rollback-unknown; do
+  reset_case
+  if [ "$scenario" = rollback-gui ]; then touch "$WORK/bootout_fail"; fi
+  replay "$scenario" 9
+  assert_eq "$scenario attempts hold and recovery" 2 "$(count_lines '^wake$' "$WORK/pm.log")"
+  assert_eq "$scenario releases once" 1 "$(count_lines '^release$' "$WORK/pm.log")"
+  assert_eq "$scenario restores once" 1 "$(count_lines '^disablesleep 0$' "$WORK/pmset.log")"
+  case "$scenario" in
+    rollback|rollback-gui)
+      assert_eq "$scenario sleeps once after unplug" 1 "$(count_lines '^sleepnow$' "$WORK/pmset.log")"
+      check "$scenario waits for four absent polls" file_lacks "$WORK/slept-by" '^[1-5]$'
+      if [ "$scenario" = rollback-gui ]; then
+        check "rollback waits for GUI cleanup" file_lacks "$WORK/slept-by" '^6$'
+      fi ;;
+    *) check "$scenario inhibits sleep" file_lacks "$WORK/pmset.log" '^sleepnow$' ;;
+  esac
+done
 
 # --- read/write state validation and fresh SleepDisabled --------------------
 reset_case

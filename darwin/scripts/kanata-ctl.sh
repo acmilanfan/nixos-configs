@@ -130,6 +130,23 @@ restart_kanata() {
     return 1
 }
 
+main_pid() {
+    pgrep -f '^/usr/local/bin/kanata-nix.*--port 5829' | head -1
+}
+
+# Re-evaluate the wake check after any concurrent restart. A re-grab event
+# still requires clearing held keys (#2224) if the original process remains;
+# a healthy replacement has no held keys from that event.
+restart_if_needed() {
+    local regrab_pid=${1:-} pid
+    pid=$(main_pid)
+    if [ -n "$pid" ] && [ "$pid" != "$regrab_pid" ] && health 2>/dev/null; then
+        echo "kanata-ctl: input grab recovered; skipping restart"
+        return 0
+    fi
+    restart_kanata
+}
+
 # Serialise restarts: the wake check (reload-kanata.sh) and the re-grab
 # watcher can restart kanata at the same moment, and two interleaved stop/start
 # sequences bring back the race stop_kanata avoids. mkdir is atomic; a lock
@@ -173,6 +190,8 @@ main() {
         reset-hid) reset_hid ;;
         ensure-hid) ensure_hid ;;
         health) health ;;
+        restart-if-needed) with_lock restart_if_needed ;;
+        restart-regrab) with_lock restart_if_needed "$(main_pid)" ;;
         restart) with_lock restart_kanata ;;
         # Emergency: SIGKILL first so a hung kanata lets go of the keyboard at
         # once, then the ordered restart. Leaving the respawn to KeepAlive
@@ -188,7 +207,7 @@ main() {
                 2>/dev/null | grep -q "TCC deny"
             ;;
         *)
-            echo "usage: kanata-ctl neutralize|reset-hid|ensure-hid|health|restart|kill|rescue|tcc-denied" >&2
+            echo "usage: kanata-ctl neutralize|reset-hid|ensure-hid|health|restart-if-needed|restart-regrab|restart|kill|rescue|tcc-denied" >&2
             exit 2
             ;;
     esac

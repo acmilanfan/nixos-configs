@@ -24,10 +24,12 @@ print_warning() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 print_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
 RELOAD_REQUIRED=false
+RESTART=restart-if-needed
 REASON=""
 
 if [[ "$*" == *"--force"* ]]; then
     RELOAD_REQUIRED=true
+    RESTART=restart
     REASON="Manual force reload requested"
 fi
 
@@ -106,9 +108,9 @@ if [ "$RELOAD_REQUIRED" = true ]; then
         print_status "VirtualHIDDevice-Daemon restarted."
     fi
 
-    # 1b. Restart kanata - kickstart -k handles killing and starting
-    # This is the fastest way to get the keyboard back.
-    if ! $KANATA_CTL restart; then
+    # Wake checks can race the re-grab watcher. Only --force bypasses the
+    # helper's second health decision under the restart lock.
+    if ! $KANATA_CTL "$RESTART"; then
         print_error "Failed to restart Kanata."
         exit 1
     fi
@@ -118,7 +120,7 @@ if [ "$RELOAD_REQUIRED" = true ]; then
     # insufficient. Make it non-executable as defense-in-depth so it cannot respawn.
     $KANATA_CTL neutralize >/dev/null 2>&1 &
 
-    print_status "✓ Reload initiated (fast path)."
+    print_status "✓ Kanata recovery completed."
 else
     print_status "✓ Kanata is healthy. Skipping reload."
 fi

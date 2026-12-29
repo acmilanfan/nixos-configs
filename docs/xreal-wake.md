@@ -69,7 +69,11 @@ Attach sequence:
 2. Save the current `SleepDisabled` value to `/var/db/xreal-wake.state`
    (atomically, verified) and set `pmset -a disablesleep 1`. A fresh Mac whose
    `pmset -g` output omits `SleepDisabled` is treated as `0`, matching
-   `no-sleep`. An existing invalid/symlinked state file is never overwritten.
+   `no-sleep`. The watcher retains the verified original in memory until
+   restoration completes. If the file disappears, it stops the client and
+   cleans up the GUI session, then either saves the original again before
+   reacquiring the hold or restores power from memory. It refuses to overwrite
+   an invalid, conflicting or symlinked state file.
 3. Run `xreal-pm wake` and `xreal-hid-tickle`.
 4. Start an authenticated localhost Screen Sharing hold as `xrealwake`
    (`xreal-wake-auth`), reading the password from
@@ -84,7 +88,8 @@ Attach sequence:
 
 While attached, the watcher verifies the authenticated hold is still ready and
 alive. A lost/rejected hold is retried with bounded backoff using the saved
-state; the retry budget resets only after a stable hold interval, so a service
+state; the retry budget resets only after a stable hold interval or a debounced
+detach. A single missing USB poll does not reset it, so a service
 that repeatedly accepts then drops sessions still ends in restoration and
 suppression until XREAL unplugs or the lid opens. Missing prerequisites
 (password, packaged helpers, loaded Screen Sharing service) are distinguished
@@ -94,8 +99,12 @@ If prerequisites vanish during recovery of an existing hold, they are retried
 for a bounded grace period (30 s by default); after that the saved power state
 is restored while prerequisite checks and later attachment attempts continue
 without suppression.
-Failed recovery rollback always releases RootDomain before clearing reused
-state. Pending restoration while XREAL/lid are active waits for the attach
+Failed recovery rollback releases RootDomain before clearing reused state.
+If rollback restores power before unplug, the watcher retains the original
+for one sleep decision after debounced detach and successful GUI cleanup.
+It checks the current power setting, lid, USB and displays again without
+repeating the power restoration. A failed USB check inhibits forced sleep.
+Pending restoration while XREAL/lid are active waits for the attach
 retry deadline instead of releasing power early.
 
 Detach (one debounced loss of "XREAL attached and lid closed", normally four

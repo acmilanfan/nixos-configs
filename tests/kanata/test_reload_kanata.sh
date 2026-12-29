@@ -27,7 +27,7 @@ if [ "$1" = ensure-hid ]; then
 fi
 case "$1" in
     health) exit "${STUB_HEALTH_RC:-0}" ;;
-    restart) exit "${STUB_RESTART_RC:-0}" ;;
+    restart|restart-if-needed) exit "${STUB_RESTART_RC:-0}" ;;
     tcc-denied) exit 1 ;;
 esac
 SH
@@ -36,7 +36,7 @@ chmod +x "$FIXTURE/kanata-ctl"
 cat > "$FIXTURE/pgrep" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
-    -f*) exit 0 ;;
+    -f*) exit "${STUB_MAIN_RC:-0}" ;;
     *) exit 1 ;;
 esac
 SH
@@ -96,7 +96,12 @@ fi
 STUB_HEALTH_RC=1 run_check
 wait_for_neutralize
 grep -q 'input grab is missing' "$FIXTURE/out" || fail "no input-grab reason"
-grep -qx 'kanata-ctl restart' "$CALLS" || fail "lost grab did not restart kanata"
+assert_order ensure-hid restart-if-needed
+
+# The missing-process observation can race an in-progress restart too.
+STUB_MAIN_RC=1 run_check
+wait_for_neutralize
+assert_order ensure-hid restart-if-needed
 
 # A healthy grab must not restart anything, so a wake has no dead-key window.
 STUB_HEALTH_RC=0 run_check
@@ -113,7 +118,7 @@ if STUB_RESTART_RC=1 KANATA_CTL="$FIXTURE/kanata-ctl" HID_SETTLE_SECONDS=0 \
     fail "failed restart reported success"
 fi
 grep -q 'Failed to restart Kanata' "$FIXTURE/out" || fail "failed restart error missing"
-if grep -q 'Reload initiated' "$FIXTURE/out"; then
+if grep -q '✓' "$FIXTURE/out"; then
     fail "failed restart still printed success"
 fi
 if grep -q 'kanata-ctl neutralize' "$CALLS"; then
