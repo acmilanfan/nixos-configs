@@ -258,6 +258,29 @@ case_changed_squash() {
   done
 }
 
+case_missing_checkout() {
+  fixture missing-checkout
+  WT="$WORK/missing-checkout/repo-feat"
+  add_wt feat "$WT" || exit 1
+  local checkpoint ref=refs/worktree/agent/recent
+  checkpoint=$(git -C "$WT" commit-tree 'HEAD^{tree}' -m recent) || exit 1
+  git -C "$WT" update-ref "$ref" "$checkpoint" || exit 1
+  mv "$WT" "$WT.offline" || exit 1
+  run_prune --idle-days 0 "$REPO"
+  if listed_path "$WT" && out_has "kept $WT"; then
+    ok "preview retains unavailable worktree"
+  else
+    bad "preview retains unavailable worktree" "$RUN_OUT"
+  fi
+  run_prune --apply --idle-days 0 "$REPO"
+  mv "$WT.offline" "$WT" || exit 1
+  if retained && [[ $(git -C "$WT" rev-parse "$ref") == "$checkpoint" ]]; then
+    ok "temporarily unavailable checkout retains registration and recent checkpoint"
+  else
+    bad "temporarily unavailable checkout retains registration and recent checkpoint" "$RUN_OUT"
+  fi
+}
+
 case_checkpoint() {
   local ref gitdir checkpoint now
   for ref in refs/worktree/agent/session refs/worktree/agent-undo; do
@@ -484,6 +507,19 @@ SH
   else
     bad "a failed status is reported as such" "stdout: $RUN_OUT"
   fi
+  cat > "$WORK/shim-status/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" status --porcelain "*) echo "warning: unreadable directory" >&2 ;;
+esac
+exec "$REAL_GIT" "\$@"
+SH
+  PATH_PREFIX="$WORK/shim-status" run_prune --apply --idle-days 0 "$REPO"
+  if retained && out_has "status failed"; then
+    ok "a warning with clean status is an inspection failure"
+  else
+    bad "a warning with clean status is an inspection failure" "$RUN_OUT"
+  fi
 }
 
 case_replaced_link_and_second_worktree() {
@@ -699,6 +735,7 @@ case_whitespace_distinct_squash
 case_idle_squash_removed_with_backup
 case_reverted_squash_kept
 case_changed_squash
+case_missing_checkout
 case_checkpoint
 case_checkpoint_recheck
 case_tmux_recheck

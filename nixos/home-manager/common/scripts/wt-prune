@@ -42,7 +42,7 @@ say() { report+=("$*"); }
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
 fetch_origin() {
-  git -C "$1" fetch -q --prune origin >/dev/null 2>&1
+  git -C "$1" fetch -q --no-auto-maintenance --prune origin >/dev/null 2>&1
 }
 
 prune_backups() {
@@ -164,6 +164,15 @@ is_maven_target() {
 
 state_reason=""
 
+# Warnings can accompany exit 0 and valid porcelain output. Keep diagnostics
+# out of the dirty-file stream: an incomplete inspection is never overridable.
+inspect_git() (
+  local diagnostics
+  diagnostics=$(mktemp) || exit 1
+  trap 'rm -f "$diagnostics"' EXIT
+  git "$@" 2>"$diagnostics" && [ ! -s "$diagnostics" ]
+)
+
 # 0: clean / only verified disposable ignored files
 # 1: hidden entries, uncommitted changes or unknown ignored files
 # 2: inspection failed
@@ -172,14 +181,14 @@ local_state() {
   state_reason=""
   # Lowercase tags mark assume-unchanged paths. S marks skip-worktree.
   # Git status and worktree remove both overlook edits on these paths.
-  if ! hidden="$(git -C "$wt" ls-files -v 2>/dev/null |
+  if ! hidden="$(inspect_git -C "$wt" ls-files -v |
     LC_ALL=C awk '/^[a-zS] / { found=1 } END { if (found) print 1 }')"; then
     state_reason="could not read index entries"
     return 2
   fi
   # Status must not refresh the very index timestamp used to infer activity.
   # Treat warnings (e.g. unreadable directories) as unknown local state.
-  if ! status="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none 2>&1)"; then
+  if ! status="$(GIT_OPTIONAL_LOCKS=0 inspect_git -C "$wt" status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none)"; then
     state_reason="git status failed"
     return 2
   fi
@@ -447,10 +456,6 @@ for repo in "${repos[@]}"; do
 
   if [ -n "$apply" ]; then
     prune_backups "$repo"
-    # admin entries of worktree folders deleted by hand
-    while IFS= read -r l; do
-      [ -n "$l" ] && say "  $l"
-    done < <(git -C "$repo" worktree prune -v 2>&1 || true)
   fi
 
   default="$(default_ref "$repo")" || default=""
@@ -484,8 +489,9 @@ for repo in "${repos[@]}"; do
           if [ -n "$locked" ]; then
             say "  kept $wt (locked)"
           elif [ ! -d "$wt" ]; then
-            # --apply already ran `worktree prune`, which skipped this one
-            if [ -n "$apply" ]; then say "  kept $wt (folder is gone)"; else say "  would prune $wt (folder is gone)"; fi
+            # Only an explicit git worktree prune should retire the metadata:
+            # an offline volume can still have local checkpoint refs here.
+            say "  kept $wt (folder unavailable)"
           elif [ -z "$branch" ]; then
             say "  kept $wt (detached HEAD)"
           elif [[ "$branch" =~ ^(main|master|develop)$ ]] || is_base "$branch"; then

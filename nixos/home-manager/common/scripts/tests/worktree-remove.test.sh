@@ -419,6 +419,25 @@ SH
   else
     bad "even --force keeps a tree when reading the index fails" "$RUN_OUT $RUN_ERR"
   fi
+
+  local command
+  for command in status ls-files; do
+    fixture "$command-warning"
+    printf 'edited\n' >> "$WT/file.txt"
+    cat > "$WORK/shim-status/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" $command "*) echo "warning: could not open directory" >&2 ;;
+esac
+exec "$REAL_GIT" "\$@"
+SH
+    run_script '' '' "$WORK/shim-status" --force "$WT"
+    if retained && [[ $RUN_EXIT -ne 0 && "$RUN_ERR" == *inspect* ]] && grep -qx edited "$WT/file.txt"; then
+      ok "successful $command with warnings blocks even forced removal of dirty tree"
+    else
+      bad "successful $command with warnings blocks even forced removal of dirty tree" "$RUN_OUT $RUN_ERR"
+    fi
+  done
 }
 
 retained() {
