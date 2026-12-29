@@ -18,6 +18,7 @@ local function new_harness(opts)
         failCanvasAt = nil,
         failTask = false,
         failTaskStart = false,
+        now = 100,
     }
     local canvas_mt = {
         __eq = function(a, b)
@@ -59,6 +60,7 @@ local function new_harness(opts)
         s.frameFn = s.frame
     end
     local fakeHs = {
+        timer = { secondsSinceEpoch = function() return f.now end },
         screen = { allScreens = function() return screens end },
         canvas = {
             windowLevels = { overlay = 7 },
@@ -70,8 +72,11 @@ local function new_harness(opts)
                 local t = { bin = bin, cb = cb, args = args, started = false }
                 function t:start()
                     if f.failTaskStart then error("simulated task start failure") end
+                    if f.rejectStart then return false end
                     self.started = true
+                    return self
                 end
+                function t:finish(code) if cb then cb(code, "", "") end end
                 table.insert(f.tasks, t)
                 return t
             end,
@@ -377,6 +382,62 @@ test("update_indicator starts async SketchyBar trigger with exact env args and s
     f.failTask = true
     ok = pcall(function() f.inst:update_indicator({ mode = "normal", icon = "x", label = "1m" }) end)
     eq(ok, true, "task creation failure does not throw")
+end)
+
+test("unchanged successful payloads refresh periodically, changes send immediately", function()
+    local f = new_harness()
+    local function send(mode, icon, label)
+        local before = #f.tasks
+        f.inst:update_indicator({ mode = mode, icon = icon, label = label })
+        if #f.tasks > before then f.tasks[#f.tasks]:finish(0) end
+    end
+    send("normal", "x", "5m")
+    for _ = 1, 11 do
+        f.now = f.now + 5
+        send("normal", "x", "5m")
+    end
+    eq(#f.tasks, 1, "idle sends")
+    f.now = f.now + 5
+    send("normal", "x", "5m")
+    eq(#f.tasks, 2, "refresh after one minute")
+    send("normal", "x", "4m")
+    send("normal", "y", "4m")
+    send("pending", "y", "4m")
+    eq(#f.tasks, 5, "label, icon and state changes")
+end)
+
+test("failed sends retry and only successful completion suppresses repeats", function()
+    local f = new_harness()
+    local function send() f.inst:update_indicator({ label = "5m" }) end
+    f.failTask = true
+    send()
+    f.failTask = false
+    f.rejectStart = true
+    send()
+    f.rejectStart = false
+    send()
+    eq(#f.tasks, 2, "retry after start rejected")
+    f.tasks[2]:finish(1)
+    send()
+    eq(#f.tasks, 3, "retry after exit failure")
+    f.tasks[3]:finish(0)
+    send()
+    eq(#f.tasks, 3, "successful retry cached")
+    f.now = f.now + 61
+    send()
+    f.tasks[4]:finish(1)
+    send()
+    eq(#f.tasks, 5, "failed periodic refresh retried")
+end)
+
+test("an older completion cannot cache over newer output", function()
+    local f = new_harness()
+    f.inst:update_indicator({ label = "5m" })
+    f.inst:update_indicator({ label = "4m" })
+    f.tasks[2]:finish(0)
+    f.tasks[1]:finish(0)
+    f.inst:update_indicator({ label = "5m" })
+    eq(#f.tasks, 3, "return to earlier label sent")
 end)
 
 local failed = {}

@@ -17,6 +17,9 @@ local M = {}
 -- =============================================================================
 
 local function doUpdateSketchybar()
+    -- The recovery tile's completion requests a fresh update with current state.
+    local watchers = require("nanowm.watchers")
+    if not state.sketchybarEnabled or watchers.axBlocked() then return end
     local _t0 = profiler.enabled and hs.timer.secondsSinceEpoch() or 0
     local function isUtilityWindow(win)
         if not win then return false end
@@ -26,7 +29,7 @@ local function doUpdateSketchybar()
                string.find(title, "orgindex", 1, true)
     end
 
-    local managedWins = require("nanowm.watchers").getManagedWindows()
+    local managedWins = watchers.getManagedWindows()
 
     local tagCounts = {}
     for i = 1, 20 do tagCounts[tostring(i)] = 0 end
@@ -122,15 +125,9 @@ local function doUpdateSketchybar()
     end
 end
 
--- Live power profile, not a hardcoded battery constant — see the tileTimer comment in
--- layout.lua: rebuildSketchybarTimer() only fires on an actual power-source transition.
+-- Use the live profile even before the first power-source transition.
 local sketchybarUpdateTimer = hs.timer.delayed.new(
     state.perfProfile().sbarDelay, doUpdateSketchybar)
-
-local function rebuildSketchybarTimer()
-    sketchybarUpdateTimer:stop()
-    sketchybarUpdateTimer = hs.timer.delayed.new(state.perfProfile().sbarDelay, doUpdateSketchybar)
-end
 
 function M.updateSketchybar()
     if not state.sketchybarEnabled then return end
@@ -534,8 +531,8 @@ function M.onPowerChange()
     state.acPower = isAC
     print("[NanoWM] Power source changed: " .. (isAC and "AC" or "Battery")
           .. " — applying perf profile")
-    -- Rebuild timers that have fixed intervals
-    rebuildSketchybarTimer()
+    -- setDelay restarts a pending countdown and leaves an idle one idle.
+    sketchybarUpdateTimer:setDelay(state.perfProfile().sbarDelay)
     M.setupEdgeTrigger()
     require("nanowm.layout").rebuildTileTimer()
 end

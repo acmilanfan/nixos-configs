@@ -5,6 +5,8 @@
 --     require("nanowm.spec").run()
 -- then read the result a few seconds later:
 --     require("nanowm.spec").report
+-- For isolated timing regressions only, run tests/nanowm-scheduling-test.lua
+-- with plain Lua. It loads this file with fake dependencies and never calls run().
 --
 -- These are integration tests against the LIVE window manager, deliberately. Every defect
 -- found while reviewing this config was an integration or OS-behaviour bug rather than a logic
@@ -31,6 +33,163 @@ local watchers = require("nanowm.watchers")
 
 local M = {}
 M.report = nil
+
+-- Each case gets fresh modules, a fake clock and one already tracked window.
+function M.testScheduling(test)
+    test("a healthy retry cancels slow-probe backoff and reconciles once", function(f)
+        f.layout.tile()
+        f.integrations.updateSketchybar()
+        f.probeDelay = 1
+        f.powerEvent("wake")
+        f.probeDelay = 0
+        f.advance(1.9)
+        assert(f.reads == 0 and f.scans == 0 and f.tiles == 0 and f.bars == 0)
+        f.advance(0.5)
+        assert(not f.watchers.axBlocked(), "healthy retry left breaker open")
+        assert(f.scans == 1, "expected one full recovery sweep")
+        assert(f.tiles == 1 and f.bars == 1, "missing recovery tile or bar")
+        f.powerEvent("wake")
+        f.advance(92)
+        assert(f.tiles == 1 and f.bars == 1, "duplicate wake or stale timer replayed recovery")
+    end)
+
+    test("a duplicate wake cannot bypass a fresh failure in the recovery sweep", function(f)
+        f.scanDelay = 1
+        f.powerEvent("wake")
+        f.scanDelay = 0
+        f.powerEvent("wake")
+        f.advance(1)
+        assert(f.watchers.axBlocked() and f.scans == 1 and f.reads == 0)
+        f.advance(90)
+        assert(f.tiles == 1 and f.bars == 1)
+    end)
+
+    test("blocked tile, immediate and queued bar wait for a successful read", function(f)
+        f.layout.tile()
+        f.integrations.updateSketchybar()
+        f.probeError = "AX unavailable"
+        f.powerEvent("wake")
+        f.integrations.updateSketchybarNow()
+        f.advance(2.5)
+        assert(f.reads == 0 and f.bars == 0 and f.tiles == 0, "window access while AX failed")
+        f.probeError = nil
+        f.advance(2)
+        assert(f.tiles == 1 and f.bars == 1)
+    end)
+
+    test("a tile stops immediately when its own scan trips AX", function(f)
+        f.scanDelay = 1
+        f.layout.tile()
+        f.advance(0.1)
+        assert(f.watchers.axBlocked())
+        assert(f.reads == 0 and f.tiles == 0, "continued classifying after slow scan")
+        f.scanDelay = 0
+        f.integrations.updateSketchybar()
+        f.advance(89.9)
+        assert(f.reads == 0 and f.scans == 1 and f.probes == 0, "ordinary backoff shortened")
+        f.advance(0.5)
+        assert(f.tiles == 1 and f.bars == 1, "backoff expiry lost pending work")
+    end)
+
+    test("focus stops after a slow sibling scan", function(f)
+        f.scanDelay = 1
+        f.events.focus(f.win)
+        assert(f.watchers.axBlocked() and f.reads == 1, "read beyond initial focused window ID")
+    end)
+
+    test("delayed creation and resize checks respect a later AX block", function(f)
+        f.events.create(f.win)
+        f.events.move(f.win)
+        f.staleFloat = true
+        f.probeDelay = 1
+        f.powerEvent("wake")
+        f.reads = 0
+        f.advance(1.1)
+        assert(f.reads == 0, "delayed callback touched a blocked window")
+        f.probeDelay = 0
+        f.advance(1.5)
+        assert(not f.staleFloat and f.tiles == 1, "lost floating recheck on recovery")
+    end)
+
+    test("normal delayed checks still run after their settling delays", function(f)
+        f.events.create(f.win)
+        f.events.move(f.win)
+        f.staleFloat = true
+        f.advance(0.25)
+        assert(f.resizes == 0 and f.staleFloat)
+        f.advance(0.15)
+        assert(f.resizes == 1 and f.staleFloat)
+        f.advance(0.7)
+        assert(not f.staleFloat and f.tiles == 2)
+    end)
+
+    test("the wake ceiling cannot clear a slow probe's longer backoff", function(f)
+        f.probeDelay = 1
+        f.powerEvent("wake")
+        f.probeDelay, f.probeError = 0, "unavailable"
+        f.advance(46)
+        assert(f.watchers.axBlocked() and f.reads == 0 and f.tiles == 0)
+        f.advance(45)
+        assert(f.tiles == 1 and f.bars == 1)
+    end)
+
+    test("healthy wake is immediate; a new sleep starts a new cycle", function(f)
+        f.powerEvent("wake")
+        assert(f.scans == 1 and not f.watchers.axBlocked())
+        f.advance(0.3)
+        assert(f.tiles == 1)
+        f.powerEvent("sleep")
+        f.locked = true
+        f.powerEvent("wake")
+        f.advance(0.4)
+        assert(f.probes == 2 and f.tiles == 1, "tiled a locked session or missed new wake")
+        f.locked = false
+        f.powerEvent("unlock")
+        f.advance(0.4)
+        assert(f.tiles == 2 and f.bars == 2)
+    end)
+
+    test("five launches require one sweep after the last launch settles", function(f)
+        for i = 1, 5 do
+            f.appEvent("App" .. i, "launch")
+            f.advance(0.05)
+        end
+        f.advance(1.4)
+        assert(f.scans == 0, "swept before last launch settled")
+        f.advance(0.2)
+        assert(f.scans == 1, "expected one sweep, got " .. f.scans)
+    end)
+
+    test("first activation honors outstanding launch and standalone delays", function(f)
+        f.appEvent("NewApp", "launch")
+        f.appEvent("LateDockIcon", "activate")
+        f.advance(0.6)
+        assert(f.scans == 0)
+        f.advance(1)
+        assert(f.scans == 1)
+        f.appEvent("AnotherDockIcon", "activate")
+        f.advance(0.6)
+        assert(f.scans == 2, "first activation lost its shorter delay")
+    end)
+
+    test("power changes preserve queued tile and bar and leave idle timers idle", function(f)
+        f.refreshOnTile = false -- a fresh onTileComplete update would mask a lost bar callback
+        f.layout.tile()
+        f.integrations.updateSketchybar()
+        f.ac = false
+        f.integrations.onPowerChange()
+        f.advance(0.08)
+        assert(f.tiles == 0 and f.bars == 0)
+        f.advance(0.12)
+        assert(f.tiles == 1 and f.bars == 0, "bar did not adopt the battery delay")
+        f.advance(0.13)
+        assert(f.tiles == 1 and f.bars == 1, "queued callback lost or doubled")
+        f.ac = true
+        f.integrations.onPowerChange()
+        f.advance(0.5)
+        assert(f.tiles == 1 and f.bars == 1)
+    end)
+end
 
 -- =============================================================================
 -- Tiny assertion harness

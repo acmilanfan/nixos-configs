@@ -105,7 +105,7 @@ end
 -- =============================================================================
 
 -- Build from the live power profile, not a hardcoded battery constant.
--- onPowerChange() only rebuilds this timer on an actual AC<->battery transition, so a
+-- onPowerChange() only adjusts this timer on an actual AC<->battery transition, so a
 -- machine that boots on AC and stays plugged in would otherwise keep the slower battery
 -- delay for the entire session.
 local tileTimer = hs.timer.delayed.new(state.perfProfile().tileDelay, function()
@@ -113,10 +113,7 @@ local tileTimer = hs.timer.delayed.new(state.perfProfile().tileDelay, function()
 end)
 
 function M.rebuildTileTimer()
-    tileTimer:stop()
-    tileTimer = hs.timer.delayed.new(state.perfProfile().tileDelay, function()
-        profiler.wrap("performTile", function() M.performTile() end)()
-    end)
+    tileTimer:setDelay(state.perfProfile().tileDelay)
 end
 
 -- Reusable timer for raising special-tag windows after tile settles
@@ -124,7 +121,9 @@ local specialRaiseTimer -- forward-declared so the callback can close over it
 specialRaiseTimer = hs.timer.delayed.new(0.1, function()
     -- Get all windows assigned to the special tag
     local function raiseAll()
-        for _, win in ipairs(require("nanowm.watchers").getManagedWindows()) do
+        local watchers = require("nanowm.watchers")
+        if watchers.axBlocked() then return end
+        for _, win in ipairs(watchers.getManagedWindows()) do
             local id = win:id()
             local onSpecial = (state.tags[id] == state.special.tag)
             local isSummoned = (state.lastIntendedFocusId == id)
@@ -303,10 +302,12 @@ M._parkHidden = parkHidden
 -- =============================================================================
 
 function M.performTile()
+    local watchers = require("nanowm.watchers")
+    if watchers.axBlocked() then return end
+    local allWins = watchers.getManagedWindows()
+    watchers.augmentAllWins(allWins)
+    if watchers.axBlocked() then return end -- the scan itself can trip the breaker
     state.lastTileTime = hs.timer.secondsSinceEpoch()
-
-    local allWins = require("nanowm.watchers").getManagedWindows()
-    require("nanowm.watchers").augmentAllWins(allWins)
     local toHide = {}
     local toFloat = {}
 

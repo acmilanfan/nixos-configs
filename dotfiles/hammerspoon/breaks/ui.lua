@@ -347,17 +347,33 @@ function M:show_menu(choices, placeholder, on_choice)
     return true
 end
 
+-- Reassert unchanged state periodically in case SketchyBar restarted.
+local INDICATOR_REFRESH = 60
+
 function M:update_indicator(indicator)
     if type(indicator) ~= "table" then return end
     local bin = self.sketchybar_bin
     if not bin or bin == "" then return end
+    local args = {
+        "--trigger", "breaks_update",
+        "STATE=" .. tostring(indicator.mode or "normal"),
+        "ICON=" .. tostring(indicator.icon or ""),
+        "LABEL=" .. tostring(indicator.label or ""),
+    }
+    local last = self.indicator_request
+    if self.indicator_sent_at and last[3] == args[3] and last[4] == args[4] and last[5] == args[5] then
+        local age = hs.timer.secondsSinceEpoch() - self.indicator_sent_at
+        if age >= 0 and age < INDICATOR_REFRESH then return end
+    end
+    -- Creation/start failure, nonzero exit or out-of-order delivery must leave
+    -- the next tick free to resend. Only the newest successful exit can cache.
+    self.indicator_request, self.indicator_sent_at = args, nil
     pcall(function()
-        local task = hs.task.new(bin, nil, {
-            "--trigger", "breaks_update",
-            "STATE=" .. tostring(indicator.mode or "normal"),
-            "ICON=" .. tostring(indicator.icon or ""),
-            "LABEL=" .. tostring(indicator.label or ""),
-        })
+        local task = hs.task.new(bin, function(code)
+            if code == 0 then
+                self.indicator_sent_at = self.indicator_request == args and hs.timer.secondsSinceEpoch() or nil
+            end
+        end, args)
         if task then task:start() end
     end)
 end

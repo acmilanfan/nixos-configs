@@ -116,11 +116,10 @@ end
 
 -- Event-driven window tracking — no AX polling in the hot path.
 -- _trackedWins is maintained by windowCreated/windowDestroyed AXObserver events.
--- _resync() does the full app:allWindows() enumeration on a 60s timer only,
+-- _resync() does the full app:allWindows() enumeration on startup, launch, recovery and every 60s,
 -- with an AX circuit breaker: if any call exceeds 1s, abort and keep existing state.
 local _trackedWins = {}
-local _axCircuitOpen = false
-local _axCircuitUntil = 0
+local _backoffTimer, _resync
 
 -- Post-wake AX suppression. win:id() calls AXUIElementGetWindowID and blocks under a held
 -- AX lock, so the guard has to fire before any AX call in every callback.
@@ -145,7 +144,7 @@ local AX_PROBE_OK         = 0.25  -- a healthy system-wide attribute read is sub
 local _wakeSuppress = false
 local _wakeSuppressTimer = nil
 local _wakeProbeTimer = nil
-local _wakeSuppressUntil = 0  -- absolute epoch time when current suppression expires
+local _lastProbeRecovery
 
 -- Slow-AX detection, shared by every path that enumerates windows.
 -- Previously only _resync() could trip the breaker, and only _resync() checked it. Since
@@ -157,18 +156,19 @@ local AX_SLOW    = 1.0   -- a single app:allWindows() at/above this means AX is 
 local AX_BACKOFF = 90    -- seconds to stop touching AX once tripped
 
 local function _axTrip(dt, appName)
-    _axCircuitOpen = true
-    _axCircuitUntil = hs.timer.secondsSinceEpoch() + AX_BACKOFF
+    -- The timer is the breaker. Expiry must also replay the work skipped
+    -- during an ordinary slow scan, even if no more window events arrive.
+    if _backoffTimer then _backoffTimer:stop() end
+    _backoffTimer = hs.timer.doAfter(AX_BACKOFF, function()
+        _backoffTimer = nil
+        _resync(true)
+    end)
     profiler.log("AX circuit open", dt, appName)
 end
 
 -- True when AX enumeration must be skipped: post-wake suppression or an open breaker.
 local function _axBlocked()
-    if _wakeSuppress then return true end
-    if not _axCircuitOpen then return false end
-    if hs.timer.secondsSinceEpoch() < _axCircuitUntil then return true end
-    _axCircuitOpen = false
-    return false
+    return _wakeSuppress or _backoffTimer ~= nil
 end
 
 M.axBlocked = _axBlocked
@@ -185,7 +185,7 @@ local _ = hs.axuielement
 
 local function _axProbeHealthy()
     local t0 = hs.timer.secondsSinceEpoch()
-    local ok = pcall(function()
+    local ok, _, err = pcall(function()
         return hs.axuielement.systemWideElement():attributeValue("AXFocusedApplication")
     end)
     local dt = hs.timer.secondsSinceEpoch() - t0
@@ -193,7 +193,8 @@ local function _axProbeHealthy()
         _axTrip(dt, "wake probe")
         return false
     end
-    return ok and dt < AX_PROBE_OK
+    -- No focused application is valid. An AX failure also returns an error string.
+    return ok and not err and dt < AX_PROBE_OK
 end
 
 -- Cached Firefox handle for the Firefox scanner below.
@@ -222,7 +223,8 @@ local function _sessionLocked()
 end
 M.sessionLocked = _sessionLocked
 
-local function _resync()
+local _lastFullAugment = 0
+_resync = function(forceTile)
     -- macOS disables an event tap whose callback ever times out; re-arm it.
     if _inputTap and not _inputTap:isEnabled() then _inputTap:start() end
     if _axBlocked() then return end
@@ -277,22 +279,35 @@ local function _resync()
             untaggedFound = true
         end
     end
-    if untaggedFound then
+    if untaggedFound or forceTile then
+        -- The tile immediately following this sweep needn't enumerate the same apps again.
+        _lastFullAugment = hs.timer.secondsSinceEpoch()
         layout.tile()
     end
 end
 
--- Lift AX suppression and reconcile. Idempotent; safe from either the probe or the ceiling.
-local function _liftSuppress(reason)
-    if not _wakeSuppress then return end
+-- A fresh sweep and tile also refresh the bar. If still blocked or locked,
+-- backoff expiry or unlock owns that work.
+local function _liftSuppress(reason, healthy)
+    if healthy and _backoffTimer then
+        -- A confirmed probe can end even a slow probe's 90s backoff early.
+        -- The suppression ceiling alone is not evidence that AX recovered.
+        _backoffTimer:stop()
+        _backoffTimer = nil
+    end
+    if _wakeSuppress then
+        profiler.log("suppress lifted (" .. reason .. ")", 0)
+    else
+        profiler.log("wake: AX healthy, no suppression", 0)
+    end
     _wakeSuppress = false
-    _wakeSuppressUntil = 0
     if _wakeSuppressTimer then _wakeSuppressTimer:stop(); _wakeSuppressTimer = nil end
     if _wakeProbeTimer then _wakeProbeTimer:stop(); _wakeProbeTimer = nil end
-    profiler.log("suppress lifted (" .. reason .. ")", 0)
-    _resync()
-    layout.tile()
+    _resync(true)
+    if healthy then _lastProbeRecovery = hs.timer.secondsSinceEpoch() end
 end
+
+local launchResync = hs.timer.delayed.new(1.5, _resync)
 
 -- Suppress AX handling, then probe out of it as soon as AX answers. `ceiling` is only a
 -- backstop for the case where the probe never recovers.
@@ -303,14 +318,15 @@ end
 local function _suppressUntilHealthy(reason, ceiling)
     ceiling = ceiling or WAKE_SUPPRESS_MAX
     _wakeSuppress = true
-    _wakeSuppressUntil = hs.timer.secondsSinceEpoch() + ceiling
     if _wakeSuppressTimer then _wakeSuppressTimer:stop() end
     if _wakeProbeTimer then _wakeProbeTimer:stop() end
     profiler.log("suppress start (" .. reason .. ")", 0)
-    _wakeSuppressTimer = hs.timer.doAfter(ceiling, function() _liftSuppress("ceiling") end)
+    _wakeSuppressTimer = hs.timer.doAfter(ceiling, function()
+        if _wakeSuppress then _liftSuppress("ceiling", false) end
+    end)
     _wakeProbeTimer = hs.timer.new(WAKE_PROBE_INTERVAL, function()
         if not _wakeSuppress then return end
-        if _axProbeHealthy() then _liftSuppress("probe ok") end
+        if _axProbeHealthy() then _liftSuppress("probe ok", true) end
     end, true)
     _wakeProbeTimer:start()
 end
@@ -338,7 +354,7 @@ end
 
 -- Resize watcher for manual mouse resizing
 local resizeWatcher = hs.timer.delayed.new(0.3, function()
-    layout.handleManualResize()
+    if not _axBlocked() then layout.handleManualResize() end
 end)
 
 -- Returns the current managed window set from the event-driven tracked table.
@@ -370,7 +386,6 @@ end
 -- With no onlyApp the full sweep still runs, but rate-limited: within the cooldown the
 -- window set is covered by windowCreated events, the 1s Firefox scanner and the 60s
 -- resync anyway.
-local _lastFullAugment = 0
 local FULL_AUGMENT_COOLDOWN = 1.0
 
 function M.augmentAllWins(allWins, onlyApp)
@@ -654,7 +669,7 @@ local function _followToTag(tag, win, why)
         tags.gotoTag(tag)
     end
     hs.timer.doAfter(0.05, function()
-        win:focus()
+        if not _axBlocked() then win:focus() end
     end)
     if state.focusTimer then
         state.focusTimer:stop()
@@ -834,7 +849,7 @@ end
 -- app after a quit). Cheap: no window enumeration. Records the activation for the link
 -- heuristic, then lets the resolver decide.
 function M.followActivatedApp(app, appName)
-    if not app then return end
+    if not app or _axBlocked() then return end
     _lastActivation = { app = appName, prev = _frontApp, t = hs.timer.secondsSinceEpoch() }
     _frontApp = appName
     _maybeArmGuard(app)
@@ -895,7 +910,7 @@ function M.followTabActivation(win)
     end
 
     hs.timer.doAfter(0.05, function()
-        win:focus()
+        if not _axBlocked() then win:focus() end
     end)
 end
 
@@ -998,7 +1013,8 @@ function M.setup()
     M.updateScreenFrames()
     screenWatcher = hs.screen.watcher.new(function()
         M.updateScreenFrames()
-        if not _wakeSuppress then layout.tile() end
+        if _axBlocked() then return end
+        layout.tile()
         tags.updateBorder()  -- the special-tag border follows its screen
     end)
     screenWatcher:start()
@@ -1012,6 +1028,12 @@ function M.setup()
     -- isFloating() to cache a false positive. Called 1s after windowCreated.
     function M._reevaluateFloating(captureId)
         return function()
+            if _axBlocked() then
+                -- Cache invalidation is AX-free. The recovery tile will
+                -- reclassify this window if it's still present.
+                core.invalidateFloatingCache(captureId)
+                return
+            end
             local w = _trackedWins[captureId]
             if w and state.tags[captureId] and core.isFloating(w) then
                 if state.floatingOverrides[captureId] == nil then
@@ -1032,6 +1054,7 @@ function M.setup()
         local id = win:id()
         if not id or id == 0 then
             hs.timer.doAfter(0.1, function()
+                if _axBlocked() then return end
                 local retryId = win:id()
                 if retryId and retryId ~= 0 then
                     _trackedWins[retryId] = win
@@ -1124,6 +1147,7 @@ function M.setup()
         -- Scoped to `app`: the all-apps sweep belongs on the 60s resync, not here.
         local scanWins = {}
         M.augmentAllWins(scanWins, app)
+        if _axBlocked() then return end
         if #scanWins > 0 then
             needsTile = true
         end
@@ -1229,13 +1253,14 @@ function M.setup()
             -- An app quit and relaunched is observed again (allowApp is idempotent).
             _observed[appName] = nil
             if _observe(app) then
-                hs.timer.doAfter(1.5, _resync)
+                launchResync:start()
             end
         elseif event == hs.application.watcher.activated then
             -- Some apps only take a Dock icon (kind 1) after launch, e.g. once a window opens.
             -- A first activation is when that shows; the check is a table lookup after that.
             if _observe(app) then
-                hs.timer.doAfter(0.5, _resync)
+                -- A first activation mustn't shorten another app's launch delay.
+                launchResync:start(math.max(0.5, launchResync:nextTrigger() or 0))
             end
             M.followActivatedApp(app, appName)
         elseif event == hs.application.watcher.terminated
@@ -1309,13 +1334,10 @@ function M.setup()
         state.vicinaePanelClosedAt = hs.timer.secondsSinceEpoch()
     end)
     do
-        local vic = hs.application.get("Vicinae")
+        local vic = not _axBlocked() and hs.application.get("Vicinae")
         state.vicinaePanelCount = vic and #vic:allWindows() or 0
     end
 
-    -- After any detected freeze >= 5 s, extend the AX suppress guard for 90 s.
-    -- Only overrides the current timer when the new deadline would be later, so
-    -- the caffeinate watcher's 300 s wake:suppress is never shortened to 90 s.
     -- A genuine stall (the profiler now discriminates sleep from blocking via the monotonic
     -- clock, so this only fires for real ones). Suppress, but probe out of it rather than
     -- sitting out a fixed backoff.
@@ -1329,14 +1351,16 @@ function M.setup()
     _cafWatcher = hs.caffeinate.watcher.new(function(event)
         if event == hs.caffeinate.watcher.screensDidUnlock then
             -- App windows are enumerable again; _resync skipped while locked.
-            if not _axBlocked() then
-                _resync()
-                layout.tile()
-            end
+            _resync(true)
         elseif event == hs.caffeinate.watcher.systemWillSleep then
+            _lastProbeRecovery = nil
             profiler.resetHeartbeat()
         elseif event == hs.caffeinate.watcher.systemDidWake then
             profiler.resetHeartbeat()
+            -- Coalesce duplicate notifications immediately following recovery.
+            -- A real sleep resets this even for very short sleep/wake cycles.
+            local elapsed = _lastProbeRecovery and hs.timer.secondsSinceEpoch() - _lastProbeRecovery
+            if elapsed and elapsed >= 0 and elapsed < WAKE_PROBE_INTERVAL then return end
 
             -- Probe BEFORE suppressing anything. If AX answers immediately — which is the
             -- normal case, ~0.1 ms — there is nothing to protect against, so window events
@@ -1348,13 +1372,7 @@ function M.setup()
                 -- Direct evidence that AX answers. Clear anything a freeze detection armed —
                 -- a lock/unlock used to leave a 90 s post-freeze suppression in place even
                 -- though this probe had just proved AX was fine.
-                if _wakeSuppress then
-                    _liftSuppress("wake probe ok")
-                else
-                    profiler.log("wake: AX healthy, no suppression", 0)
-                    _resync()
-                    layout.tile()
-                end
+                _liftSuppress("wake probe ok", true)
                 return
             end
             _suppressUntilHealthy("wake", WAKE_SUPPRESS_MAX)
