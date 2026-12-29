@@ -280,9 +280,11 @@ class ActivationRecoveryTests(unittest.TestCase):
         original_pkg = pkg_match.group(1)
         ctl_match = re.search(r"/nix/store/[^\s]+/bin/kanata-ctl", snippet)
         original_ctl = ctl_match.group(0)
-        transformed = snippet.replace(original_pkg, str(pkg))
+        # A scratch directory can itself live under /Users/<name>. Rewrite
+        # production home paths before inserting any absolute fixture paths.
+        transformed = re.sub(r"/Users/[^/\"\s]+", str(home), snippet)
+        transformed = transformed.replace(original_pkg, str(pkg))
         transformed = transformed.replace(original_ctl, str(ctl))
-        transformed = re.sub(r"/Users/[^/\"\s]+", str(home), transformed)
         transformed = transformed.replace(
             "/usr/local/bin", str(self.work / "usr" / "local" / "bin")
         )

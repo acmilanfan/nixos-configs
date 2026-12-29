@@ -432,13 +432,13 @@
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
           cd ${./nixos/home-manager/common/opencode}/tests
-          node --test {attention,cli-settings,memory-init,plugins,research-context,usage-limit,vicinae}.test.mjs
+          node --test {agent-state-tui,attention,cli-settings,memory-init,plugins,research-context,usage-limit,vicinae}.test.mjs
           touch "$out"
         '';
 
         # Stubbed suites that can run in a Darwin build sandbox.
         script-tests = pkgs.runCommand "script-tests" {
-          nativeBuildInputs = with pkgs; [ bash git jq tmux python3 ];
+          nativeBuildInputs = with pkgs; [ bash coreutils git jq tmux python3 lua5_4 ];
         } ''
           export HOME="$TMPDIR/home"
           mkdir -p "$HOME"
@@ -447,6 +447,8 @@
           cd src
           bash shell/update-flakes.sh --mac-shared --check
           bash shell/test-update-flakes.sh
+          lua -E dotfiles/hammerspoon/tests/nanowm-scheduling-test.lua dotfiles/hammerspoon
+          lua -E -e 'print(assert(loadfile("dotfiles/hammerspoon/tests/breaks-ui-test.lua"))("dotfiles/hammerspoon"))'
           for t in \
             tests/kanata/test_kanata_ctl.sh \
             tests/kanata/test_reload_kanata.sh \
@@ -460,6 +462,9 @@
             nixos/home-manager/common/scripts/tests/newsboat-sync.test.sh \
             nixos/home-manager/common/scripts/tests/worktree-remove.test.sh \
             nixos/home-manager/common/scripts/tests/pr-watch.test.sh \
+            nixos/home-manager/common/scripts/tests/agent-restore.test.sh \
+            nixos/home-manager/common/scripts/tests/agent-send.test.sh \
+            nixos/home-manager/common/scripts/tests/agent-state.test.sh \
             nixos/home-manager/common/scripts/tests/org-syncthing-ignore.test.sh \
             nixos/home-manager/common/scripts/tests/prefetch-wd-org-sync.test.sh \
             nixos/home-manager/common/scripts/tests/ai-agent-list.test.sh \
