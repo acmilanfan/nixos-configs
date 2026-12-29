@@ -1198,10 +1198,12 @@ print("model_settings: default=%s" % want)
       libraries = [ pkgs.python3Packages.pyyaml ];
       flakeIgnore = [ "E111" "E114" "E121" ];
     } ''
+    from contextlib import ExitStack
     import hashlib
     import json
     import os
     from pathlib import Path
+    import shutil
     import subprocess
     import sys
     import tempfile
@@ -1405,14 +1407,39 @@ print("model_settings: default=%s" % want)
             raise ValueError("incomplete agent conversion")
 
 
-    def refresh(path, repo):
-        if path.is_symlink():
+    def refresh(cache, live, repo):
+        # Both managed and untracked legacy links point into the live clones.
+        # Keep local files and ff-only semantics without pulling beneath them.
+        path = cache / live.name
+        if live.is_symlink() or (live / ".git").is_symlink():
             raise ValueError("linked cache")
-        if (path / ".git").is_dir():
+        if live.exists():
+            if not (live / ".git").is_dir():
+                raise ValueError("unexpected cache")
+            shutil.copytree(live, path, symlinks=True)
             args = ["-C", path, "pull", "-q", "--ff-only"]
         else:
             args = ["clone", "-q", f"git@github-work:{repo}.git", path]
         subprocess.run(["git", *args], check=True)
+        return path
+
+
+    def exchange(candidate, live):
+        subprocess.run(["mv", "--exchange", "--no-copy", "-T",
+                        candidate, live], check=True)
+
+
+    def publish(cache, destinations, rollback):
+        for live in destinations:
+            candidate = cache / live.name
+            if not candidate.exists():
+                continue
+            if live.exists():
+                exchange(candidate, live)
+                rollback.callback(exchange, candidate, live)
+            else:
+                candidate.rename(live)
+                rollback.callback(live.rename, candidate)
 
 
     def children(path):
@@ -1424,24 +1451,25 @@ print("model_settings: default=%s" % want)
             return []
 
 
-    def stage_assets(stage, market, repo, kibana, workers):
+    def stage_assets(stage, cache, market, repo, kibana, workers):
         if not repo:
             return  # Explicit disablement is authoritative.
-        refresh(market, repo)
+        checkout = refresh(cache, market, repo)
         sources = []
-        for plugin in children(market / "plugins"):
+        for plugin in children(checkout / "plugins"):
             if not plugin.is_dir():
                 continue
             for dest, src in [("skills", "skills"), ("command", "commands")]:
                 if (plugin / src).is_dir():
-                    (stage / dest / plugin.name).symlink_to(plugin / src)
+                    target = market / plugin.relative_to(checkout) / src
+                    (stage / dest / plugin.name).symlink_to(target)
             sources.extend(p for p in children(plugin / "agents")
                            if p.suffix == ".md")
         if sources:
             convert_agents(sources, stage / "agent")
 
         if workers:
-            manifest = market / ".claude-plugin/marketplace.json"
+            manifest = checkout / ".claude-plugin/marketplace.json"
             plugins = json.loads(manifest.read_text())["plugins"]
             if not isinstance(plugins, list):
                 raise ValueError("invalid marketplace")
@@ -1451,14 +1479,19 @@ print("model_settings: default=%s" % want)
                 source = plugin["source"]["repo"]
                 if not source:
                     raise ValueError("missing plugin source")
-                refresh(kibana, source)
-                skills = kibana / "skills"
-                if skills.is_dir():
-                    (stage / "skills/kibana").symlink_to(skills)
+                bridge = refresh(cache, kibana, source)
+                servers = json.loads((bridge / ".mcp.json").read_text())
+                for name in ("kibana-qa", "kibana-prod"):
+                    if not isinstance(servers["mcpServers"][name]["env"], dict):
+                        raise ValueError("missing bridge environment")
+                if not (bridge / "mcp-server/dist/server.js").is_file():
+                    raise ValueError("missing bridge")
+                if (bridge / "skills").is_dir():
+                    (stage / "skills/kibana").symlink_to(kibana / "skills")
                 for worker in workers:
-                    path = kibana / "harnesses/opencode/agent" / (worker + ".md")
-                    if path.is_file():
-                        (stage / "agent" / path.name).symlink_to(path)
+                    path = Path("harnesses/opencode/agent") / (worker + ".md")
+                    if (bridge / path).is_file():
+                        (stage / "agent" / path.name).symlink_to(kibana / path)
 
 
     def identity(path):
@@ -1474,7 +1507,7 @@ print("model_settings: default=%s" % want)
               "to allow Nix management", file=sys.stderr)
 
 
-    def reconcile(root, stage, folders):
+    def ownership(root, stage, folders):
         state = root / ".nix-work-assets.json"
         previous = {}
         desired = {str(p.relative_to(stage)): identity(p)
@@ -1500,6 +1533,10 @@ print("model_settings: default=%s" % want)
                     if desired.get(key, "").startswith("sha256:"):
                         previous[key] = desired[key]
 
+        return previous, desired
+
+
+    def reconcile(root, stage, previous, desired):
         owned = {}
         for key in sorted(previous.keys() | desired.keys()):
             target = root / key
@@ -1528,7 +1565,7 @@ print("model_settings: default=%s" % want)
 
         pending = stage / "state"
         pending.write_text(json.dumps(owned, sort_keys=True) + "\n")
-        pending.replace(state)
+        pending.replace(root / ".nix-work-assets.json")
 
 
     def main():
@@ -1537,12 +1574,21 @@ print("model_settings: default=%s" % want)
         folders = ("agent", "skills", "command")
         if root.is_symlink() or any((root / d).is_symlink() for d in folders):
             raise ValueError("linked asset directory")
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            stage = Path(tmp)
+        market.parent.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as stack:
+            temp = tempfile.TemporaryDirectory
+            stage = Path(stack.enter_context(temp(dir=root)))
+            cache = Path(stack.enter_context(temp(dir=market.parent)))
             for folder in folders:
                 (stage / folder).mkdir()
-            stage_assets(stage, market, sys.argv[4], kibana, sys.argv[5:])
-            reconcile(root, stage, folders)
+            stage_assets(stage, cache, market, sys.argv[4], kibana, sys.argv[5:])
+            previous, desired = ownership(root, stage, folders)
+            # Validate both clones, conversions and tracking before switching
+            # either path. Keep the originals until reconciliation succeeds.
+            with ExitStack() as rollback:
+                publish(cache, (market, kibana), rollback)
+                reconcile(root, stage, previous, desired)
+                rollback.pop_all()
 
 
     if __name__ == "__main__":
@@ -1893,7 +1939,7 @@ EOF
   home.activation.opencodeWorkAssets = lib.mkIf isWork (
     lib.hm.dag.entryAfter [ "writeBoundary" "opencodeWorkspace" ] ''
       if [[ ! -v DRY_RUN ]]; then
-        PATH="${pkgs.git}/bin:$PATH:/usr/bin" GIT_SSH_COMMAND="/usr/bin/ssh" \
+        PATH="${pkgs.git}/bin:${pkgs.coreutils}/bin:$PATH:/usr/bin" GIT_SSH_COMMAND="/usr/bin/ssh" \
           ${workAssetSync} "$HOME/.config/opencode" "${workAssetsDir}" \
           "${workMcp.kibanaPluginDir}" ${lib.escapeShellArg workMarketplaceRepo} \
           ${lib.optionalString workMcp.kibanaEnabled (lib.concatStringsSep " " workMcp.kibanaWorkers)} \

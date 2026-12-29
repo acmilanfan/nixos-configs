@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 // Capture the execFile boundary before the plugin promisifies it. Never start a
@@ -18,14 +21,17 @@ syncBuiltinESMExports();
 
 async function setup(t) {
   calls.length = 0;
-  const { TMUX, TMUX_PANE } = process.env;
-  process.env.TMUX = "stub";
+  const { TMUX, TMUX_PANE, XDG_STATE_HOME } = process.env;
+  const home = await mkdtemp(join(tmpdir(), "tui-ack-"));
+  process.env.XDG_STATE_HOME = home;
+  process.env.TMUX = "/stub,987,0";
   process.env.TMUX_PANE = "%1";
   t.after(() => {
-    for (const [key, value] of Object.entries({ TMUX, TMUX_PANE })) {
+    for (const [key, value] of Object.entries({ TMUX, TMUX_PANE, XDG_STATE_HOME })) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    return rm(home, { recursive: true, force: true });
   });
   let now = 0;
   let refresh;
@@ -38,7 +44,7 @@ async function setup(t) {
       family: () => ["ses_child"],
       permission: { list: (id) => id === "ses_child" ? data.permissions.map((id) => ({ id })) : [] },
       form: { list: () => data.form ? [{ id: "question" }] : [] },
-      status: () => "running",
+      status: () => data.idle ? "idle" : "running",
       get: () => ({}),
     } },
   });
@@ -47,11 +53,31 @@ async function setup(t) {
   await flush();
   return {
     data,
+    home,
     tick: async (time) => { now = time; refresh(); await flush(); },
     alerts: () => calls.filter(([cmd, ...args]) =>
       cmd === "agent-state" && args.includes("needs-input") && !args.includes("--quiet")),
   };
 }
+
+test("route acknowledgments sample after each request including unchanged and switched tabs", async (t) => {
+  const { home, data, tick } = await setup(t);
+  const dir = join(home, "pr-watch/routes-987-%1");
+  data.permissions = [];
+  data.idle = true;
+  await tick(500);
+  const before = calls.length;
+  await mkdir(join(dir, "text1234"), { recursive: true });
+  await tick(1000);
+  assert.equal(await readFile(join(dir, "text1234/ack"), "utf8"), "ses_A:done\n");
+  assert.equal(calls.length, before);
+  data.route = "ses_B";
+  data.form = true;
+  await mkdir(join(dir, "enter123"));
+  await tick(1500);
+  assert.equal(await readFile(join(dir, "enter123/ack"), "utf8"), "ses_B:needs-input\n");
+  assert.equal(await readFile(join(dir, "text1234/ack"), "utf8"), "ses_A:done\n");
+});
 
 test("800ms permission updates pane immediately and never alerts the desktop", async (t) => {
   const { data, tick, alerts } = await setup(t);

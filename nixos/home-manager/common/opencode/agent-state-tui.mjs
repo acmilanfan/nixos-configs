@@ -1,9 +1,24 @@
 import { execFile } from "node:child_process";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 
 const permissionGrace = 1500;
+
+// Discover challenges before reading the router. No idle subprocesses, API
+// calls or writes. A watch can time out and remove its directory at any time.
+function routeRequests(dir) {
+  if (!dir || !existsSync(dir)) return [];
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^[a-zA-Z0-9]{8}$/.test(entry.name))
+      .map((entry) => join(dir, entry.name, "ack"));
+  } catch {
+    return [];
+  }
+}
 
 function sample(ctx) {
   const route = ctx.ui.router.current();
@@ -32,12 +47,24 @@ export default {
     // window even when several clients share one detached server.
     if (!process.env.TMUX || !process.env.TMUX_PANE) return;
     const pane = process.env.TMUX_PANE;
+    const server = process.env.TMUX.split(",").at(-2);
+    const home = process.env.XDG_STATE_HOME || `${process.env.HOME}/.local/state`;
+    const dir = /^\d+$/.test(server) && /^%\d+$/.test(pane)
+      ? join(home, "pr-watch", `routes-${server}-${pane}`) : null;
     let previous = "";
     let firstSeen = new Map();
     let revision = 0;
     let pending = Promise.resolve();
     const refresh = () => {
+      const requests = routeRequests(dir);
       const { sessionID, state, permissions, urgent } = sample(ctx);
+      for (const ack of requests) {
+        try {
+          writeFileSync(ack, `${sessionID}:${state}\n`, { flag: "wx", mode: 0o600 });
+        } catch {
+          // Expired or already answered. Never overwrite an earlier sample.
+        }
+      }
       // Only a continuously pending request earns a desktop alert. A new
       // request, including in another tab, gets its own grace period.
       const now = Date.now();

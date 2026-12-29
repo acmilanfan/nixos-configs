@@ -61,9 +61,9 @@ esac
 # pane's pid often belongs to its shell; the terminal foreground process group
 # also changes when one CLI exits and a second copy starts in the same shell.
 same_agent() {
-  local snapshot id pid cmd session group current
-  snapshot=$(tmux display -p -t "$pane" '#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@opencode-session}|#{pane_in_mode}|#{@agent_state}' 2>/dev/null) || return 1
-  IFS='|' read -r id pid cmd session in_mode agent_state <<< "$snapshot"
+  local snapshot id pid cmd session group current server
+  snapshot=$(tmux display -p -t "$pane" '#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@opencode-session}|#{pane_in_mode}|#{@agent_state}|#{pid}' 2>/dev/null) || return 1
+  IFS='|' read -r id pid cmd session in_mode agent_state server <<< "$snapshot"
   [[ $id == "$pane" && $pid =~ ^[1-9][0-9]*$ && $in_mode =~ ^[01]$ ]] || return 1
   case "$cmd" in
     claude|.claude-wrapped|opencode|.opencode-wrapped|.opencode-wrapp|opencode2|.opencode2-wrapped|.opencode2-wrap|agy|antigravity) ;;
@@ -73,12 +73,18 @@ same_agent() {
   group=$(ps -o tpgid= -p "$pid" 2>/dev/null) || return 1
   group=${group// /}
   [[ $group =~ ^[1-9][0-9]*$ ]] || return 1
-  current="$pid:$group:$cmd:$session"
+  current="$pid:$group:$cmd:$session:$server"
+  route_session=""
+  if [[ $cmd == *opencode* ]]; then
+    [[ -n $session && $server =~ ^[1-9][0-9]*$ ]] || return 1
+    route_session=$session
+    route_dir="$STATE_DIR/routes-$server-$pane"
+  fi
   if [[ -z $target ]]; then
     # A caller running through the shared OpenCode service can already be
     # looking at a different conversation by the time the shell starts.
-    if [[ $cmd == *opencode* && -n ${OPENCODE_SESSION_ID:-} ]]; then
-      [[ $session == "$OPENCODE_SESSION_ID" ]] || return 1
+    if [[ -n ${OPENCODE_SESSION_ID:-} ]]; then
+      [[ $route_session == "$OPENCODE_SESSION_ID" ]] || return 1
     fi
     target=$current
   fi
@@ -121,7 +127,15 @@ fi
 
 echo $$ >"$pidfile"
 echo "$pane" >"$STATE_DIR/$slug.pane"
-trap 'rm -f "$pidfile" "$STATE_DIR/$slug.pane"' EXIT
+request=""
+clear_request() {
+  [[ -n $request ]] || return 0
+  rm -f "$request/ack"
+  rmdir "$request" || true
+  rmdir "$route_dir" 2>/dev/null || true
+  request=""
+}
+trap 'clear_request; rm -f "$pidfile" "$STATE_DIR/$slug.pane"' EXIT
 # --stop sends TERM: end cleanly and take the pending sleep with us
 sleep_pid=""
 trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null; exit 0' TERM INT
@@ -142,6 +156,28 @@ check_target() {
   same_agent || { log "pane $pane changed or lost its agent, stopping"; exit 0; }
 }
 agent_idle() {
+  check_target
+  [[ $in_mode == 0 && $agent_state != running && $agent_state != needs-input ]] || return 1
+  [[ -n $route_session ]] || return 0
+
+  # A marker can lag the selected tab. Require a new client sample for
+  # each key operation, including Enter. Concurrent watches get distinct
+  # requests; a missing/old plugin cannot authorize a send.
+  local ack="" i
+  (umask 077; mkdir -p "$route_dir") || exit 1
+  request=$(mktemp -d "$route_dir/XXXXXXXX") || exit 1
+  for ((i=0; i<40; i++)); do
+    sleep 0.05
+    if [[ -f $request/ack ]] && IFS= read -r ack < "$request/ack"; then
+      break
+    fi
+  done
+  clear_request
+  if [[ $i == 40 || $ack != "$route_session:"* ]]; then
+    log "pane $pane did not confirm the original OpenCode session, stopping"
+    exit 0
+  fi
+  [[ $ack == "$route_session:done" ]] || return 1
   check_target
   [[ $in_mode == 0 && $agent_state != running && $agent_state != needs-input ]]
 }

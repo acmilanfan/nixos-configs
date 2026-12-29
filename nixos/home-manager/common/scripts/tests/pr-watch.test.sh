@@ -75,6 +75,7 @@ fi
 case "$1" in
   display)
     fmt=${!#}
+    fmt=${fmt//'#{pid}'/987}
     fmt=${fmt//'#{pane_id}'/%1}
     fmt=${fmt//'#{pane_pid}'/123}
     fmt=${fmt//'#{pane_current_command}'/$cmd}
@@ -90,6 +91,25 @@ case "$1" in
     [[ ${CHANGE:-} == detach ]] && touch "$WORK/switched"
     bash -c "$3" ;;
 esac
+SH
+cat > "$SHIM/sleep" <<'SH'
+#!/usr/bin/env bash
+# Simulate a TUI sample after the request. The ordinary tmux marker deliberately
+# remains ses_A, even if the user switched immediately after the previous tick.
+[[ $1 == 0.05 ]] || exit 0
+for request in "$XDG_STATE_HOME/pr-watch/routes-987-%1/"????????; do
+  [[ -d "$request" ]] || continue
+  echo "${request##*/}" >> "$WORK/requests"
+  route=ses_A
+  case ${CHANGE:-} in
+    no-ack) exit 0 ;;
+    stale-text) route=ses_B ;;
+    stale-enter) [[ -e "$WORK/typed" ]] && route=ses_B ;;
+    lost-ack) [[ -e "$WORK/typed" ]] && exit 0 ;;
+  esac
+  printf '%s:done\n' "$route" > "$request/ack"
+done
+exit 0
 SH
 cat > "$SHIM/ps" <<'SH'
 #!/usr/bin/env bash
@@ -147,6 +167,20 @@ done
 
 OPENCODE_SESSION_ID=ses_other pane_case caller opencode2 "done"
 check "caller is already in a different session" not_typed caller
+OPENCODE_SESSION_ID=ses_A pane_case wrong-agent claude "done"
+check "OpenCode cannot initiate a watch on another agent" test "$?" -ne 0
+check "wrong agent receives nothing" not_typed wrong-agent
+for change in stale-text no-ack; do
+  CHANGE=$change pane_case "$change" opencode2 "done"
+  check "$change: stale marker cannot authorize typing" not_typed "$change"
+done
+for change in stale-enter lost-ack; do
+  CHANGE=$change pane_case "$change" opencode2 "done"
+  check "$change: confirmed text is left unsubmitted" test "$(wc -l < "$WORK/$change/typed")" -eq 1
+done
+OPENCODE_SESSION_ID=ses_A pane_case acknowledged opencode2 "done"
+check "two independent samples allow delivery" test "$(sort -u "$WORK/acknowledged/requests" | wc -l)" -eq 2
+check "confirmed session receives Enter" grep -qxF -- '-t %1 Enter' "$WORK/acknowledged/typed"
 CHANGE=held pane_case held opencode2 "done"
 check "a pending question holds text and Enter until this session is idle" \
   test "$(cat "$WORK/held/when")" = $'4\n4'

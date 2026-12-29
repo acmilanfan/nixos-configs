@@ -562,14 +562,58 @@ async function workAssets() {
   const worker = "harnesses/opencode/agent/app-health.md";
   for (const dir of [join(home, "bin"), ...["skills", "command", "agent"].map(p => join(root, p)),
     join(market, ".git"), join(market, ".claude-plugin"), join(kibana, ".git"), join(kibana, "skills"),
-    dirname(join(kibana, worker)), ...["skills", "commands", "agents"].map(p => join(plugin, p))]) {
+    join(kibana, "mcp-server/dist"), dirname(join(kibana, worker)),
+    ...["skills", "commands", "agents"].map(p => join(plugin, p))]) {
     await mkdir(dir, { recursive: true });
   }
   await writeFile(join(market, ".claude-plugin/marketplace.json"),
     JSON.stringify({ plugins: [{ name: "kibana", source: { repo: "fixture/kibana" } }] }));
   await writeFile(join(kibana, worker), "fixture worker");
+  await writeFile(join(plugin, "skills/SKILL.md"), "original skill");
+  await writeFile(join(plugin, "commands/run.md"), "original command");
+  await writeFile(join(kibana, "skills/SKILL.md"), "original Kibana");
+  await writeFile(join(kibana, "mcp-server/dist/server.js"), "original bridge");
+  await writeFile(join(kibana, ".mcp.json"), JSON.stringify({
+    mcpServers: { "kibana-qa": { env: {} }, "kibana-prod": { env: {} } },
+  }));
   await writeFile(join(home, "bin/git"), `#!/bin/sh
-test "$1" = -C && test "$3" = pull && test -z "$FAIL_PULL"
+set -e
+if test "$1" = clone; then
+  case "$3" in
+    git@github-work:fixture/repo.git) cp -R "$HOME/remote-market" "$4" ;;
+    git@github-work:fixture/kibana.git) cp -R "$HOME/remote-kibana" "$4" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+test "$1" = -C && test "$3" = pull || exit 1
+cd "$2"
+if test -d plugins/example; then
+  case "$REFRESH" in
+    broken-agent)
+      rm -r plugins/example/skills plugins/example/commands
+      echo invalid > plugins/example/agents/bad.md ;;
+    retire) mv plugins/example retired ;;
+    update|broken-kibana|missing-bridge)
+      printf updated > plugins/example/skills/SKILL.md ;;
+  esac
+elif test -d mcp-server; then
+  case "$REFRESH" in
+    broken-kibana|missing-bridge)
+      rm -r skills harnesses mcp-server
+      test "$REFRESH" = missing-bridge || exit 1 ;;
+    update) printf updated > skills/SKILL.md ;;
+  esac
+fi
+test -z "$FAIL_PULL"
+`, { mode: 0o755 });
+  await writeFile(join(home, "bin/mv"), `#!/bin/sh
+case "$1:$5" in
+  --exchange:*/opencode-kibana-plugin)
+    if test "$FAIL_SECOND_SWAP" = 1; then exit 1; fi ;;
+esac
+PATH=\${PATH#*:}
+exec mv "$@"
 `, { mode: 0o755 });
   const converter = join(home, "convert");
   const marker = workData.opencodeWorkAssetsActivation.match(/@converter:([^@]+)@/);
@@ -635,7 +679,7 @@ test("legacy tracking adopts only a listed agent matching the conversion", async
 });
 
 test("failed refresh and partial conversion retain previous assets; a successful empty set retires them", async () => {
-  const { root, plugin, market, run, source } = await workAssets();
+  const { root, plugin, run, source } = await workAssets();
   const file = join(root, "agent/fresh.md");
   const skill = join(root, "skills/example");
   await run(workData, { dryRun: true });
@@ -653,16 +697,64 @@ test("failed refresh and partial conversion retain previous assets; a successful
   await unlink(join(plugin, "agents/bad.md"));
   await run();
   assert.match(await readFile(file, "utf8"), /new body/);
-  await rename(plugin, join(market, "retired"));
-  await run(workData, { env: { FAIL_PULL: "1" } });
-  assert.equal(await readlink(skill), join(plugin, "skills"));
+  await run(workData, { env: { REFRESH: "retire", FAIL_PULL: "1" } });
+  assert.equal(await readFile(join(skill, "SKILL.md"), "utf8"), "original skill");
   for (let i = 0; i < 2; i++) {
-    await run();
+    await run(workData, { env: { REFRESH: "retire" } });
     for (const path of [file, skill, join(root, "command/example")]) {
       await assert.rejects(lstat(path), { code: "ENOENT" });
     }
   }
 });
+
+test("first installation publishes both staged clones and rolls back a failed second exchange", async () => {
+  const { home, root, market, kibana, run } = await workAssets();
+  await rename(market, join(home, "remote-market"));
+  await rename(kibana, join(home, "remote-kibana"));
+  await run();
+  const skill = join(root, "skills/example/SKILL.md");
+  assert.equal(await readFile(skill, "utf8"), "original skill");
+  assert.equal(await readFile(join(root, "agent/app-health.md"), "utf8"), "fixture worker");
+  const result = await run(workData, { env: { REFRESH: "update", FAIL_SECOND_SWAP: "1" } });
+  assert.match(result.stderr, /work asset sync failed/);
+  assert.equal(await readFile(skill, "utf8"), "original skill");
+  assert.equal(await readFile(join(root, "skills/kibana/SKILL.md"), "utf8"), "original Kibana");
+});
+
+for (const failure of ["broken-agent", "broken-kibana", "missing-bridge"]) {
+  test(`${failure} preserves live targets of managed and legacy links`, async () => {
+    const { home, root, market, plugin, kibana, run } = await workAssets();
+    // Install legacy links before the manifest exists. They must stay unmanaged.
+    await symlink(join(plugin, "commands"), join(root, "command/example"));
+    await symlink(join(kibana, "skills"), join(root, "skills/kibana"));
+    await writeFile(join(market, "my-notes"), "user data");
+    await run();
+    const state = join(root, ".nix-work-assets.json");
+    const previous = await readFile(state, "utf8");
+    assert.equal(JSON.parse(previous)["command/example"], undefined);
+    assert.equal(JSON.parse(previous)["skills/kibana"], undefined);
+    const files = [
+      [join(root, "skills/example/SKILL.md"), "original skill"],
+      [join(root, "command/example/run.md"), "original command"],
+      [join(root, "skills/kibana/SKILL.md"), "original Kibana"],
+      [join(root, "agent/app-health.md"), "fixture worker"],
+      [join(kibana, "mcp-server/dist/server.js"), "original bridge"],
+    ];
+    for (const [file, text] of files) assert.equal(await readFile(file, "utf8"), text);
+    const result = await run(workData, { env: { REFRESH: failure } });
+    for (const [file, text] of files) assert.equal(await readFile(file, "utf8"), text);
+    assert.match(result.stderr, /work asset sync failed/);
+    assert.equal(await readFile(state, "utf8"), previous);
+    for (let i = 0; i < 2; i++) {
+      await run(workData, { env: { REFRESH: "update" } });
+      assert.equal(await readFile(files[0][0], "utf8"), "updated");
+      assert.equal(await readFile(files[2][0], "utf8"), "updated");
+      assert.equal(await readFile(join(market, "my-notes"), "utf8"), "user data");
+      assert.deepEqual((await readdir(join(home, ".cache"))).sort(),
+        ["opencode-kibana-plugin", "opencode-work-assets"]);
+    }
+  });
+}
 
 test("explicit disablement removes owned links but keeps edited and replaced assets", async () => {
   const { root, run, kibana } = await workAssets();
