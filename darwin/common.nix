@@ -97,8 +97,20 @@ let
 
     usage() { echo "usage: linux-builder [status|start|stop|run CMD...]" >&2; exit 2; }
 
-    running() {
-      [ "$(launchctl print "$JOB" 2>/dev/null | awk '/^\tstate = /{print $3; exit}')" = running ]
+    job_state() {
+      local info rc state
+      info=$(launchctl print "$JOB" 2>/dev/null) || {
+        rc=$?
+        # Only a missing service confirms that bootout unloaded the job.
+        if [ "$rc" -eq 113 ]; then echo unloaded; return; fi
+        echo "linux-builder: launchctl print failed ($rc)" >&2
+        return "$rc"
+      }
+      state=$(awk -F ' = ' '/^\tstate = /{print $2; exit}' <<< "$info")
+      case "$state" in
+        running|"not running"|waiting) echo "$state" ;;
+        *) echo "linux-builder: unknown launchd state: $state" >&2; return 1 ;;
+      esac
     }
 
     # QEMU accepts on the forwarded port as soon as it starts, before the
@@ -106,26 +118,59 @@ let
     # Port 31022 is upstream's, as in /etc/ssh/ssh_config.d/100-linux-builder.conf.
     ready() { [ -n "$(ssh-keyscan -p 31022 -T 2 127.0.0.1 2>/dev/null)" ]; }
 
-    # start/stop only run launchctl on this one fixed job; the sudo rule below
-    # permits just those two subcommands.
-    as_root() {
-      if [ "$EUID" -ne 0 ]; then
-        exec sudo -n "$SELF" "$1"
+    # Darwin lockf locks the shell's open descriptor until it is closed.
+    # Keep the inode outside the PID directory so pruning never unlinks it.
+    lock_runs() {
+      RUNS="$HOME/.cache/linux-builder/runs"
+      mkdir -p "$RUNS"
+      exec 9>>"$RUNS/../lifecycle.lock"
+      /usr/bin/lockf 9
+    }
+
+    check_runs() {
+      local f pid
+      active=0
+      for f in "$RUNS"/[0-9]*; do
+        pid=''${f##*/}
+        case "$pid" in *[!0-9]*) continue ;; esac
+        if kill -0 "$pid" 2>/dev/null; then active=1; else rm -f "$f"; fi
+      done
+    }
+
+    # Keep user state and locking on the unprivileged side. Only the fixed
+    # start/stop commands cross the sudo boundary.
+    control() {
+      if [ "$EUID" -eq 0 ]; then "$SELF" "$1"; else sudo -n "$SELF" "$1"; fi
+    }
+
+    manual() {
+      if [ "$EUID" -eq 0 ]; then return; fi
+      lock_runs
+      check_runs
+      if [ "$1" = stop ] && [ "$active" -eq 1 ]; then
+        echo "linux-builder: a build is still active" >&2
+        exit 1
       fi
+      control "$1"
+      # Explicit start takes over an already running VM, too.
+      rm -f "$RUNS/started-by-run"
+      exit 0
     }
 
     case "''${1:-status}" in
       status)
         [ "$#" -le 1 ] || usage
-        if running; then echo "linux-builder: running"; else echo "linux-builder: stopped"; exit 3; fi
+        state=$(job_state)
+        if [ "$state" = running ]; then echo "linux-builder: running"; else echo "linux-builder: stopped"; exit 3; fi
         ;;
       start)
         [ "$#" -eq 1 ] || usage
-        as_root start
+        manual start
         # A `launchctl bootout` (or `stop` below) unloads the job; sup only
         # reloads it when the plist changes.
-        launchctl print "$JOB" >/dev/null 2>&1 || launchctl bootstrap system "$PLIST"
-        running || launchctl kickstart "$JOB"
+        state=$(job_state)
+        if [ "$state" = unloaded ]; then launchctl bootstrap system "$PLIST"; fi
+        if [ "$state" != running ]; then launchctl kickstart "$JOB"; fi
         echo "linux-builder: waiting for the VM's sshd..." >&2
         for _ in $(seq 90); do
           if ready; then echo "linux-builder: running" >&2; exit 0; fi
@@ -136,43 +181,50 @@ let
         ;;
       stop)
         [ "$#" -eq 1 ] || usage
-        as_root stop
+        manual stop
         # bootout, not `launchctl kill`: the job's shell waits on QEMU and
         # would not pass a SIGTERM on, while bootout ends the process group.
-        if launchctl print "$JOB" >/dev/null 2>&1; then launchctl bootout "$JOB"; fi
+        state=$(job_state)
+        if [ "$state" != unloaded ]; then
+          launchctl bootout "$JOB"
+          state=$(job_state)
+          if [ "$state" != unloaded ]; then
+            echo "linux-builder: job is still loaded after bootout" >&2
+            exit 1
+          fi
+        fi
         echo "linux-builder: stopped" >&2
         ;;
       run)
         shift
         [ "$#" -ge 1 ] || usage
-        # Each run registers its pid; the last one to finish stops the
-        # builder, and only if a run started it. With a single "stop if I
-        # started it", an overlapping run (sup-vm-hyprland during a build)
-        # had the VM stopped under it.
-        RUNS="$HOME/.cache/linux-builder/runs"
-        mkdir -p "$RUNS"
-        : > "$RUNS/$$"
         finish() {
+          local rc=$? stop_rc
+          if [ "$1" = unlocked ]; then lock_runs; fi
           rm -f "$RUNS/$$"
-          for f in "$RUNS"/*; do
-            case "''${f##*/}" in
-              started-by-run) ;;
-              *[!0-9]*) rm -f "$f" ;;
-              *) kill -0 "''${f##*/}" 2>/dev/null && return 0 || rm -f "$f" ;;
-            esac
-          done
-          if [ -e "$RUNS/started-by-run" ]; then
+          check_runs
+          if [ "$active" -eq 0 ] && [ -e "$RUNS/started-by-run" ]; then
+            control stop || {
+              stop_rc=$?
+              echo "linux-builder: stop failed ($stop_rc); retaining ownership" >&2
+              if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+              exit "$stop_rc"
+            }
             rm -f "$RUNS/started-by-run"
-            "$SELF" stop
           fi
         }
-        trap finish EXIT
-        running || : > "$RUNS/started-by-run"
+        lock_runs
+        state=$(job_state)
+        : > "$RUNS/$$"
+        # Startup failure still runs cleanup with the original lock held.
+        trap 'finish locked' EXIT
+        if [ "$state" != running ]; then : > "$RUNS/started-by-run"; fi
         # Waits for sshd either way; a builder started elsewhere stays up.
-        "$SELF" start >&2
-        export PATH=$CALLER_PATH
+        control start >&2
+        trap 'finish unlocked' EXIT
+        exec 9>&-
         # Stdout stays the command's own, e.g. for $(... --print-out-paths).
-        "$@"
+        PATH=$CALLER_PATH "$@"
         ;;
       *) usage ;;
     esac

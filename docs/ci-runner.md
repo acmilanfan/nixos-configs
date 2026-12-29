@@ -118,10 +118,11 @@ This installs:
   `config.toml` as a regular `0600` file owned by `weekenduo-ci` via an atomic
   rename. It repairs stale symlinks, incorrect ownership/mode and a symlinked
   config directory even when the bytes match, without root writing through
-  user-controlled links. A valid unchanged file is left untouched and does not
-  restart the runner; a changed or repaired file restarts it once. A failed
-  copy keeps the old file. A failed post-publish check or restart leaves a
-  pending marker so the next invocation retries the restart. After fixing the
+  user-controlled links. A changed or repaired file restarts the runner once.
+  A definite failure before publication keeps the old file. If publication
+  may have completed, or the restart fails, a pending marker requests a
+  restart on the next successful invocation even if the bytes match. This
+  can cause one extra restart after an ambiguous failure. After fixing the
   cause, run `sudo launchctl kickstart system/org.nixos.local.weekenduo-ci-config`
   or wait for the next secrets generation or boot. The
   config contains two runners, concurrency 2,

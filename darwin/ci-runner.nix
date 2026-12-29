@@ -188,12 +188,13 @@ in
 
           rc=0
           /usr/bin/sudo -u ${ciUser} -H "$helper" ${ciHome}/.gitlab-runner/config.toml < "$secret" || rc=$?
-          if [ "$rc" -eq 11 ]; then
-            echo "Runner config verification failed after publish; restart pending" >&2
-            exit 1
-          elif [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
-            if [ "$had_pending" -eq 0 ]; then
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
+            # Only an explicit pre-rename rejection can cancel a new
+            # marker. A signal or sudo failure may follow a successful mv.
+            if [ "$rc" -eq 12 ] && [ "$had_pending" -eq 0 ]; then
               /bin/rm -f "$pending" || exit 1
+            else
+              echo "Runner config publisher failed ($rc); restart pending" >&2
             fi
             exit "$rc"
           fi

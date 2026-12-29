@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import tomllib
 import unittest
@@ -43,7 +44,13 @@ def disabled(expression):
 
 @lru_cache(maxsize=None)
 def config_daemon_script():
-    return enabled('config.launchd.daemons."local.weekenduo-ci-config".script')
+    # Keep behavioral tests independent of the host flake. HostIsolation
+    # separately checks the evaluated daemon and its service account.
+    module = (ROOT / 'darwin' / 'ci-runner.nix').read_text()
+    daemon = module.split('launchd.daemons."local.weekenduo-ci-config" = {', 1)[1]
+    return (daemon.split("script = ''", 1)[1].split("'';", 1)[0]
+            .replace('${ciUser}', 'weekenduo-ci')
+            .replace('${ciHome}', '/Users/weekenduo-ci'))
 
 
 @lru_cache(maxsize=None)
@@ -184,6 +191,9 @@ class HostIsolation(unittest.TestCase):
         self.assertEqual(config['ProcessType'], 'Standard')
         self.assertEqual(config['ThrottleInterval'], 10)
         copy = value['configDaemon']
+        evaluated = re.sub(r'/nix/store/[0-9a-z]+-ci-runner-config-publisher',
+                           '${configPublisher}', copy['script'])
+        self.assertEqual(evaluated.strip(), textwrap.dedent(config_daemon_script()).strip())
         self.assertIn('/run/secrets/rendered/gitlab-runner-config', copy['script'])
         self.assertIn('/Users/weekenduo-ci/.gitlab-runner/config.toml', copy['script'])
         self.assertIn('/usr/bin/sudo -u weekenduo-ci -H', copy['script'])
@@ -301,11 +311,7 @@ class ConfigPublisherHarness:
         self.helper = self.bin_dir / 'ci-runner-config-publisher'
         self.helper.write_text(helper_source.replace('/bin/mv', str(self.fake_mv)))
         self.helper.chmod(0o755)
-        script = config_daemon_script()
-        helper_path = re.search(
-            r'/nix/store/[0-9a-z]+-ci-runner-config-publisher', script)
-        if helper_path:
-            script = script.replace(helper_path.group(0), str(self.helper))
+        script = config_daemon_script().replace('${configPublisher}', str(self.helper))
         self.script = (script
                        .replace(' -o weekenduo-ci -g staff', '')
                        .replace('/run/secrets/rendered/gitlab-runner-config', str(self.secret))
@@ -475,6 +481,49 @@ class ConfigPublisherBehavior(unittest.TestCase):
             self.assertEqual(len(h.kickstarts()), 1)
             self.assertFalse(h.pending.exists())
 
+    def test_interruption_after_rename_restarts_once_even_if_retry_is_unchanged(self):
+        for failure in ('kill -TERM "$PPID"', 'kill -KILL "$PPID"', 'exit 1'):
+            with self.subTest(failure=failure), ConfigPublisherHarness() as h:
+                h.secret.write_text('replacement\n')
+                h.fake_mv.write_text('#!/bin/bash\n/bin/mv "$@" || exit 99\n' + failure + '\n')
+                result = h.run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_private_regular(h.config, 'replacement\n')
+                self.assertEqual(h.kickstarts(), [])
+                self.assertTrue(h.pending.exists())
+                inode = h.config.stat().st_ino
+                for _ in range(2):
+                    result = h.run()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(h.config.stat().st_ino, inode)
+                    self.assertEqual(len(h.kickstarts()), 1)
+                    self.assertFalse(h.pending.exists())
+
+    def test_generic_sudo_failure_after_publication_keeps_pending(self):
+        with ConfigPublisherHarness() as h:
+            h.secret.write_text('replacement\n')
+            sudo = h.sudo.read_text()
+            h.sudo.write_text(sudo.replace('exec "$@"', '"$@"\n  exit 1'))
+            self.assertEqual(h.run().returncode, 1)
+            self.assert_private_regular(h.config, 'replacement\n')
+            self.assertTrue(h.pending.exists())
+            self.assertEqual(h.kickstarts(), [])
+            h.sudo.write_text(sudo)
+            self.assertEqual(h.run().returncode, 0)
+            self.assertEqual(h.run().returncode, 0)
+            self.assertEqual(len(h.kickstarts()), 1)
+
+    def test_rejection_before_rename_preserves_only_existing_pending(self):
+        for pending in (False, True):
+            with self.subTest(pending=pending), ConfigPublisherHarness() as h:
+                h.secret.write_text('replacement\n')
+                h.config.mkdir()
+                if pending:
+                    h.pending.touch()
+                self.assertNotEqual(h.run().returncode, 0)
+                self.assertEqual(h.pending.exists(), pending)
+                self.assertEqual(h.kickstarts(), [])
+
     def test_failed_service_restart_is_retried_on_next_run(self):
         with ConfigPublisherHarness() as h:
             h.secret.write_text('first config\n')
@@ -491,6 +540,199 @@ class ConfigPublisherBehavior(unittest.TestCase):
             result = h.run()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(h.kickstarts()), 2)
+
+
+class BuilderBehavior(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='builder-test-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.owner = self.root / '.cache/linux-builder/runs/started-by-run'
+        self.vm = self.root / 'running'
+        self.log = self.root / 'events'
+        self.log.touch()
+        module = (ROOT / 'darwin/common.nix').read_text()
+        script = module.split('writeShellScriptBin "linux-builder" ' + "''", 1)[1]
+        script = script.split("'';", 1)[0].replace("''${", "${")
+        self.builder = self.executable('linux-builder', script
+            .replace('/run/current-system/sw/bin/linux-builder', str(self.root / 'linux-builder'))
+            .replace('/usr/bin:/bin:/usr/sbin:/sbin', '$HOME:/usr/bin:/bin')
+            .replace('$EUID', '${FAKE_UID:-501}')
+            .replace('/usr/bin/lockf', str(self.root / 'lockf')))
+        self.executable('sudo', '''
+            [[ "$*" = "-n $HOME/linux-builder start" || "$*" = "-n $HOME/linux-builder stop" ]] || exit 98
+            shift
+            FAKE_UID=0 exec "$@"
+        ''')
+        # Probe the actual Darwin lock before blocking, so the test can tell
+        # that a competitor really reached the barrier even on a slow host.
+        self.executable('lockf', '''
+            /usr/bin/lockf -s -t 0 "$@" && exit 0
+            [ "$?" = 75 ] || exit 99
+            touch "$HOME/$JOB_ID.waiting"
+            exec /usr/bin/lockf "$@"
+        ''')
+        self.executable('ssh-keyscan', '[ -f "$HOME/running" ] && echo fixture')
+        self.executable('launchctl', r'''
+            cd "$HOME" || exit 90
+            case "$1" in
+              print)
+                [ ! -e print-error ] || exit 5
+                [ -e loaded ] || exit 113
+                if [ -e running ]; then printf '\tstate = running\n'
+                else printf '\tstate = not running\n'; fi ;;
+              bootstrap) touch loaded ;;
+              kickstart|bootout)
+                echo "$JOB_ID $1" >> events
+                touch "$JOB_ID.$1"
+                while [ -e "hold.$1" ]; do sleep 0.02; done
+                if [ "$1" = kickstart ]; then
+                  [ ! -e fail-start ] || exit 78
+                  touch running
+                else
+                  [ ! -e fail-stop ] || exit 5
+                  [ ! -e noop-stop ] || exit 0
+                  rm -f running loaded
+                fi ;;
+              *) exit 91 ;;
+            esac
+        ''')
+        self.executable('build', '''
+            cd "$HOME" || exit 90
+            [ "$PATH" = "$HOME:/usr/bin:/bin:/caller" ] || exit 92
+            [ -e running ] || exit 41
+            echo "$JOB_ID build" >> events
+            touch "$JOB_ID.build"
+            while [ -e "hold.$JOB_ID" ]; do sleep 0.02; done
+            [ -e running ] || exit 42
+            echo "$JOB_ID"
+            exit "$1"
+        ''')
+
+    def executable(self, name, body):
+        path = self.root / name
+        path.write_text('#!/bin/bash\n' + body + '\n')
+        path.chmod(0o700)
+        return path
+
+    def launch(self, name, *args):
+        proc = subprocess.Popen([self.builder, *args], cwd=self.root, start_new_session=True,
+                                env={'HOME': str(self.root), 'JOB_ID': name,
+                                     'PATH': f'{self.root}:/usr/bin:/bin:/caller'},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.cleanup_process, proc)
+        return proc
+
+    @staticmethod
+    def cleanup_process(proc):
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+
+    def finish(self, proc, rc=0):
+        stdout, stderr = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, rc, stderr)
+        return stdout
+
+    def wait_for(self, *files):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            for name in files:
+                if (self.root / name).exists():
+                    return name
+            time.sleep(0.01)
+        self.fail(f'timed out waiting for {files}: {self.log.read_text()}')
+
+    def test_simultaneous_cold_start_allows_overlapping_builds_and_one_stop(self):
+        for gate in ('hold.kickstart', 'hold.A', 'hold.B'):
+            (self.root / gate).touch()
+        first = self.launch('A', 'run', 'build', '0')
+        self.wait_for('A.kickstart')
+        second = self.launch('B', 'run', 'build', '27')
+        self.assertEqual(self.wait_for('B.waiting', 'B.kickstart'), 'B.waiting')
+        (self.root / 'hold.kickstart').unlink()
+        self.wait_for('A.build')
+        self.wait_for('B.build')
+        (self.root / 'hold.A').unlink()
+        self.assertEqual(self.finish(first), 'A\n')
+        self.assertTrue(self.vm.exists())
+        (self.root / 'hold.B').unlink()
+        self.assertEqual(self.finish(second, 27), 'B\n')
+        self.assertEqual(self.log.read_text().count('kickstart'), 1)
+        self.assertEqual(self.log.read_text().count('bootout'), 1)
+        self.assertFalse(self.vm.exists())
+        self.assertFalse(self.owner.exists())
+
+    def test_arrival_during_last_stop_waits_then_starts_fresh(self):
+        (self.root / 'hold.bootout').touch()
+        first = self.launch('A', 'run', 'build', '0')
+        self.wait_for('A.bootout')
+        second = self.launch('B', 'run', 'build', '0')
+        self.assertEqual(self.wait_for('B.waiting', 'B.build'), 'B.waiting')
+        (self.root / 'hold.bootout').unlink()
+        self.finish(first)
+        self.finish(second)
+        self.assertEqual(self.log.read_text().splitlines(),
+                         ['A kickstart', 'A build', 'A bootout', 'B kickstart', 'B build', 'B bootout'])
+
+    def test_failed_or_unconfirmed_stop_retains_ownership_for_next_run(self):
+        for failure, rc in (('fail-stop', 5), ('noop-stop', 1), ('print-error', 5)):
+            with self.subTest(failure=failure):
+                (self.root / 'hold.A').touch()
+                first = self.launch('A', 'run', 'build', '0')
+                self.wait_for('A.build')
+                (self.root / failure).touch()
+                (self.root / 'hold.A').unlink()
+                self.finish(first, rc)
+                self.assertTrue(self.vm.exists())
+                self.assertTrue(self.owner.exists())
+                (self.root / failure).unlink()
+                self.finish(self.launch('B', 'run', 'build', '0'))
+                self.assertFalse(self.vm.exists())
+                self.assertFalse(self.owner.exists())
+                (self.root / 'A.build').unlink()
+
+    def test_failed_stop_does_not_mask_failed_command(self):
+        (self.root / 'fail-stop').touch()
+        self.finish(self.launch('A', 'run', 'build', '27'), 27)
+        self.assertTrue(self.owner.exists())
+        self.assertTrue(self.vm.exists())
+
+    def test_failed_start_cleans_registration_and_releases_lock(self):
+        (self.root / 'loaded').touch()
+        (self.root / 'fail-start').touch()
+        first = self.launch('A', 'run', 'build', '0')
+        self.finish(first, 78)
+        self.assertFalse((self.root / 'A.build').exists())
+        self.assertFalse((self.owner.parent / str(first.pid)).exists())
+        self.assertFalse(self.owner.exists())
+        (self.root / 'fail-start').unlink()
+        self.finish(self.launch('B', 'run', 'build', '0'))
+        self.assertFalse(self.vm.exists())
+
+    def test_manual_vm_survives_run_and_unknown_launchctl_state(self):
+        self.finish(self.launch('manual', 'start'))
+        self.finish(self.launch('A', 'run', 'build', '0'))
+        self.assertTrue(self.vm.exists())
+        self.assertFalse(self.owner.exists())
+        (self.root / 'print-error').touch()
+        self.finish(self.launch('B', 'run', 'build', '0'), 5)
+        self.assertFalse((self.root / 'B.build').exists())
+        self.assertFalse(self.owner.exists())
+        self.assertNotIn('bootout', self.log.read_text())
+
+    def test_manual_start_takes_over_and_stop_refuses_an_active_build(self):
+        (self.root / 'hold.A').touch()
+        first = self.launch('A', 'run', 'build', '0')
+        self.wait_for('A.build')
+        self.finish(self.launch('manual', 'stop'), 1)
+        self.finish(self.launch('manual', 'start'))
+        (self.root / 'hold.A').unlink()
+        self.finish(first)
+        self.assertTrue(self.vm.exists())
+        self.assertFalse(self.owner.exists())
+        self.finish(self.launch('manual', 'stop'))
+        self.assertFalse(self.vm.exists())
 
 
 FAKE_HOSTAGENT = """#!/bin/bash
@@ -737,8 +979,10 @@ class ColimaGuardHarness:
 
     def lock_is_free(self):
         result = subprocess.run(
-            ['/usr/bin/lockf', '-k', '-t', '0', str(self.lock), '/bin/true'],
+            ['/usr/bin/lockf', '-k', '-t', '0', str(self.lock), '/usr/bin/true'],
             capture_output=True)
+        if result.returncode != 75:  # EX_TEMPFAIL = contended
+            result.check_returncode()
         return result.returncode == 0
 
     def cleanup(self):

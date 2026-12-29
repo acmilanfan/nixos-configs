@@ -15,7 +15,11 @@ helpers are in `nixos/common/home-darwin.nix` and `darwin/mac-*.nix`.
 
    The builder holds its whole `memorySize` while it runs, so it is loaded
    stopped (`darwin/common.nix`). `sup-vm-hyprland` and
-   `create-utm-vm-hyprland` start it for their build and stop it afterwards.
+   `create-utm-vm-hyprland` share it across overlapping builds. The last
+   `linux-builder run` stops a builder started by a run. Explicit `start`
+   keeps it running until manual `stop`, which refuses while a build is
+   registered. Run these commands as the same ordinary user so they share
+   the lifecycle lock. Failed shutdown retains ownership for retry.
    For anything else, use `linux-builder start` / `stop` / `status`, or
    `linux-builder run <cmd>`. A `sup` that fails with
    `Required system: 'aarch64-linux'` (for example after
