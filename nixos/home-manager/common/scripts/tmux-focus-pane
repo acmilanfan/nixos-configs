@@ -123,8 +123,8 @@ if (( ${#clients[@]} == 0 )); then
   clients=("$target")
 fi
 
-tmux select-window -t "$session:$window" 2>/dev/null
-tmux select-pane -t "$pane" 2>/dev/null
+tmux select-window -t "$session:$window" 2>/dev/null || exit 1
+tmux select-pane -t "$pane" 2>/dev/null || exit 1
 
 # The title is rewritten when the client redraws; force that now so the caller
 # does not race the terminal's OSC handling.
@@ -136,10 +136,15 @@ done
 # Expand it for the pane (same context the client uses) to get the title the
 # client's terminal must now carry.
 fmt=$(tmux show -Av -t "$session" set-titles-string 2>/dev/null)
+title=""
 if [[ -n $fmt ]]; then
-  title=$(tmux display -p -t "$pane" "$fmt" 2>/dev/null)
-  [[ -n $title ]] && printf 'title=%s\n' "$title"
+  title=$(tmux display -p -t "$pane" "$fmt" 2>/dev/null) || exit 1
 fi
+# Query the session's current window/pane, not the requested pane itself.
+# It may have disappeared or another selection may have won the race.
+active=$(tmux display -p -t "$session:" '#{pane_id}' 2>/dev/null) || exit 1
+[[ $active == "$pane" ]] || exit 1
+[[ -n $title ]] && printf 'title=%s\n' "$title"
 for client in "${clients[@]}"; do
   pid=$(tmux display -p -t "$client" '#{client_pid}' 2>/dev/null)
   [[ -n $pid ]] && printf 'client=%s %s\n' "$client" "$pid"

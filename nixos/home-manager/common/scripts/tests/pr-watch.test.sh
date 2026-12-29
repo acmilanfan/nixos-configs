@@ -23,16 +23,19 @@ WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/pr-watch-test.XXXXXX")" && pwd -P)
 SHIM="$WORK/shim"
 mkdir -p "$SHIM"
 export WORK
+unset OPENCODE_SESSION_ID
 
 cat > "$SHIM/gh" <<'SH'
 #!/usr/bin/env bash
 cycle=$(cat "$WORK/cycle" 2>/dev/null || echo 0)
 case "$*" in
-  "pr view --json number,url,headRepositoryOwner,headRepository")
+  "pr view "*"--json number,url,headRepositoryOwner,headRepository")
+    [[ ${CHANGE:-} == resolve ]] && touch "$WORK/switched"
     echo '{"number":7,"url":"https://github.com/o/r/pull/7"}' ;;
   "pr view https://github.com/o/r/pull/7 --json"*)
     cycle=$((cycle + 1)); echo "$cycle" > "$WORK/cycle"
-    state=OPEN; [ "$cycle" -ge 4 ] && state=CLOSED
+    end=4; [[ ${CHANGE:-} == stale-gap || ${CHANGE:-} == held ]] && end=5
+    state=OPEN; [ "$cycle" -ge "$end" ] && state=CLOSED
     printf '{"state":"%s","mergeable":"MERGEABLE","headRefOid":"abc1234","statusCheckRollup":[],"comments":[],"reviews":[]}\n' "$state" ;;
   "api user --jq .login") echo me ;;
   "api repos/o/r/pulls/7/comments --paginate")
@@ -42,17 +45,55 @@ case "$*" in
       *) echo '[{"id":1,"user":{"login":"bob"}},{"id":2,"user":{"login":"bob"}}]' ;;
     esac ;;
   "api repos/o/r/pulls/7/comments/"*)
+    [[ ${CHANGE:-} == before-text ]] && touch "$WORK/switched"
     echo '{"id":2,"user":{"login":"bob"},"author_association":"MEMBER","body":"please fix"}' ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 SH
 cat > "$SHIM/tmux" <<'SH'
 #!/usr/bin/env bash
+cmd=${PANE_CMD-claude} id=ses_A state=${PANE_STATE-done} mode=0
+[[ $cmd == *opencode* ]] || id=""
+if [[ -f $WORK/switched ]]; then
+  case ${CHANGE:-} in
+    process) ;;
+    shell) cmd=zsh ;;
+    busy) state=needs-input ;;
+    mode) mode=1 ;;
+    *) id=ses_B ;;
+  esac
+fi
+if [[ ${CHANGE:-} == held && -e $WORK/cycle && $(cat "$WORK/cycle") == 3 ]]; then
+  state=needs-input
+fi
+if [[ ${CHANGE:-} == stale-gap && -e $WORK/cycle ]]; then
+  case $(cat "$WORK/cycle") in
+    3) cmd=zsh ;;
+    4) cmd=opencode2 id=ses_B ;;
+  esac
+fi
 case "$1" in
-  display) case "$*" in *pane_current_command*) echo "${PANE_CMD-claude}" ;; *pane_in_mode*) echo 0 ;; *) echo ;; esac ;;
-  show) echo "${PANE_STATE-done}" ;;
-  send-keys) shift; printf '%s\n' "$*" >> "$WORK/typed" ;;
+  display)
+    fmt=${!#}
+    fmt=${fmt//'#{pane_id}'/%1}
+    fmt=${fmt//'#{pane_pid}'/123}
+    fmt=${fmt//'#{pane_current_command}'/$cmd}
+    fmt=${fmt//'#{pane_in_mode}'/$mode}
+    fmt=${fmt//'#{@agent_state}'/$state}
+    echo "${fmt//'#{@opencode-session}'/$id}" ;;
+  show) echo "$state" ;;
+  send-keys)
+    shift; printf '%s\n' "$*" >> "$WORK/typed"
+    cat "$WORK/cycle" >> "$WORK/when"
+    case ${CHANGE:-} in before-enter|shell|busy|mode|process) touch "$WORK/switched" ;; esac ;;
+  run-shell)
+    [[ ${CHANGE:-} == detach ]] && touch "$WORK/switched"
+    bash -c "$3" ;;
 esac
+SH
+cat > "$SHIM/ps" <<'SH'
+#!/usr/bin/env bash
+if [[ ${CHANGE:-} == process && -e $WORK/switched ]]; then echo 789; else echo 456; fi
 SH
 chmod +x "$SHIM"/*
 
@@ -89,7 +130,7 @@ woken() { grep -q 'new comment from bob' "$WORK/$1/typed" 2>/dev/null; }
 
 pane_case stale-shell zsh idle
 check "a stale marker does not get text typed into a shell" not_typed stale-shell
-check "a marked pane without an agent holds the message" grep -q 'holding' "$WORK/stale-shell/log"
+check "a marked shell cannot start a watch" grep -q 'no longer runs an agent, stopping' "$WORK/stale-shell/log"
 
 pane_case plain-shell zsh ""
 check "an unmarked shell gets nothing typed" not_typed plain-shell
@@ -103,6 +144,35 @@ for cmd in claude .claude-wrapped opencode .opencode-wrapped .opencode-wrapp \
   pane_case "agent-$i" "$cmd" ""
   check "an unmarked $cmd pane is woken" woken "agent-$i"
 done
+
+OPENCODE_SESSION_ID=ses_other pane_case caller opencode2 "done"
+check "caller is already in a different session" not_typed caller
+CHANGE=held pane_case held opencode2 "done"
+check "a pending question holds text and Enter until this session is idle" \
+  test "$(cat "$WORK/held/when")" = $'4\n4'
+for change in resolve before-text stale-gap; do
+  CHANGE=$change pane_case "$change" opencode2 "done"
+  check "$change: never type into the replacement session" not_typed "$change"
+done
+for change in before-enter shell busy mode process; do
+  CHANGE=$change pane_case "$change" opencode2 "done"
+  check "$change: sent text to the original session" woken "$change"
+  check "$change: no submission or retry after target changed" test "$(wc -l < "$WORK/$change/typed")" -eq 1
+done
+
+# The detached worker must inherit the original target, even if a different
+# conversation is open by the time run-shell starts the worker.
+for change in detach unchanged; do
+  dir="$WORK/$change"
+  mkdir "$dir"
+  cp "$SCRIPT_DIR/pr-watch" "$dir/pr-watch"
+  chmod +x "$dir/pr-watch"
+  XDG_STATE_HOME="$dir/state" WORK="$dir" CHANGE=$change PATH="$SHIM:$PATH" PANE_CMD=opencode2 \
+    "$dir/pr-watch" --pane %1 --interval 0 > "$dir/log" 2>&1
+done
+check "an unchanged detached worker delivers" woken unchanged
+check "the fake detached worker ran" test -e "$WORK/detach/switched"
+check "the detached worker cannot adopt the replacement" not_typed detach
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if (( fail > 0 )); then

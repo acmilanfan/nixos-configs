@@ -72,13 +72,8 @@ let
   # if one was saved, otherwise continue the most recent conversation in the
   # pane's directory.
   #
-  # opencode's saved argv does not name the conversation that was on screen
-  # (launched bare => `opencode`), so `--continue` can pick a different, more
-  # recently updated session in the same project. Resolve the exact session
-  # from the restored pane title (`OC | <title>`, set from the save before the
-  # command runs) via `opencode session list --format json`; fall back to
-  # --continue when the title is missing, truncated or unknown. A saved
-  # `--continue` is treated as fallback (not as explicit) for opencode.
+  # Older saves may lack an OpenCode pin. Try a unique pane title before
+  # --continue; when several sessions match, launch without a session.
   agentResume = pkgs.writeShellScriptBin "agent-resume" ''
     set -u
     cmd="''${1:-}"
@@ -119,10 +114,12 @@ let
           want="''${pane_title#OC | }"
           want="''${want%…}"
           sessions="$("$cmd" session list --format json 2>/dev/null || true)"
-          id="$(printf '%s' "$sessions" | jq -r --arg want "$want" '
-            (map(select(.title == $want)) | .[0].id) //
-            (map(select(.title | startswith($want))) | .[0].id) // empty' 2>/dev/null || true)"
-          if [ -n "$id" ] && [ "$id" != "null" ]; then
+          id="$(printf '%s' "$sessions" | jq -r --arg want "$want" --arg title "$pane_title" '
+            map(select(.title == $want)) as $exact |
+            (if ($exact | length) > 0 and ($title | endswith("…") | not) then $exact
+             else map(select(.title | startswith($want))) end) |
+            if length > 1 then "ambiguous" else .[0].id // empty end' 2>/dev/null || true)"
+          if [[ $id == ambiguous || $id =~ ^ses_[a-zA-Z0-9_-]+$ ]]; then
             args=()
             for arg in "$@"; do
               case "$arg" in
@@ -130,6 +127,7 @@ let
                 *) args+=("$arg") ;;
               esac
             done
+            [ "$id" != ambiguous ] || exec "$cmd" "''${args[@]}"
             exec "$cmd" -s "$id" "''${args[@]}"
           fi
           ;;
@@ -145,6 +143,7 @@ let
   # Rewrite tmux-resurrect save files so agent panes carry their exact
   # conversation id instead of relying on `--continue` guessing the most
   # recently updated one:
+  #  - opencode: the TUI publishes the selected session, even after switching
   #  - claude: ~/.claude/sessions/<pid>.json records sessionId + the tmux pane
   #  - agy: the running process holds <data>/presence/<conversation-id>.lock
   # Runs as @resurrect-hook-post-save-layout with the save file as $1.
@@ -159,7 +158,7 @@ let
     pins="$(mktemp)"
     trap 'rm -f "$pane_map" "$pins"' EXIT
 
-    tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}	#{pane_id}	#{pane_pid}' >"$pane_map" 2>/dev/null || exit 0
+    tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}	#{pane_id}	#{pane_pid}	#{pane_current_command}	#{@opencode-session}' >"$pane_map" 2>/dev/null || exit 0
     [ -s "$pane_map" ] || exit 0
 
     pane_key_for_pid() {
@@ -206,6 +205,12 @@ let
       done
     fi
 
+    # Only accept a shell-safe session ID from a foreground OpenCode TUI.
+    # macOS truncates the wrapped process names to 15 characters.
+    awk -F'\t' '
+      NF == 5 && $4 ~ /^(opencode2?|\.opencode-wrapped|\.opencode-wrapp|\.opencode2-wrapped|\.opencode2-wrap)$/ &&
+      $5 ~ /^ses_[a-zA-Z0-9_-]+$/ { print $1 "\t-s " $5 }
+    ' "$pane_map" >>"$pins"
     [ -s "$pins" ] || exit 0
 
     awk -F'\t' -v OFS='\t' -v pins="$pins" '
@@ -220,11 +225,19 @@ let
         extra = pin[key]
         if (extra != "" && $11 != "" && $11 != ":") {
           cmd = substr($11, 2)
-          gsub(/[ \t]+(-c|--continue)([ \t]+|$)/, " ", cmd)
-          gsub(/[ \t]+(-r|--resume)[ \t]+[^-][^ \t]*/, " ", cmd)
-          gsub(/[ \t]+(-r|--resume)([ \t]+|$)/, " ", cmd)
-          gsub(/[ \t]+--conversation[ \t]+[^-][^ \t]*/, " ", cmd)
-          gsub(/[ \t]+--(resume|conversation)=[^ \t]*/, " ", cmd)
+          if (extra ~ /^-s /) {
+            # The inline restore mapping matches the public executable name.
+            sub(/^([^ \t]*\/)?\.opencode2?-wrapped([ \t]+|$)/, "opencode ", cmd)
+            if (cmd !~ /^([^ \t]*\/)?opencode2?([ \t]|$)/) { print; next }
+            # Remove all stale resume flags, including adjacent ones.
+            while (sub(/[ \t]+(-c|--continue|(-s|--session)(=|[ \t]+)[^ \t]+)([ \t]+|$)/, " ", cmd)) {}
+          } else {
+            gsub(/[ \t]+(-c|--continue)([ \t]+|$)/, " ", cmd)
+            gsub(/[ \t]+(-r|--resume)[ \t]+[^-][^ \t]*/, " ", cmd)
+            gsub(/[ \t]+(-r|--resume)([ \t]+|$)/, " ", cmd)
+            gsub(/[ \t]+--conversation[ \t]+[^-][^ \t]*/, " ", cmd)
+            gsub(/[ \t]+--(resume|conversation)=[^ \t]*/, " ", cmd)
+          }
           sub(/^[ \t]+/, "", cmd)
           sub(/[ \t]+$/, "", cmd)
           $11 = ":" cmd " " extra
@@ -244,6 +257,12 @@ let
     # one-shot helper calls (ai-branch-name) must not touch any pane: without
     # TMUX_PANE the indicator would pick another agent pane of the same kind
     [ "''${AGENT_STATE_OFF:-}" = 1 ] && exit 0
+    # OpenCode publishes pending permissions immediately, then asks for the
+    # desktop alert only if the request survives the grace period.
+    desktop=""
+    case "''${1:-}" in
+      --quiet|--notify) desktop="$1"; shift ;;
+    esac
     "${tmux-agent-indicator}/share/tmux-plugins/agent-indicator/scripts/agent-state.sh" "$@"
 
     AGENT="" STATE=""
@@ -283,7 +302,8 @@ let
       [ "$prev" != "$STATE" ] && tmux refresh-client -S 2>/dev/null
     fi
     # PreToolUse fires on every tool call: only transitions notify
-    [ -n "$pane" ] && [ "$prev" = "$STATE" ] && exit 0
+    [ "$desktop" = --quiet ] && exit 0
+    [ "$desktop" != --notify ] && [ -n "$pane" ] && [ "$prev" = "$STATE" ] && exit 0
 
     ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
       if pgrep -x "Hammerspoon" > /dev/null; then
@@ -336,7 +356,7 @@ in
       set-hook -g client-attached 'run-shell "${tmuxUpdateEnv}/bin/tmux-update-env; command -v hypr-tmux-client >/dev/null 2>&1 && hypr-tmux-client record #{client_tty} #{client_pid} >/dev/null 2>&1 || true"'
       set-hook -g client-detached 'run-shell -b "command -v hypr-tmux-client >/dev/null 2>&1 && hypr-tmux-client detach #{client_tty} >/dev/null 2>&1 || true"'
 
-      # Pin exact agent conversations (claude/agy) into every resurrect save
+      # Pin exact agent conversations into every resurrect save
       set -g @resurrect-hook-post-save-layout '${agentPinSessions}/bin/agent-pin-sessions'
 
       ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''

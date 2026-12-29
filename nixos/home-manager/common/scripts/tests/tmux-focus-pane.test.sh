@@ -38,6 +38,8 @@ cat > "$SHIM/tmux" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$LOG"
 case "${1:-}" in
+  select-window|select-pane)
+    [[ -e "$FIXTURE_DIR/$1-fails" ]] && exit 1 ;;
   list-clients)
     if [[ " $* " == *" -t "* ]]; then
       cat "${FIXTURE_DIR}/session_clients" 2>/dev/null
@@ -54,6 +56,9 @@ case "${1:-}" in
       '#{session_name}') cat "${FIXTURE_DIR}/session" 2>/dev/null ;;
       '#{window_index}') cat "${FIXTURE_DIR}/window" 2>/dev/null ;;
       '#{client_pid}') cat "${FIXTURE_DIR}/pid" 2>/dev/null ;;
+      '#{pane_id}')
+        [[ -e "$FIXTURE_DIR/gone" ]] && exit 1
+        if [[ -e "$FIXTURE_DIR/wrong" ]]; then echo %56; else echo %55; fi ;;
       *)
         # Per-client title for --source-title, keyed by tty. The target pane
         # keeps the single target `title` fixture.
@@ -241,6 +246,23 @@ hasnt "switch-client -c /dev/ttys040" && ok "retry with several titles: leaves t
   || bad "retry with several titles: leaves the later match alone" "$(tr '\n' ';' < "$LOG")"
 
 # --- no clients, unknown pane, bad pane --------------------------------------
+for failure in select-window-fails select-pane-fails gone wrong; do
+  fixture "$failure"
+  echo focus-test > "$FIXTURE_DIR/session"
+  echo 2 > "$FIXTURE_DIR/window"
+  printf '/dev/ttys039\n/dev/ttys047\n' > "$FIXTURE_DIR/session_clients"
+  echo '#{session_name}:#{window_index}' > "$FIXTURE_DIR/format"
+  echo focus-test:2 > "$FIXTURE_DIR/title"
+  echo 4242 > "$FIXTURE_DIR/pid"
+  touch "$FIXTURE_DIR/$failure"
+  run %55
+  if [[ $RUN_EXIT -eq 1 && -z $RUN_OUT ]] && has "select-window -t focus-test:2"; then
+    ok "$failure after discovery: neither client reported"
+  else
+    bad "$failure after discovery" "exit=$RUN_EXIT out=[$RUN_OUT] err=[$RUN_ERR]"
+  fi
+done
+
 fixture nobody
 printf 'focus-test\n' > "$FIXTURE_DIR/session"
 printf '2\n' > "$FIXTURE_DIR/window"
