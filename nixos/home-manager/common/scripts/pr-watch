@@ -132,7 +132,8 @@ clear_request() {
   [[ -n $request ]] || return 0
   rm -f "$request/ack"
   rmdir "$request" || true
-  rmdir "$route_dir" 2>/dev/null || true
+  # Another watch can be between creating the shared pane directory and
+  # allocating its request. Only remove the request owned by this process.
   request=""
 }
 trap 'clear_request; rm -f "$pidfile" "$STATE_DIR/$slug.pane"' EXIT

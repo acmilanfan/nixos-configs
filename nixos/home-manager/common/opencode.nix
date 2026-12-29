@@ -1536,10 +1536,24 @@ print("model_settings: default=%s" % want)
         return previous, desired
 
 
-    def reconcile(root, stage, previous, desired):
+    def undo_asset(target, saved, published):
+        # Leave a concurrent local edit alone. New entries have no old copy;
+        # retired entries should still be absent when we restore them.
+        if os.path.lexists(target):
+            if published is None or identity(target) != published:
+                warn(target.name)
+                return
+        if saved is not None:
+            saved.replace(target)
+        else:
+            target.unlink(missing_ok=True)
+
+
+    def reconcile(root, stage, previous, desired, rollback):
         owned = {}
         for key in sorted(previous.keys() | desired.keys()):
             target = root / key
+            src = stage / key
             if os.path.lexists(target):
                 known = key in previous and (
                     target.is_symlink() or target.is_file())
@@ -1547,18 +1561,22 @@ print("model_settings: default=%s" % want)
                     warn(key)
                     continue
                 if key not in desired:
-                    target.unlink()
+                    target.replace(src)
+                    rollback.callback(undo_asset, target, src, None)
                     continue
                 if desired[key] != previous[key]:
-                    (stage / key).replace(target)
+                    # Preserve the old entry in staging until the tracking
+                    # manifest is committed. Roll back assets before caches.
+                    exchange(src, target)
+                    rollback.callback(undo_asset, target, src, desired[key])
             elif key in desired:
                 # Publish new paths exclusively, even if a user created the
                 # destination between the check and this operation.
-                src = stage / key
                 if src.is_symlink():
                     target.symlink_to(os.readlink(src))
                 else:
                     os.link(src, target)
+                rollback.callback(undo_asset, target, None, desired[key])
             else:
                 continue
             owned[key] = desired[key]
@@ -1587,7 +1605,7 @@ print("model_settings: default=%s" % want)
             # either path. Keep the originals until reconciliation succeeds.
             with ExitStack() as rollback:
                 publish(cache, (market, kibana), rollback)
-                reconcile(root, stage, previous, desired)
+                reconcile(root, stage, previous, desired, rollback)
                 rollback.pop_all()
 
 

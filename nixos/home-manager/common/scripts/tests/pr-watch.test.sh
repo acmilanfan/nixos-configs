@@ -181,6 +181,9 @@ done
 OPENCODE_SESSION_ID=ses_A pane_case acknowledged opencode2 "done"
 check "two independent samples allow delivery" test "$(sort -u "$WORK/acknowledged/requests" | wc -l)" -eq 2
 check "confirmed session receives Enter" grep -qxF -- '-t %1 Enter' "$WORK/acknowledged/typed"
+routes="$WORK/acknowledged/state/pr-watch/routes-987-%1"
+check "another watcher can allocate a request after its peer finishes" test -d "$routes"
+check "completed requests leave no acknowledgements" test -z "$(find "$routes" -mindepth 1 -print 2>/dev/null)"
 CHANGE=held pane_case held opencode2 "done"
 check "a pending question holds text and Enter until this session is idle" \
   test "$(cat "$WORK/held/when")" = $'4\n4'

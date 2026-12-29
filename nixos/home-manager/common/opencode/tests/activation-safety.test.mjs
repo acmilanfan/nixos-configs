@@ -707,6 +707,43 @@ test("failed refresh and partial conversion retain previous assets; a successful
   }
 });
 
+test("mid-install failure rolls back new files and links before removing new clones", async () => {
+  const { home, root, market, kibana, run } = await workAssets();
+  await rename(market, join(home, "remote-market"));
+  await rename(kibana, join(home, "remote-kibana"));
+  // The missing command directory fails after both agent entries were written.
+  await rm(join(root, "command"), { recursive: true });
+  const failed = await run();
+  assert.match(failed.stderr, /work asset sync failed/);
+  assert.deepEqual(await readdir(join(root, "agent")), []);
+  for (const path of [market, kibana, join(root, ".nix-work-assets.json")]) {
+    await assert.rejects(lstat(path), { code: "ENOENT" });
+  }
+  await mkdir(join(root, "command"));
+  await run();
+  assert.equal(await readFile(join(root, "agent/app-health.md"), "utf8"), "fixture worker");
+  await run(disabledData);
+  assert.deepEqual(await readdir(join(root, "agent")), []);
+});
+
+test("a later publication error restores updated and retired assets and their tracker", async () => {
+  const { root, run, source, plugin } = await workAssets();
+  await source("obsolete.md", "old agent");
+  await run();
+  const files = ["agent/fresh.md", "agent/obsolete.md", ".nix-work-assets.json"];
+  const snapshot = () => Promise.all(files.map(name => readFile(join(root, name), "utf8")));
+  const original = await snapshot();
+  await source("fresh.md", "replacement");
+  await unlink(join(plugin, "agents/obsolete.md"));
+  await rm(join(root, "command"), { recursive: true });
+  assert.match((await run()).stderr, /work asset sync failed/);
+  assert.deepEqual(await snapshot(), original);
+  await mkdir(join(root, "command"));
+  await run();
+  assert.match(await readFile(join(root, "agent/fresh.md"), "utf8"), /replacement/);
+  await assert.rejects(lstat(join(root, "agent/obsolete.md")), { code: "ENOENT" });
+});
+
 test("first installation publishes both staged clones and rolls back a failed second exchange", async () => {
   const { home, root, market, kibana, run } = await workAssets();
   await rename(market, join(home, "remote-market"));
