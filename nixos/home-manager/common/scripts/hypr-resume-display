@@ -15,6 +15,7 @@ VERIFY_SLEEP=${HYPR_RESUME_VERIFY_SLEEP:-0.25}
 VERIFY_DEADLINE_MS=${HYPR_RESUME_VERIFY_DEADLINE_MS:-5000}
 VERIFY_QUERY_TIMEOUT=${HYPR_RESUME_VERIFY_QUERY_TIMEOUT:-1s}
 LOCK_TIMEOUT=${HYPR_RESUME_LOCK_TIMEOUT:-8s}
+MUTEX_TIMEOUT=${HYPR_RESUME_MUTEX_TIMEOUT:-15}
 
 log() { printf 'hypr-resume-display: %s\n' "$*" >&2; }
 lid_closed() {
@@ -30,19 +31,34 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
 fi
 pending="$XDG_RUNTIME_DIR/hypr-suspend-lock.pending"
 retry="$XDG_RUNTIME_DIR/hypr-suspend-lock.retry"
+active="$XDG_RUNTIME_DIR/hypr-suspend-lock.active"
 exec 8>"$XDG_RUNTIME_DIR/hypr-display-wake.lock" || exit 1
 recover=0
+busy=0
 if [ "${1:-}" = --after-sleep ]; then
-    # Close the gate before waiting: a previous idle callback might already
-    # be restoring the layout. Never clear a newer prepare on completion.
-    : > "$pending" || exit 1
-    flock -w 15 8 || { log "display recovery busy"; exit 1; }
-    mv -f "$pending" "$retry" || exit 1
-    recover=1
+    # Advance preparation atomically *before* waiting. A new prepare during
+    # the wait owns a separate gate; a timeout still leaves recovery queued.
+    if [ -e "$pending" ]; then
+        mv -f "$pending" "$retry" || exit 1
+    else
+        : > "$retry" || exit 1
+    fi
+    flock -w "$MUTEX_TIMEOUT" 8 || busy=1
 else
     flock -n 8 || exit 1
-    [ ! -e "$pending" ] || exit 1
-    [ ! -e "$retry" ] || recover=1
+fi
+[ ! -e "$pending" ] || exit 1
+if [ "$busy" = 0 ]; then
+    # Only the display owner may claim or clear active. An abandoned claim
+    # requires the same confirmation on retry. Never clear a queued successor.
+    if [ -e "$retry" ]; then
+        mv -f "$retry" "$active" || exit 1
+    fi
+    if [ -e "$active" ]; then
+        recover=1
+    elif [ "${1:-}" = --after-sleep ]; then
+        exit 0 # another display owner already completed this recovery
+    fi
 fi
 
 # Re-arm the sleep guard for the next suspend/close cycle.
@@ -62,6 +78,11 @@ if ! timeout --kill-after="$KILL_AFTER" "$GUARD_TIMEOUT" \
     if [ ! -e "$READY" ]; then
         log "hypr-sleep-guard not ready"
     fi
+fi
+
+if [ "$busy" = 1 ]; then
+    log "display recovery busy; retry on next wake"
+    exit 1
 fi
 
 lock_confirmed() {
@@ -89,7 +110,7 @@ fi
 dpms_on() {
     # Layout restoration can take several seconds. Check again immediately
     # before dispatch, including for a new suspend during an idle wake.
-    if { [ "$recover" = 1 ] && ! lock_confirmed; } || [ -e "$pending" ]; then
+    if { [ "$recover" = 1 ] && ! lock_confirmed; } || [ -e "$pending" ] || [ -e "$retry" ]; then
         log "lock or suspend cycle changed; refusing DPMS-on"
         return 1
     fi
@@ -99,7 +120,7 @@ dpms_on() {
         return 1
     fi
     if [ "$recover" = 1 ]; then
-        rm -f "$retry" || return 1
+        rm -f "$active" || return 1
     fi
     return 0
 }
@@ -119,6 +140,7 @@ internal_shutdown_verified() {
     ' >/dev/null 2>&1
 }
 
+[ ! -e "$pending" ] && [ ! -e "$retry" ] || exit 1
 if lid_closed; then
     if command -v yb-mode >/dev/null 2>&1; then
         if ! timeout --kill-after="$KILL_AFTER" "$CMD_TIMEOUT" yb-mode resume-sleep >/dev/null 2>&1; then

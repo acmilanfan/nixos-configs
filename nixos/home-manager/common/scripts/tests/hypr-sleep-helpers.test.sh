@@ -294,7 +294,7 @@ TEST_REAL_TIMEOUT=1 HYPR_RESUME_LOCK_TIMEOUT=0.1s TEST_LOCK_MODE=hang TEST_LOCKE
   bash "$RESUME" --after-sleep >/dev/null 2>&1
 check "actual resume without a marker blocks on timed-out lock" no_wake
 reset_log
-TEST_LOCK_MODE=wait bash "$RESUME" --after-sleep >/dev/null 2>&1 &
+TEST_LOCK_MODE="wait" bash "$RESUME" --after-sleep >/dev/null 2>&1 &
 wake_pid=$!
 for _ in {1..100}; do [ -e "$WORK/locking" ] && break; sleep 0.01; done
 check "actual resume starts recovery" test -e "$WORK/locking"
@@ -318,14 +318,53 @@ reset_log
   # The suspend gate must be visible even before the resume gets that mutex.
   bash "$RESUME" --after-sleep 7>&- >/dev/null 2>&1 &
   waiting=$!
-  for _ in {1..100}; do [ -e "$RUN/hypr-suspend-lock.pending" ] && break; sleep 0.01; done
-  [ -e "$RUN/hypr-suspend-lock.pending" ]
-  rc=$?
+  for _ in {1..100}; do [ -e "$RUN/hypr-suspend-lock.retry" ] && break; sleep 0.01; done
+  rc=0
+  [ -e "$RUN/hypr-suspend-lock.retry" ] || rc=1
   exec 7>&-
   wait "$waiting" || exit 1
   exit "$rc"
 )
 check "missing suspend gate is repaired before waiting on a busy display" test "$?" -eq 0
+
+reset_log
+rm -f "$WORK/locking" "$WORK/continue"
+TEST_LOCK_MODE="wait" bash "$RESUME" --after-sleep >/dev/null 2>&1 &
+wake_pid=$!
+for _ in {1..100}; do [ -e "$WORK/locking" ] && break; sleep 0.01; done
+check "first recovery owns display" test -e "$WORK/locking"
+bash "$PREPARE" >/dev/null 2>&1
+HYPR_RESUME_MUTEX_TIMEOUT=0.1 "$REAL_TIMEOUT" 2s bash "$RESUME" --after-sleep >/dev/null 2>&1
+check "second resume times out independently" test "$?" -eq 1
+check "second resume rearms guard despite contention" test -e "$HYPR_SLEEP_GUARD_READY"
+check "contended resume did not run recovery concurrently with first owner" \
+  test "$(grep -c '^hyprlock-session start' "$LOG")" -eq 2 # one resume plus prepare
+touch "$WORK/continue"
+wait "$wake_pid"
+check "previous recovery cannot wake for second cycle" no_wake
+reset_log
+TEST_LOCK_MODE=fail bash "$RESUME" >/dev/null 2>&1
+check "idle can retry the timed-out cycle" grep -q '^hyprlock-session start' "$LOG"
+check "idle retry still requires lock" no_wake
+bash "$RESUME" >/dev/null 2>&1
+check "subsequent retry restores once" test "$(grep -c '^hyprctl dispatch .*dpms.*on' "$LOG")" -eq 1
+
+reset_log
+(
+  exec 7>"$RUN/hypr-display-wake.lock"
+  flock -n 7 || exit 1
+  HYPR_RESUME_MUTEX_TIMEOUT=2 bash "$RESUME" --after-sleep 7>&- >/dev/null 2>&1 &
+  waiting=$!
+  for _ in {1..100}; do [ -e "$RUN/hypr-suspend-lock.retry" ] && break; sleep 0.01; done
+  queued=0
+  [ -e "$RUN/hypr-suspend-lock.retry" ] && queued=1
+  bash "$PREPARE" 7>&- >/dev/null 2>&1
+  exec 7>&-
+  wait "$waiting" && exit 1
+  [ "$queued" = 1 ] && ! bash "$RESUME" >/dev/null 2>&1 && no_wake && [ -e "$RUN/hypr-suspend-lock.pending" ]
+)
+check "waiting resume and idle leave a later preparation intact" test "$?" -eq 0
+bash "$RESUME" --after-sleep >/dev/null 2>&1
 
 # --- resume: holds closed-lid DPMS until internal outputs disappear --------
 rm -f "$HYPR_SLEEP_GUARD_READY"

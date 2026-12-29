@@ -54,6 +54,17 @@ cat > "$SHIM/hyprctl" <<'SH'
 case "${1:-}" in
   locked)
     [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || { echo "no signature" >&2; exit 1; }
+    if [ -n "${BAD_QUERY:-}" ]; then
+      echo query >> "$STATE/queries"
+      if [ "$(wc -l < "$STATE/queries")" -ge "${BAD_FROM:-2}" ]; then
+        case "$BAD_QUERY" in
+          unknown) echo unknown ;;
+          error) exit 1 ;;
+          *) echo "$BAD_QUERY"; exit 1 ;;
+        esac
+        exit 0
+      fi
+    fi
     cat "$STATE/locked"
     ;;
   instances)
@@ -160,6 +171,28 @@ run_absence() { # run_absence <delay> <iterations>
 }
 
 echo "== hyprlock-session =="
+
+for bad in unknown error true false; do
+  reset_state
+  : > "$STATE/queries"
+  set_locked true
+  if start_stale &&
+     ! BAD_QUERY=$bad HYPRLOCK_START_TIMEOUT=1 "$SCRIPT_DIR/hyprlock-session" start &&
+     [ "$(wc -l < "$STATE/queries")" -ge 2 ] && kill -0 "$STALE_PID" && [ ! -s "$LOG" ]; then
+    ok "inconclusive second query ($bad) preserves live locker and fails start"
+  else
+    no "inconclusive second query ($bad) preserves live locker and fails start"
+  fi
+  reap_stale
+done
+reset_state
+: > "$STATE/queries"
+if ! BAD_QUERY=true BAD_FROM=3 HYPRLOCK_START_TIMEOUT=1 "$SCRIPT_DIR/hyprlock-session" start &&
+   grep -qx hyprlock "$LOG"; then
+  ok "failed query printing true cannot confirm a new locker"
+else
+  no "failed query printing true cannot confirm a new locker"
+fi
 
 reset_state
 if start_stale stubborn &&
