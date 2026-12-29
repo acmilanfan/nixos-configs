@@ -1,21 +1,36 @@
 # Evaluate the real modules against fabricated secrets; never decrypt anything.
-{ secretsFile, username ? "gentooway" }:
+{ secretsFile, username ? "gentooway", disabled ? false }:
 let
   root = ../../../../..;
-  inputs = (builtins.getFlake (toString root)).inputs;
-  lib = inputs.nixpkgs.lib // {
-    hm.dag = import (inputs.home-manager + "/modules/lib/dag.nix") { inherit lib; };
+  # Never evaluate the host flake or materialize its private inputs. Only the
+  # public package set and DAG library are needed for these activation tests.
+  nodes = (builtins.fromJSON (builtins.readFile (root + "/flake.lock"))).nodes;
+  source = name: (builtins.fetchTree nodes.${nodes.root.inputs.${name}}.locked).outPath;
+  inputs = {
+    sops-nix = { };
+    llm-agents.packages.${builtins.currentSystem} = {
+      claude-code = "/fixture/claude-code";
+      antigravity-cli = "/fixture/agy";
+    };
+    cc-skills-golang = "/fixture/golang";
+    superpowers = "/fixture/superpowers";
+    gemini-cli-security = "/fixture/security";
+    gemini-cli-code-review = "/fixture/review";
   };
-  pkgs = import inputs.nixpkgs {
-    system = builtins.currentSystem;
-    overlays = [
-      (import (root + "/nixos/common/overlays.nix") { inherit inputs; })
-      inputs.mcp-nixos.overlays.default
-    ];
+  base = import (source "nixpkgs") { system = builtins.currentSystem; };
+  lib = base.lib // {
+    hm.dag = import (source "home-manager" + "/modules/lib/dag.nix") { inherit lib; };
+  };
+  pkgs = base // {
+    git = "/fixture/git";
+    opencode-agent-memory = "/fixture/memory";
+    mcp-nixos = "/fixture/mcp-nixos";
+    # Execute the real converter source without building the writer's checks.
+    writers.writePython3 = name: _: text: "@converter:${builtins.toFile name text}@";
   };
 
   # Fabricated eval-time values only; no real secrets are read.
-  fixtureSecrets = {
+  fixtureSecrets = if disabled then { } else {
     claude = {
       workMarketplaceName = "fixture-marketplace";
       workMarketplaceRepo = "fixture/repo";
@@ -94,6 +109,8 @@ let
     in
     if value == null then "" else value.data;
 in {
+  python = "${pkgs.python3}/bin/python3";
+  yamlPath = "${pkgs.python3Packages.pyyaml}/${pkgs.python3.sitePackages}";
   secretNames = builtins.attrNames sopsModule.config.content.sops.secrets;
   hasSecret = builtins.hasAttr "context7/apiKey" sopsModule.config.content.sops.secrets;
   envTemplate = sopsModule.config.content.sops.templates."ai-env.sh";

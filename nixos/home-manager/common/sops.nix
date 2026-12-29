@@ -176,10 +176,6 @@ in
         # Personal-account credential: Nix downloads, and the GitHub MCP
         # off the work machine.
         "github/personal_token" = { };
-        "sonar/apiKey" = { };
-        "sonar/url" = { };
-        "mcp/ragUrl" = { };
-        "mcp/scorecardUrl" = { };
 
         # System services
         "syncthing_api_key" = { };
@@ -241,16 +237,27 @@ in
               export PLANE_WORKSPACE_SLUG="${planeSlug}"
             ''}
             ${readSecret "GITHUB_PERSONAL_ACCESS_TOKEN" githubMcpTokenKey}; export GITHUB_PERSONAL_ACCESS_TOKEN
-            ${readSecret "SONAR_API_KEY" "sonar/apiKey"}; export SONAR_API_KEY
-            ${readSecret "SONAR_URL" "sonar/url"}; export SONAR_URL
-            ${readSecret "RAG_MCP_URL" "mcp/ragUrl"}; export RAG_MCP_URL
-            ${readSecret "SCORECARD_MCP_URL" "mcp/scorecardUrl"}; export SCORECARD_MCP_URL
             ${readSecret "OBS_PASSWORD" "obsWebsocketPassword"}; export OBS_PASSWORD
-            # Work MCP credentials (work-mcp.nix). Work-only declarations are
-            # absent on personal hosts; clear stale inherited values there.
-            ${lib.optionalString (!isWork && workMcp.credentials != { }) ''
-              unset ${lib.concatStringsSep " " (lib.attrValues workMcp.credentials)}
-            ''}${lib.optionalString (isWork && workMcp.credentials != { }) ''
+            # Clear fixed names and the *previous* generation's dynamic names.
+            # Pass names only to child shells. Never expand an inherited name
+            # as shell syntax or clear unrelated Jenkins variables by wildcard.
+            unset ${lib.concatStringsSep " " (workMcp.fixedEnv ++ workMcp.jenkinsEnv)}
+            _nix_clear_jenkins() {
+              local name
+              while IFS= read -r name; do
+                case "$name" in
+                  *[!A-Z0-9_]*) ;;
+                  JENKINS_?*_TOKEN) unset "$name" ;;
+                esac
+              done <<< "''${NIX_MANAGED_JENKINS_TOKENS-}"
+            }
+            _nix_clear_jenkins
+            unset -f _nix_clear_jenkins
+            unset NIX_MANAGED_JENKINS_TOKENS
+            ${lib.optionalString (isWork && workMcp.jenkinsEnv != [ ]) ''
+              export NIX_MANAGED_JENKINS_TOKENS=${lib.escapeShellArg (lib.concatStringsSep "\n" workMcp.jenkinsEnv)}
+            ''}
+            ${lib.optionalString isWork ''
               # An empty value clears any inherited value, so a missing or
               # empty secret cannot keep stale credentials in the environment.
               ${lib.concatStrings (lib.mapAttrsToList (key: env: ''

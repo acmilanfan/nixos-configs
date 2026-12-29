@@ -551,6 +551,7 @@ EOF
   # locked write path, and only when they differ. Entries dropped from the Nix
   # config are removed; servers added by hand are left alone.
   home.activation.claudeMcpServers = lib.mkIf isWork (lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+  (
     ${privateFileHelpers}
     CLAUDE_DIR="$HOME/.claude"
     CLAUDE_JSON="$HOME/.claude.json"
@@ -570,67 +571,64 @@ EOF
       echo "Claude Code: removing MCP server $name failed; retried on the next activation" >&2
       return 1
     }
-    mcp_present() {
-      local name="$1" present
-      if [ ! -e "$CLAUDE_JSON" ]; then
-        return 1
-      fi
-      present=$($JQ -r --arg n "$name" 'if (.mcpServers | type) == "object" and (.mcpServers | has($n)) then "yes" else "no" end' "$CLAUDE_JSON" 2>/dev/null) || return 0
-      [ "$present" = yes ]
-    }
-
-    PENDING=$'\n'
+    # A failed read cannot establish absence. Leave both the live config and
+    # tracking untouched until the next activation.
+    SERVERS='{}'
+    if [[ -e "$CLAUDE_JSON" || -L "$CLAUDE_JSON" ]]; then
+      SERVERS=$($JQ -ceS -s '
+        if length == 1 and (.[0] | type == "object") then
+          .[0] | if has("mcpServers") then .mcpServers else {} end | objects
+        else empty end' "$CLAUDE_JSON" 2>/dev/null) || {
+        echo "Claude Code: cannot read MCP server configuration; skipping changes" >&2
+        exit 0
+      }
+    fi
+    NEW_STATE=""
+    OWNED=$'\n'
     if [ -f "$MCP_STATE" ] && [ ! -L "$MCP_STATE" ]; then
       while IFS= read -r name; do
         [ -n "$name" ] || continue
         if [ "$(printf '%s' "$WANT" | $JQ --arg n "$name" 'has($n)')" = true ]; then
+          OWNED="''${OWNED}''${name}"$'\n'
           continue
         fi
-        # Already absent from ~/.claude.json: drop it from tracking without
-        # needing a failing remove call. An unreadable file stays unknown and
-        # is handled by the remove result below.
-        if ! mcp_present "$name"; then
+        if ! $JQ -e --arg n "$name" 'has($n)' <<< "$SERVERS" >/dev/null; then
           continue
         fi
         echo "Removing Claude Code MCP server no longer in the Nix config: $name"
         if ! claude_mcp_remove "$name"; then
-          case "$PENDING" in
-            *$'\n'"$name"$'\n'*) ;;
-            *) PENDING="''${PENDING}''${name}"$'\n' ;;
-          esac
+          NEW_STATE="''${NEW_STATE}''${name}"$'\n'
         fi
       done < "$MCP_STATE"
     fi
 
-    for name in $(printf '%s' "$WANT" | $JQ -r 'keys[]'); do
+    while IFS= read -r name; do
       want=$(printf '%s' "$WANT" | $JQ -cS --arg n "$name" '.[$n]')
-      have=$($JQ -cS --arg n "$name" '.mcpServers[$n] // empty' "$CLAUDE_JSON" 2>/dev/null || true)
+      have=$($JQ -cS --arg n "$name" 'if has($n) then .[$n] else empty end' <<< "$SERVERS")
+      if [[ -n "$have" && "$OWNED" != *$'\n'"$name"$'\n'* ]]; then
+        echo "Claude Code: keeping unmanaged MCP server $name; rename or remove it to allow Nix management" >&2
+        continue
+      fi
       if [ "$want" != "$have" ]; then
         echo "Updating Claude Code MCP server: $name"
-        [ -z "$have" ] || claude_mcp_remove "$name" || true
-        # A failure only warns: the entry then differs from the Nix config, so
-        # the next activation retries it.
-        claude_mcp add-json -s user "$name" "$want" \
-          || echo "Claude Code: adding MCP server $name failed; retried on the next activation" >&2
+        if [ -n "$have" ] && ! claude_mcp_remove "$name"; then
+          NEW_STATE="''${NEW_STATE}''${name}"$'\n'
+          continue
+        fi
+        if ! claude_mcp add-json -s user "$name" "$want"; then
+          echo "Claude Code: adding MCP server $name failed; retried on the next activation" >&2
+          continue
+        fi
       fi
-    done
-
-    NEW_STATE=""
-    for name in $(printf '%s' "$WANT" | $JQ -r 'keys[]'); do
       NEW_STATE="''${NEW_STATE}''${name}"$'\n'
-    done
-    if [ "$PENDING" != $'\n' ]; then
-      while IFS= read -r name; do
-        [ -n "$name" ] || continue
-        NEW_STATE="''${NEW_STATE}''${name}"$'\n'
-      done <<< "$PENDING"
-    fi
+    done < <($JQ -r 'keys[]' <<< "$WANT")
     if [[ ! -v DRY_RUN ]]; then
       write_private_file "$MCP_STATE" "$NEW_STATE" || {
         echo "Claude Code: cannot publish MCP tracking file $MCP_STATE" >&2
         exit 1
       }
     fi
+  )
   '');
 
   # Automate extension installation on activation

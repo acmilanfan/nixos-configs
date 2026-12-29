@@ -16,7 +16,26 @@ let
   pypiPins = lib.importJSON ./pypi-pins.json;
 
   # legacy-qa-jenkins -> JENKINS_LEGACY_QA_JENKINS_TOKEN
-  jenkinsTokenEnv = name: "JENKINS_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] name)}_TOKEN";
+  jenkinsTokenEnv = name:
+    if builtins.match "[A-Za-z0-9_-]+" name == null then
+      throw "Invalid Jenkins server name for ai-env.sh"
+    else "JENKINS_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] name)}_TOKEN";
+  jenkinsCredentials = lib.mapAttrs' (name: _: lib.nameValuePair "jenkins/${name}" (jenkinsTokenEnv name))
+    (jenkins.servers or { });
+  agent1Credentials = {
+    "agent1/prodApiKey" = "AGENT1_API_KEY";
+    "agent1/qaApiKey" = "AGENT1_QA_API_KEY";
+  };
+  elasticCredentials = {
+    "elastic/qaApiKey" = "ELASTIC_API_KEY_QA";
+    "elastic/prodApiKey" = "ELASTIC_API_KEY_PROD";
+  };
+  serviceCredentials = {
+    "sonar/apiKey" = "SONAR_API_KEY";
+    "sonar/url" = "SONAR_URL";
+    "mcp/ragUrl" = "RAG_MCP_URL";
+    "mcp/scorecardUrl" = "SCORECARD_MCP_URL";
+  };
 
   # Client-neutral specs; `ref` renders an env-var reference for one client.
   # Remote: { url; bearer; }. Local: { command; env ? { }; }.
@@ -74,16 +93,13 @@ in
   kibanaWorkers = [ "app-health" "edge-health" "perf-health" "platform-health" ];
 
   # Credentials to decrypt and export from ai-env.sh: sops key -> env var.
-  credentials =
-    lib.optionalAttrs (cfg ? agent1) {
-      "agent1/prodApiKey" = "AGENT1_API_KEY";
-      "agent1/qaApiKey" = "AGENT1_QA_API_KEY";
-    }
-    // lib.optionalAttrs kibanaEnabled {
-      "elastic/qaApiKey" = "ELASTIC_API_KEY_QA";
-      "elastic/prodApiKey" = "ELASTIC_API_KEY_PROD";
-    }
-    // lib.mapAttrs' (name: _: lib.nameValuePair "jenkins/${name}" (jenkinsTokenEnv name)) (jenkins.servers or { });
+  credentials = serviceCredentials
+    // lib.optionalAttrs (cfg ? agent1) agent1Credentials
+    // lib.optionalAttrs kibanaEnabled elasticCredentials
+    // jenkinsCredentials;
+  # Fixed names remain reserved even if an integration is later disabled.
+  fixedEnv = lib.attrValues (serviceCredentials // agent1Credentials // elasticCredentials);
+  jenkinsEnv = lib.attrValues jenkinsCredentials;
 
   # Shape `claude mcp add-json` stores in ~/.claude.json, so an unchanged
   # entry compares equal and isn't rewritten on every switch.

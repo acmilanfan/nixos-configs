@@ -1193,12 +1193,18 @@ print("model_settings: default=%s" % want)
   # keeping the system-prompt body verbatim.
   # -------------------------------------------------------------------------
 
-  agentConverter = pkgs.writers.writePython3 "convert-claude-agent"
+  workAssetSync = pkgs.writers.writePython3 "sync-opencode-work-assets"
     {
       libraries = [ pkgs.python3Packages.pyyaml ];
       flakeIgnore = [ "E111" "E114" "E121" ];
     } ''
+    import hashlib
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
     import sys
+    import tempfile
     import yaml
 
     MODEL_MAP = {
@@ -1345,18 +1351,7 @@ print("model_settings: default=%s" % want)
             f.write(body)
 
 
-    def plugin_name_for(src):
-        # src is .../plugins/<plugin>/agents/<file>.md
-        import os
-        return os.path.basename(os.path.dirname(os.path.dirname(src)))
-
-
-    def main():
-        import os
-
-        dest_dir = sys.argv[1]
-        sources = sys.argv[2:]
-
+    def convert_agents(sources, dest_dir):
         # Several plugins ship an agent with the same conventional basename
         # (e.g. every language plugin has its own rag-caller.md). The
         # destination is a single flat directory, so writing all of them
@@ -1366,23 +1361,27 @@ print("model_settings: default=%s" % want)
         # troubleshooter-java.md) keep their plain name.
         by_basename = {}
         for src in sources:
-            by_basename.setdefault(os.path.basename(src), []).append(src)
+            by_basename.setdefault(src.name, []).append(src)
 
         prefixed = 0
         failed = 0
         for src in sources:
-            base = os.path.basename(src)
+            base = src.name
             if len(by_basename[base]) > 1:
-                dst_name = f"{plugin_name_for(src)}-{base}"
+                # src is .../plugins/<plugin>/agents/<file>.md
+                dst_name = f"{src.parent.parent.name}-{base}"
                 prefixed += 1
             else:
                 dst_name = base
             try:
-                convert_one(src, os.path.join(dest_dir, dst_name))
-            except Exception as e:
+                dst = dest_dir / dst_name
+                if dst.exists():
+                    raise ValueError("duplicate agent output")
+                convert_one(src, dst)
+            except Exception:
                 failed += 1
                 print(
-                    f"convert-claude-agent: failed to convert '{src}': {e}",
+                    f"convert-claude-agent: failed to convert '{src}'",
                     file=sys.stderr,
                 )
 
@@ -1402,10 +1401,158 @@ print("model_settings: default=%s" % want)
                 f"convert-claude-agent: unmapped non-MCP tools: {names}",
                 file=sys.stderr,
             )
+        if failed:
+            raise ValueError("incomplete agent conversion")
+
+
+    def refresh(path, repo):
+        if path.is_symlink():
+            raise ValueError("linked cache")
+        if (path / ".git").is_dir():
+            args = ["-C", path, "pull", "-q", "--ff-only"]
+        else:
+            args = ["clone", "-q", f"git@github-work:{repo}.git", path]
+        subprocess.run(["git", *args], check=True)
+
+
+    def children(path):
+        # Unlike a glob, an unreadable directory must fail the refresh.
+        try:
+            return sorted(p for p in path.iterdir()
+                          if not p.name.startswith("."))
+        except FileNotFoundError:
+            return []
+
+
+    def stage_assets(stage, market, repo, kibana, workers):
+        if not repo:
+            return  # Explicit disablement is authoritative.
+        refresh(market, repo)
+        sources = []
+        for plugin in children(market / "plugins"):
+            if not plugin.is_dir():
+                continue
+            for dest, src in [("skills", "skills"), ("command", "commands")]:
+                if (plugin / src).is_dir():
+                    (stage / dest / plugin.name).symlink_to(plugin / src)
+            sources.extend(p for p in children(plugin / "agents")
+                           if p.suffix == ".md")
+        if sources:
+            convert_agents(sources, stage / "agent")
+
+        if workers:
+            manifest = market / ".claude-plugin/marketplace.json"
+            plugins = json.loads(manifest.read_text())["plugins"]
+            if not isinstance(plugins, list):
+                raise ValueError("invalid marketplace")
+            for plugin in plugins:
+                if plugin["name"] != "kibana":
+                    continue
+                source = plugin["source"]["repo"]
+                if not source:
+                    raise ValueError("missing plugin source")
+                refresh(kibana, source)
+                skills = kibana / "skills"
+                if skills.is_dir():
+                    (stage / "skills/kibana").symlink_to(skills)
+                for worker in workers:
+                    path = kibana / "harnesses/opencode/agent" / (worker + ".md")
+                    if path.is_file():
+                        (stage / "agent" / path.name).symlink_to(path)
+
+
+    def identity(path):
+        if path.is_symlink():
+            return "link:" + os.readlink(path)
+        if path.is_file():
+            return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        raise ValueError("unexpected asset type")
+
+
+    def warn(path):
+        print(f"opencode: keeping unmanaged {path}; rename or remove it "
+              "to allow Nix management", file=sys.stderr)
+
+
+    def reconcile(root, stage, folders):
+        state = root / ".nix-work-assets.json"
+        previous = {}
+        desired = {str(p.relative_to(stage)): identity(p)
+                   for folder in folders for p in (stage / folder).iterdir()}
+        if state.is_symlink():
+            raise ValueError("linked tracking file")
+        if state.exists():
+            previous = json.loads(state.read_text())
+            if not isinstance(previous, dict):
+                raise ValueError("invalid tracking file")
+            for key in previous:
+                folder, _, name = key.partition("/")
+                invalid = not name or "/" in name or name.startswith(".")
+                if folder not in folders or invalid:
+                    raise ValueError("invalid asset path")
+        else:
+            # The old list proves a name was generated, but has no hashes.
+            # Adopt only a listed file matching a fresh conversion exactly.
+            legacy = root / ".nix-work-agents"
+            if not legacy.is_symlink() and legacy.is_file():
+                for name in legacy.read_text().splitlines():
+                    key = "agent/" + name
+                    if desired.get(key, "").startswith("sha256:"):
+                        previous[key] = desired[key]
+
+        owned = {}
+        for key in sorted(previous.keys() | desired.keys()):
+            target = root / key
+            if os.path.lexists(target):
+                known = key in previous and (
+                    target.is_symlink() or target.is_file())
+                if not known or identity(target) != previous[key]:
+                    warn(key)
+                    continue
+                if key not in desired:
+                    target.unlink()
+                    continue
+                if desired[key] != previous[key]:
+                    (stage / key).replace(target)
+            elif key in desired:
+                # Publish new paths exclusively, even if a user created the
+                # destination between the check and this operation.
+                src = stage / key
+                if src.is_symlink():
+                    target.symlink_to(os.readlink(src))
+                else:
+                    os.link(src, target)
+            else:
+                continue
+            owned[key] = desired[key]
+
+        pending = stage / "state"
+        pending.write_text(json.dumps(owned, sort_keys=True) + "\n")
+        pending.replace(state)
+
+
+    def main():
+        os.umask(0o077)
+        root, market, kibana = map(Path, sys.argv[1:4])
+        folders = ("agent", "skills", "command")
+        if root.is_symlink() or any((root / d).is_symlink() for d in folders):
+            raise ValueError("linked asset directory")
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            stage = Path(tmp)
+            for folder in folders:
+                (stage / folder).mkdir()
+            stage_assets(stage, market, sys.argv[4], kibana, sys.argv[5:])
+            reconcile(root, stage, folders)
 
 
     if __name__ == "__main__":
-        main()
+        try:
+            main()
+        except (OSError, ValueError, KeyError, TypeError,
+                subprocess.CalledProcessError) as error:
+            print(f"opencode: work asset sync failed ({type(error).__name__})",
+                  file=sys.stderr)
+            sys.exit(1)
   '';
 
   workAssetsDir = "$HOME/.cache/opencode-work-assets";
@@ -1658,7 +1805,7 @@ EOF
   home.file.".claude/rules/planning.md".text = config.home.file."ai/instructions/planning.md".text;
   home.file.".gemini/AGENTS.md".text = config.home.file."ai/instructions/planning.md".text;
 
-  # Note: agentConverter is a bare writers.writePython3 script (a file, not a
+  # Note: workAssetSync is a bare writers.writePython3 script (a file, not a
   # package with bin/), so it's invoked directly by path from the activation
   # script below rather than added to home.packages (buildEnv can't merge a
   # bare file at the top level).
@@ -1745,83 +1892,13 @@ EOF
   # URL comes from the secrets submodule and conversion happens post-clone.
   home.activation.opencodeWorkAssets = lib.mkIf isWork (
     lib.hm.dag.entryAfter [ "writeBoundary" "opencodeWorkspace" ] ''
-      export PATH="${pkgs.git}/bin:$PATH:/usr/bin"
-      export GIT_SSH_COMMAND="/usr/bin/ssh"
-
-      ${lib.optionalString (workMarketplaceRepo != "") ''
-        if [ -d "${workAssetsDir}/.git" ]; then
-          run git -C "${workAssetsDir}" pull -q --ff-only || true
-        else
-          run git clone "git@github-work:${workMarketplaceRepo}.git" "${workAssetsDir}" || true
-        fi
-
-        for plugin_dir in "${workAssetsDir}"/plugins/*/skills; do
-          [ -d "$plugin_dir" ] || continue
-          plugin_name=$(basename "$(dirname "$plugin_dir")")
-          run ln -sfn "$plugin_dir" "$HOME/.config/opencode/skills/$plugin_name"
-        done
-
-        for cmd_dir in "${workAssetsDir}"/plugins/*/commands; do
-          [ -d "$cmd_dir" ] || continue
-          plugin_name=$(basename "$(dirname "$cmd_dir")")
-          run ln -sfn "$cmd_dir" "$HOME/.config/opencode/command/$plugin_name"
-        done
-
-        # Regenerate from scratch each run: the converter decides, across the
-        # full set of source agents, which basenames collide across plugins
-        # and need a plugin-name prefix, so stale flat-named output from a
-        # previous (colliding) run doesn't linger alongside the fix. Only the
-        # last run's output (named in AGENT_STATE) is removed, so agents
-        # written by hand in the folder stay, and only once the new set
-        # converted: if the converter fails, the previous agents are kept.
-        AGENT_DIR="$HOME/.config/opencode/agent"
-        AGENT_STATE="$HOME/.config/opencode/.nix-work-agents"
-        agent_files=("${workAssetsDir}"/plugins/*/agents/*.md)
-        if [ -e "''${agent_files[0]}" ]; then
-          AGENT_STAGE=$(mktemp -d)
-          if ${agentConverter} "$AGENT_STAGE" "''${agent_files[@]}" \
-            && staged=("$AGENT_STAGE"/*.md) && [ -e "''${staged[0]}" ]; then
-            if [ -f "$AGENT_STATE" ]; then
-              while IFS= read -r f; do
-                case "$f" in ""|*/*|.*) continue ;; esac
-                run rm -f "$AGENT_DIR/$f"
-              done < "$AGENT_STATE"
-            else
-              # First run with a state file: everything here came from the
-              # old rm-all-and-regenerate step, except the kibana links.
-              for f in "$AGENT_DIR"/*.md; do
-                [ -L "$f" ] || run rm -f "$f"
-              done
-            fi
-            run cp "$AGENT_STAGE"/*.md "$AGENT_DIR"/
-            [[ -v DRY_RUN ]] || (cd "$AGENT_STAGE" && ls -1 -- *.md) > "$AGENT_STATE"
-          else
-            echo "opencode: converting the work agents failed; kept the previous ones" >&2
-          fi
-          rm -rf "$AGENT_STAGE"
-        fi
-      ''}
-
-      ${lib.optionalString workMcp.kibanaEnabled ''
-        # Kibana plugin (an external repo in the marketplace): what its
-        # install-opencode.sh sets up, from a clone kept at a fixed path. The
-        # repo comes from the marketplace manifest, so nothing company-specific
-        # is committed here. MCP servers are in workMcp.opencode.
-        KIBANA_DIR="${workMcp.kibanaPluginDir}"
-        KIBANA_REPO=$(${pkgs.jq}/bin/jq -r '.plugins[] | select(.name == "kibana") | .source.repo // empty' \
-          "${workAssetsDir}/.claude-plugin/marketplace.json" 2>/dev/null || true)
-        if [ -d "$KIBANA_DIR/.git" ]; then
-          run git -C "$KIBANA_DIR" pull -q --ff-only || true
-        elif [ -n "$KIBANA_REPO" ]; then
-          run git clone -q "git@github-work:$KIBANA_REPO.git" "$KIBANA_DIR" || true
-        fi
-        if [ -d "$KIBANA_DIR/skills" ]; then
-          run ln -sfn "$KIBANA_DIR/skills" "$HOME/.config/opencode/skills/kibana"
-          for worker in ${lib.concatStringsSep " " workMcp.kibanaWorkers}; do
-            run ln -sfn "$KIBANA_DIR/harnesses/opencode/agent/$worker.md" "$HOME/.config/opencode/agent/$worker.md"
-          done
-        fi
-      ''}
+      if [[ ! -v DRY_RUN ]]; then
+        PATH="${pkgs.git}/bin:$PATH:/usr/bin" GIT_SSH_COMMAND="/usr/bin/ssh" \
+          ${workAssetSync} "$HOME/.config/opencode" "${workAssetsDir}" \
+          "${workMcp.kibanaPluginDir}" ${lib.escapeShellArg workMarketplaceRepo} \
+          ${lib.optionalString workMcp.kibanaEnabled (lib.concatStringsSep " " workMcp.kibanaWorkers)} \
+          || echo "opencode: will retry work assets on the next activation" >&2
+      fi
     ''
   );
 }

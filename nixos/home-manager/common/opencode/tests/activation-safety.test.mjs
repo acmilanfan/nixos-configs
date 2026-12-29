@@ -8,7 +8,9 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   readdir,
+  rename,
   rm,
   stat,
   symlink,
@@ -26,6 +28,7 @@ const runHelper = 'run() { if [[ -v DRY_RUN ]]; then echo "$@"; else "$@"; fi; }
 const ciphertext = "context7:\n  apiKey: ENC[fixture]\n";
 let homeData;
 let workData;
+let disabledData;
 let generation;
 
 before(async () => {
@@ -33,15 +36,16 @@ before(async () => {
   const root = await mkdtemp(join(scratch, "evaluation-"));
   const secretsFile = join(root, "secrets.yaml");
   await writeFile(secretsFile, ciphertext);
-  const evaluate = async (username) => {
+  const evaluate = async (username, disabled = false) => {
     const result = await execute("nix", [
       "eval", "--impure", "--json", "--file", fixturePath, "--apply",
-      `f: f { secretsFile = ${JSON.stringify(secretsFile)}; username = ${JSON.stringify(username)}; }`,
+      `f: f { secretsFile = ${JSON.stringify(secretsFile)}; username = ${JSON.stringify(username)}; disabled = ${disabled}; }`,
     ], { timeout: 120000 });
     return JSON.parse(result.stdout);
   };
   homeData = await evaluate("gentooway");
   workData = await evaluate("andreishumailov");
+  disabledData = await evaluate("andreishumailov", true);
   generation = homeData.generationTemplate.content;
 });
 
@@ -223,6 +227,50 @@ test("work MCP credentials and github/token are scoped to the work identity", as
   assert.notEqual(workData.opencodeWorkAssetsActivation, "");
 });
 
+const services = {
+  "sonar/apiKey": "SONAR_API_KEY",
+  "sonar/url": "SONAR_URL",
+  "mcp/ragUrl": "RAG_MCP_URL",
+  "mcp/scorecardUrl": "SCORECARD_MCP_URL",
+};
+
+test("personal declarations exclude work-only services; work still exports all four", async () => {
+  assert.deepEqual(homeData.secretNames, [
+    "aiProxy/apiKey", "aiProxy/claude", "aiProxy/claudeKey", "aiProxy/mistralCompletion",
+    "aiProxy/openai", "aiProxy/selfHosted", "aiProxy/selfHostedKey", "context7/apiKey",
+    "github/personal_token", "obsWebsocketPassword", "syncthing_api_key",
+    "telegram/allowed_user_id", "telegram/bot_token",
+  ]);
+  const home = await tempHome("services-");
+  await writeSecretFiles(home, services);
+  for (const [key, name] of Object.entries(services)) {
+    assert(workData.secretNames.includes(key));
+    const show = `\nprintf '%s' "\${${name}-absent}"`;
+    const work = await runActivation(workData.envTemplate.content + show, home);
+    assert.equal(work.stdout, name);
+    const personal = await runActivation(homeData.envTemplate.content + show, home, { env: { [name]: "old" } });
+    assert.equal(personal.stdout, "absent");
+  }
+});
+
+test("a later generation clears dropped inherited names only, in bash and zsh", async () => {
+  const home = await tempHome("env-generation-");
+  const names = ["AGENT1_API_KEY", "AGENT1_QA_API_KEY", "ELASTIC_API_KEY_QA",
+    "ELASTIC_API_KEY_PROD", "JENKINS_LEGACY_QA_JENKINS_TOKEN"];
+  await writeSecretFiles(home, workData.workCredentials);
+  const next = join(home, "next");
+  await writeFile(next, renderPaths(disabledData.envTemplate.content, home));
+  for (const shell of ["bash", "zsh"]) {
+    const flags = shell === "zsh" ? ["-f", "-eu"] : ["-eu"];
+    const check = (expected) => names.map(name => `test "\${${name}-absent}" = ${expected || name}`).join("\n");
+    const child = `. "$HOME/next"\n. "$HOME/next"\n${check("absent")}\ntest "$JENKINS_PERSONAL_TOKEN" = mine`;
+    await execute(shell, [...flags, "-c", renderPaths(workData.envTemplate.content, home)
+      + `\n${check()}\nexec ${shell} ${flags.join(" ")} -c '${child}'`], {
+      env: { HOME: home, PATH: process.env.PATH, JENKINS_PERSONAL_TOKEN: "mine" },
+    });
+  }
+});
+
 test("home ai-env keeps personal auth and proxy fallback, and clears stale work variables", async () => {
   const home = await tempHome("home-env-");
   await writeSecretFiles(home, {
@@ -310,6 +358,51 @@ test("work ai-env exports work credentials and clears empty or inherited values"
   assert.equal(lines._v, "keep-v");
   assert.equal(lines.UNRELATED_VARIABLE, "keep-unrelated");
   for (const name of envNames) assert.equal(lines[name], expected[name], name);
+});
+
+test("Claude adds once, skips identical and different manual names, removes only successful additions", async () => {
+  const home = await tempHome("claude-owned-");
+  const file = join(home, ".claude.json");
+  const log = join(home, "calls");
+  const stub = join(home, "claude");
+  const manual = {
+    "agent1-mcp": { type: "http", url: "https://agent1-prod.fixture", headers: { Authorization: "Bearer ${AGENT1_API_KEY}" } },
+    "agent1-mcp-qa": { type: "http", url: "https://manual.fixture" },
+  };
+  await writeFile(file, JSON.stringify({ mcpServers: manual }));
+  await writeFile(stub, `#!${process.execPath}
+const fs = require("node:fs");
+const [cmd, action, scope, user, name, spec] = process.argv.slice(2);
+if (cmd !== "mcp" || scope !== "-s" || user !== "user") process.exit(2);
+const file = process.env.HOME + "/.claude.json";
+const obj = JSON.parse(fs.readFileSync(file));
+fs.appendFileSync(process.env.HOME + "/calls", action + " " + name + "\\n");
+if (action === "remove") delete obj.mcpServers[name];
+else if (action === "add-json" && !process.env.FAIL_ADD && !(name in obj.mcpServers)) obj.mcpServers[name] = JSON.parse(spec);
+else process.exit(1);
+fs.writeFileSync(file, JSON.stringify(obj));
+`, { mode: 0o755 });
+  const run = (data, env) => runActivation(data.claudeMcpServersActivation.replaceAll(data.claudePath, stub), home, { env });
+  const live = async () => JSON.parse(await readFile(file, "utf8")).mcpServers;
+  const state = join(home, ".claude/.nix-mcp-servers");
+  const first = await run(workData, { FAIL_ADD: "1" });
+  assert.deepEqual(await live(), manual);
+  assert.match(first.stderr, /agent1-mcp/);
+  assert.doesNotMatch(first.stderr, /https:|Bearer/);
+  assert.equal(await readFile(state, "utf8"), "");
+  await run(workData);
+  await run(workData);
+  assert.equal((await live())["legacy-qa-jenkins"].type, "stdio");
+  const saved = await readFile(file);
+  const before = await readFile(state);
+  await writeFile(file, "{");
+  assert.match((await run(disabledData)).stderr, /cannot read/);
+  assert.deepEqual(await readFile(state), before);
+  await writeFile(file, saved);
+  await run(disabledData);
+  await run(disabledData);
+  assert.deepEqual(await live(), manual);
+  assert.equal(await readFile(log, "utf8"), "add-json legacy-qa-jenkins\n".repeat(2) + "remove legacy-qa-jenkins\n");
 });
 
 test("failed Claude MCP removals stay tracked, already absent entries clear, and tracking is atomic", async () => {
@@ -458,6 +551,136 @@ test("Claude MCP tracking replaces directory symlinks and guards actual director
   assert.equal((await lstat(statePath)).isFile(), true);
   assert.equal((await stat(statePath)).mode & 0o777, 0o600);
   assert.deepEqual(new Set((await readFile(statePath, "utf8")).trim().split("\n").filter(Boolean)), new Set(wantNames));
+});
+
+async function workAssets() {
+  const home = await tempHome("work-assets-");
+  const root = join(home, ".config/opencode");
+  const market = join(home, ".cache/opencode-work-assets");
+  const plugin = join(market, "plugins/example");
+  const kibana = join(home, ".cache/opencode-kibana-plugin");
+  const worker = "harnesses/opencode/agent/app-health.md";
+  for (const dir of [join(home, "bin"), ...["skills", "command", "agent"].map(p => join(root, p)),
+    join(market, ".git"), join(market, ".claude-plugin"), join(kibana, ".git"), join(kibana, "skills"),
+    dirname(join(kibana, worker)), ...["skills", "commands", "agents"].map(p => join(plugin, p))]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await writeFile(join(market, ".claude-plugin/marketplace.json"),
+    JSON.stringify({ plugins: [{ name: "kibana", source: { repo: "fixture/kibana" } }] }));
+  await writeFile(join(kibana, worker), "fixture worker");
+  await writeFile(join(home, "bin/git"), `#!/bin/sh
+test "$1" = -C && test "$3" = pull && test -z "$FAIL_PULL"
+`, { mode: 0o755 });
+  const converter = join(home, "convert");
+  const marker = workData.opencodeWorkAssetsActivation.match(/@converter:([^@]+)@/);
+  assert(marker);
+  await writeFile(converter, `#!/bin/sh
+export PYTHONPATH=${workData.yamlPath}
+exec ${workData.python} -Bs ${marker[1]} "$@"
+`, { mode: 0o755 });
+  const run = (data = workData, options) => runActivation(data.opencodeWorkAssetsActivation
+    .replaceAll("/fixture/git", home).replaceAll(marker[0], converter), home, options);
+  const source = (name, body) => writeFile(join(plugin, "agents", name), `---\ndescription: test\n---\n${body}`);
+  await source("fresh.md", "first");
+  return { home, root, market, plugin, kibana, run, source };
+}
+
+test("first and repeated conversion preserve manual agents, links, directories and collisions", async () => {
+  const { root, run, source } = await workAssets();
+  await source("manual.md", "collision");
+  await source("linked.md", "collision");
+  await writeFile(join(root, "agent/manual.md"), "manual");
+  await writeFile(join(root, "agent/unrelated.md"), "unrelated");
+  await symlink("../victim", join(root, "agent/linked.md"));
+  await writeFile(join(root, "victim"), "safe");
+  await symlink("elsewhere", join(root, "skills/example"));
+  await mkdir(join(root, "command/example"));
+  await writeFile(join(root, "agent/app-health.md"), "my worker");
+  for (const data of [workData, workData, disabledData, disabledData]) {
+    const result = await run(data);
+    if (data === workData) {
+      assert.match(await readFile(join(root, "agent/fresh.md"), "utf8"), /first/);
+      assert.match(result.stderr, /manual.md/);
+    } else await assert.rejects(lstat(join(root, "agent/fresh.md")), { code: "ENOENT" });
+    assert.equal(await readFile(join(root, "agent/unrelated.md"), "utf8"), "unrelated");
+    assert.equal(await readFile(join(root, "agent/manual.md"), "utf8"), "manual");
+    assert.equal(await readFile(join(root, "agent/app-health.md"), "utf8"), "my worker");
+    assert.equal(await readFile(join(root, "victim"), "utf8"), "safe");
+    assert.equal(await readlink(join(root, "agent/linked.md")), "../victim");
+    assert.equal(await readlink(join(root, "skills/example")), "elsewhere");
+    assert.deepEqual(await readdir(join(root, "command/example")), []);
+  }
+});
+
+test("legacy tracking adopts only a listed agent matching the conversion", async () => {
+  const { root, run, source } = await workAssets();
+  const agent = (name) => join(root, "agent", name);
+  const state = join(root, ".nix-work-assets.json");
+  const original = "---\ndescription: test\nmode: subagent\n---\n\nfirst";
+  await writeFile(join(root, ".nix-work-agents"), "fresh.md\nedited.md\n");
+  await writeFile(agent("fresh.md"), original);
+  await writeFile(agent("edited.md"), "edited");
+  await writeFile(agent("unlisted.md"), original);
+  await source("edited.md", "first");
+  await source("unlisted.md", "first");
+  await run();
+  assert.equal((await stat(state)).mode & 0o777, 0o600);
+  await source("fresh.md", "replacement");
+  await run();
+  assert.match(await readFile(agent("fresh.md"), "utf8"), /replacement/);
+  await run(disabledData);
+  await assert.rejects(lstat(agent("fresh.md")), { code: "ENOENT" });
+  assert.equal(await readFile(agent("edited.md"), "utf8"), "edited");
+  assert.equal(await readFile(agent("unlisted.md"), "utf8"), original);
+});
+
+test("failed refresh and partial conversion retain previous assets; a successful empty set retires them", async () => {
+  const { root, plugin, market, run, source } = await workAssets();
+  const file = join(root, "agent/fresh.md");
+  const skill = join(root, "skills/example");
+  await run(workData, { dryRun: true });
+  assert.deepEqual(await readdir(join(root, "agent")), []);
+  await run();
+  const original = await readFile(file, "utf8");
+  assert.match(original, /first/);
+  assert.equal(await readlink(skill), join(plugin, "skills"));
+  await source("fresh.md", "new body");
+  await run(workData, { env: { FAIL_PULL: "1" } });
+  assert.equal(await readFile(file, "utf8"), original);
+  await writeFile(join(plugin, "agents/bad.md"), "no frontmatter");
+  await run();
+  assert.equal(await readFile(file, "utf8"), original);
+  await unlink(join(plugin, "agents/bad.md"));
+  await run();
+  assert.match(await readFile(file, "utf8"), /new body/);
+  await rename(plugin, join(market, "retired"));
+  await run(workData, { env: { FAIL_PULL: "1" } });
+  assert.equal(await readlink(skill), join(plugin, "skills"));
+  for (let i = 0; i < 2; i++) {
+    await run();
+    for (const path of [file, skill, join(root, "command/example")]) {
+      await assert.rejects(lstat(path), { code: "ENOENT" });
+    }
+  }
+});
+
+test("explicit disablement removes owned links but keeps edited and replaced assets", async () => {
+  const { root, run, kibana } = await workAssets();
+  await run();
+  const file = join(root, "agent/fresh.md");
+  const link = join(root, "command/example");
+  assert.equal(await readlink(join(root, "skills/kibana")), join(kibana, "skills"));
+  assert((await lstat(join(root, "agent/app-health.md"))).isSymbolicLink());
+  await writeFile(file, "my edits");
+  await unlink(link);
+  await symlink("my-command", link);
+  for (const data of [workData, disabledData, disabledData]) {
+    await run(data);
+    assert.equal(await readFile(file, "utf8"), "my edits");
+    assert.equal(await readlink(link), "my-command");
+  }
+  assert.deepEqual(await readdir(join(root, "skills")), []);
+  assert.deepEqual(await readdir(join(root, "agent")), ["fresh.md"]);
 });
 
 test("settings replacement guards actual directories and retries", async () => {
