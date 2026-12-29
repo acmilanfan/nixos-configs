@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gotd/td/tg"
 
+	"tg2kobo/internal/atomicfile"
 	"tg2kobo/internal/book"
 	"tg2kobo/internal/epub"
 	"tg2kobo/internal/mount"
@@ -60,49 +62,37 @@ func credentials() (int, string, error) {
 	return id, hash, nil
 }
 
-// flushPending tries to copy every queued EPUB to the Kobo; returns the
-// list of paths that are still pending.
-func flushPending(pending []string) (remaining []string) {
-	dir, ok := mount.Find(mount.DefaultCandidates())
+// Only a successful copy removes an entry, even if the source cannot
+// currently be found or read.
+func flushPending(out string, pending, candidates []string) (remaining []string) {
+	dir, ok := mount.Find(candidates)
 	if !ok {
 		return pending
 	}
-	for _, p := range pending {
-		if _, err := os.Stat(p); err != nil {
-			fmt.Printf("dropping missing queued book %s\n", p)
-			continue
-		}
-		dst, err := mount.CopyTo(p, dir)
+	for _, name := range pending {
+		dst, err := mount.CopyTo(filepath.Join(out, name), dir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "copy %s failed: %v\n", p, err)
-			remaining = append(remaining, p)
+			fmt.Fprintf(os.Stderr, "copy %s failed: %v\n", name, err)
+			remaining = append(remaining, name)
 			continue
 		}
-		fmt.Printf("copied %s -> %s\n", filepath.Base(p), dst)
+		fmt.Printf("copied %s -> %s\n", name, dst)
 	}
 	return remaining
 }
 
-// writeBook renders m as a single-chapter EPUB in dir and returns its path.
+// writeBook returns the name relative to the output directory.
 func writeBook(dir string, m render.Message) (string, error) {
-	path := filepath.Join(dir, book.FilenameFor(m))
+	name := book.FilenameFor(m)
 	b := epub.Book{
 		Title:    book.TitleFor(m),
 		Author:   "tg2kobo",
 		Chapters: []epub.Chapter{book.ChapterFor(m)},
 	}
-	f, err := os.Create(path)
-	if err != nil {
-		return "", err
-	}
-	if err := epub.Write(f, b); err != nil {
-		f.Close()
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		return "", err
-	}
-	return path, nil
+	err := atomicfile.Write(filepath.Join(dir, name), func(w io.Writer) error {
+		return epub.Write(w, b)
+	})
+	return name, err
 }
 
 func main() {
@@ -112,15 +102,11 @@ func main() {
 		session = flag.String("session", defaultSession(), "path of the Telegram session file")
 		login   = flag.Bool("login", false, "perform interactive login and exit")
 		noCopy  = flag.Bool("no-copy", false, "build the EPUB but do not copy to a mounted Kobo")
+		adopt   = flag.String("adopt-legacy", "", "confirm the resolved chat:ID or channel:ID for pre-upgrade state")
 	)
 	flag.Parse()
 
 	appID, appHash, err := credentials()
-	if err != nil {
-		fatal(err)
-	}
-
-	st, err := state.Load(filepath.Join(*out, ".state.json"))
 	if err != nil {
 		fatal(err)
 	}
@@ -136,62 +122,92 @@ func main() {
 		return
 	}
 
-	var msgs []render.Message
-	err = client.Run(ctx, false, func(api *tg.Client) error {
-		msgs, err = telegram.FetchInbox(ctx, api, *inbox, st.LastMessageID)
-		return err
-	})
+	fetch := func(st *state.State) ([]render.Message, error) {
+		var msgs []render.Message
+		err := client.Run(ctx, false, func(api *tg.Client) error {
+			peer, err := telegram.FindInbox(ctx, api, *inbox)
+			if err != nil {
+				return err
+			}
+			msgs, err = telegram.FetchInbox(ctx, api, peer, st, *adopt)
+			return err
+		})
+		return msgs, err
+	}
+	candidates := mount.DefaultCandidates
+	if *noCopy {
+		candidates = nil
+	}
+	if err := runExport(*out, fetch, candidates); err != nil {
+		fatal(err)
+	}
+}
+
+func runExport(out string, fetch func(*state.State) ([]render.Message, error), candidates func() []string) error {
+	lock, err := state.Lock(out)
 	if err != nil {
-		fatal(err)
+		return err
+	}
+	defer lock.Close()
+
+	statePath := filepath.Join(out, ".state.json")
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+	previousPeer := st.Peer
+	msgs, err := fetch(&st)
+	if err != nil {
+		return err
 	}
 
-	if len(msgs) == 0 && len(st.Pending) == 0 {
-		fmt.Println("nothing new in the inbox; nothing pending for the Kobo")
-		return
-	}
-
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		fatal(err)
-	}
-
-	statePath := filepath.Join(*out, ".state.json")
 	// Messages arrive oldest first; state only ever advances past
 	// messages whose book was actually written, so a failure midway
 	// keeps the progress made so far and retries the rest next run.
 	for _, m := range msgs {
-		path, err := writeBook(*out, m)
+		name, err := writeBook(out, m)
 		if err != nil {
 			if serr := st.Save(statePath); serr != nil {
 				fmt.Fprintln(os.Stderr, "tg2kobo: save state:", serr)
 			}
-			fatal(fmt.Errorf("message %d: %w", m.ID, err))
+			return fmt.Errorf("message %d: %w", m.ID, err)
 		}
-		fmt.Printf("built %s\n", path)
-		if !slices.Contains(st.Pending, path) {
-			st.Pending = append(st.Pending, path)
+		fmt.Printf("built %s\n", filepath.Join(out, name))
+		if !slices.Contains(st.Pending, name) {
+			st.Pending = append(st.Pending, name)
 		}
 		if m.ID > st.LastMessageID {
 			st.LastMessageID = m.ID
 		}
 	}
+	// Publish the cursor and queue together before touching the device.
+	// An interrupted delivery can now be retried from this checkpoint.
+	if len(msgs) > 0 || previousPeer != st.Peer {
+		if err := st.Save(statePath); err != nil {
+			return err
+		}
+	}
 	if len(msgs) > 0 {
 		fmt.Printf("%d new message(s) exported\n", len(msgs))
 	}
-
-	// -no-copy only skips the copy step: books queued by this or earlier
-	// runs stay queued for the next run with a Kobo attached.
-	if !*noCopy {
-		st.Pending = flushPending(st.Pending)
+	if len(st.Pending) == 0 {
+		fmt.Println("nothing new in the inbox; nothing pending for the Kobo")
+		return nil
 	}
-
-	if err := st.Save(statePath); err != nil {
-		fatal(err)
-	}
-
-	switch {
-	case *noCopy:
+	if candidates == nil {
 		fmt.Printf("-no-copy set: %d book(s) left queued in the output dir\n", len(st.Pending))
-	case len(st.Pending) > 0:
+		return nil
+	}
+
+	remaining := flushPending(out, st.Pending, candidates())
+	if len(remaining) != len(st.Pending) {
+		st.Pending = remaining
+		if err := st.Save(statePath); err != nil {
+			return err
+		}
+	}
+	if len(st.Pending) > 0 {
 		fmt.Printf("%d book(s) still queued — plug in the Kobo and re-run to copy\n", len(st.Pending))
 	}
+	return nil
 }

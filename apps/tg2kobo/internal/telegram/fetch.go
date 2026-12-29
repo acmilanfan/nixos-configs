@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"tg2kobo/internal/render"
+	"tg2kobo/internal/state"
 )
 
 // Client wraps a gotd Telegram client with file-backed sessions.
@@ -229,15 +230,24 @@ func fetchHistory(ctx context.Context, api historyGetter, peer tg.InputPeerClass
 	return all, nil
 }
 
-// FetchInbox downloads all messages newer than afterID, oldest first.
+// FetchInbox checks the resolved peer before requesting history with a
+// saved cursor. Titles and access hashes can change independently of IDs.
 // A message whose formatting cannot be rendered is exported as plain
 // text (with a warning on stderr) instead of failing every future run.
-func FetchInbox(ctx context.Context, api *tg.Client, inboxTitle string, afterID int) ([]render.Message, error) {
-	peer, err := FindInbox(ctx, api, inboxTitle)
-	if err != nil {
+func FetchInbox(ctx context.Context, api historyGetter, peer tg.InputPeerClass, st *state.State, adopt string) ([]render.Message, error) {
+	var key string
+	switch p := peer.(type) {
+	case *tg.InputPeerChat:
+		key = fmt.Sprintf("chat:%d", p.ChatID)
+	case *tg.InputPeerChannel:
+		key = fmt.Sprintf("channel:%d", p.ChannelID)
+	default:
+		return nil, errors.New("inbox must be a chat or channel")
+	}
+	if err := st.BindPeer(key, adopt); err != nil {
 		return nil, err
 	}
-	class, err := fetchHistory(ctx, api, peer, afterID)
+	class, err := fetchHistory(ctx, api, peer, st.LastMessageID)
 	if err != nil {
 		return nil, err
 	}

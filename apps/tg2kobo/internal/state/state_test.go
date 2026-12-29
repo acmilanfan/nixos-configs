@@ -1,9 +1,45 @@
 package state
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestSaveKeepsPeerWithCursorAndUsesPrivateTemp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".state.json")
+	for file, data := range map[string]string{
+		path:          `{"peer":"channel:41","last_message_id":7}`,
+		path + ".tmp": "another writer",
+	} {
+		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.LastMessageID++
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Peer string `json:"peer"`
+		Last int    `json:"last_message_id"`
+	}
+	if err := json.Unmarshal(data, &saved); err != nil || saved.Peer != "channel:41" || saved.Last != 8 {
+		t.Errorf("saved state = %s, %v", data, err)
+	}
+	if b, err := os.ReadFile(path + ".tmp"); err != nil || string(b) != "another writer" {
+		t.Errorf("unrelated temp file = %q, %v", b, err)
+	}
+}
 
 func TestLoadMissingFileReturnsZeroState(t *testing.T) {
 	s, err := Load(filepath.Join(t.TempDir(), "nope.json"))

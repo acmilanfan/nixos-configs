@@ -103,3 +103,35 @@ func TestCopyToFailureLeavesNoPartialFile(t *testing.T) {
 		t.Fatalf("partial copy left behind: %v", entries)
 	}
 }
+
+func TestCopyToFailedReplayPreservesPreviousBook(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "queued.epub")
+	dst := filepath.Join(dir, "queued.epub")
+	if err := os.WriteFile(dst, []byte("complete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Opening a directory succeeds, but reading it fails after the
+	// destination has been opened for writing.
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyTo(src, dir); err == nil {
+		t.Fatal("expected read failure")
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "complete" {
+		t.Fatalf("previous book after failed replay = %q, %v", got, err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyTo(src, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "replacement" {
+		t.Fatalf("book after retry = %q, %v", got, err)
+	}
+}

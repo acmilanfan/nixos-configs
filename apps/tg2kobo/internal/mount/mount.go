@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"tg2kobo/internal/atomicfile"
 )
 
 // Find returns the first existing candidate directory whose base name
@@ -49,37 +51,21 @@ func candidatesIn(roots []string) []string {
 	return out
 }
 
-// CopyTo copies src into dir under its base name and returns the
-// destination path. The copy is fsynced and its close error checked:
-// on a FAT-formatted Kobo a deferred, unchecked Close could report a
-// truncated book as copied (and drop it from the queue). A failed copy
-// removes the partial file.
-func CopyTo(src, dir string) (dst string, err error) {
-	dst = filepath.Join(dir, filepath.Base(src))
+// CopyTo stages the book on the Kobo so a failed replay cannot truncate
+// a previous copy. Sync and close errors also leave it queued.
+func CopyTo(src, dir string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return "", err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	dst := filepath.Join(dir, filepath.Base(src))
+	err = atomicfile.Write(dst, func(out io.Writer) error {
+		_, err := io.Copy(out, in)
+		return err
+	})
 	if err != nil {
 		return "", err
-	}
-	defer func() {
-		if err != nil {
-			out.Close()
-			os.Remove(dst)
-			dst = ""
-		}
-	}()
-	if _, err = io.Copy(out, in); err != nil {
-		return dst, err
-	}
-	if err = out.Sync(); err != nil {
-		return dst, err
-	}
-	if err = out.Close(); err != nil {
-		return dst, err
 	}
 	return dst, nil
 }
