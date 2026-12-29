@@ -16,9 +16,7 @@
 # Notes on the harness:
 #  - fzf and tmux are stubbed, since selection/session handling is interactive;
 #    no real tmux server is queried or killed.
-#  - `read -p` prints its prompt only when stdin is a terminal, so the harness
-#    never asserts on prompt text. Dirty handling is observed instead through a
-#    stubbed `git` that records every `worktree remove` invocation and fails it.
+#  - Interactive answers use a pseudo-terminal; piped input must never consent.
 #  - The scratch root is resolved with `pwd -P`, because git canonicalizes
 #    macOS /var/folders/... paths to /private/var/folders/... in its output.
 #
@@ -38,7 +36,7 @@ mkdir -p "$SHIM" "$GIT_SHIM" "$WORK/home"
 export HOME="$WORK/home"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 
 # fzf stand-in: print the path the test selected, but only if it was among
 # the candidates (as with the real fzf), so list parsing is covered too.
@@ -64,9 +62,22 @@ exec "$REAL_GIT" "\$@"
 SH
 cat > "$SHIM/tmux" <<'SH'
 #!/usr/bin/env bash
-exit 1
+[[ -n "${SESSION_LOG:-}" ]] || exit 1
+case "$1" in
+  has-session) exit 0 ;;
+  kill-session) echo "$*" >> "$SESSION_LOG" ;;
+  *) exit 1 ;;
+esac
 SH
 chmod +x "$SHIM/fzf" "$SHIM/tmux" "$GIT_SHIM/git"
+
+cat > "$WORK/tty-run.py" <<'PY'
+import os, pty, subprocess, sys
+
+master, slave = pty.openpty()
+os.write(master, sys.stdin.buffer.read())
+sys.exit(subprocess.run(sys.argv[1:], stdin=slave, timeout=15).returncode)
+PY
 
 KILL_LOG="$WORK/kill-log"
 BASH_ENV_FILE="$WORK/bash-env"
@@ -134,11 +145,15 @@ fixture() {
   git -C "$MAIN" worktree add -q "$WT" -b "feat-${1// /-}"
 }
 
-# run_script <stdin> [fake-git] [extra-shim-dir] — runs the script from inside
+# run_script <stdin> [fake-git] [extra-shim-dir] [args...] — runs from inside
 # the selected worktree. Sets RUN_EXIT, RUN_OUT (stdout) and RUN_ERR (stderr).
 run_script() {
   local input=$1 fakegit=${2:-} extra=${3:-}
-  local path="$SHIM:$PATH"
+  local path="$SHIM:$SCRIPT_DIR:$PATH"
+  local -a runner=(bash "$SCRIPT" "${@:4}")
+  if [[ "${USE_TTY:-}" == 1 ]]; then
+    runner=(python3 "$WORK/tty-run.py" "${runner[@]}")
+  fi
   local -a envs=(SELECTED="$WT")
   [[ -n "$fakegit" ]] && path="$GIT_SHIM:$path"
   if [[ -n "$extra" ]]; then
@@ -146,12 +161,13 @@ run_script() {
     envs+=(BASH_ENV="$BASH_ENV_FILE")
   fi
   envs+=(PATH="$path")
-  ( cd "$WT" && printf '%b' "$input" | env "${envs[@]}" bash "$SCRIPT" ) \
+  ( cd "$WT" && printf '%b' "$input" | env "${envs[@]}" "${runner[@]}" ) \
     > "$WORK/out" 2> "$WORK/err"
   RUN_EXIT=$?
   RUN_OUT=$(cat "$WORK/out")
   RUN_ERR=$(cat "$WORK/err")
 }
+run_tty() { USE_TTY=1 run_script "$@"; }
 
 listed() { git -C "$MAIN" worktree list | grep -qF "$WT"; }
 attempts() {
@@ -164,7 +180,7 @@ case_untracked_decline() {
   fixture untracked-decline
   echo scratch > "$WT/scratch.txt"
   rm -f "$ARGS_LOG"
-  run_script 'n\n' fake-git
+  run_tty 'n\n' fake-git
   [[ "$(attempts)" == 0 ]] &&
     ok "untracked-only worktree is treated as dirty (no removal attempted)" ||
     bad "untracked-only worktree is treated as dirty (no removal attempted)" \
@@ -185,7 +201,7 @@ case_untracked_accept() {
   echo "== untracked-only worktree, accept removal =="
   fixture untracked-accept
   echo scratch > "$WT/scratch.txt"
-  run_script 'y\n'
+  run_tty 'y\n'
   [[ "$RUN_OUT" == *"Removed:"* ]] &&
     ok "accepted removal is reported" ||
     bad "accepted removal is reported" "stdout: $RUN_OUT stderr: $RUN_ERR"
@@ -203,7 +219,7 @@ case_tracked_decline() {
   fixture tracked-decline
   echo changed >> "$WT/file.txt"
   rm -f "$ARGS_LOG"
-  run_script 'n\n' fake-git
+  run_tty 'n\n' fake-git
   [[ "$(attempts)" == 0 ]] &&
     ok "tracked changes still count as dirty" ||
     bad "tracked changes still count as dirty" "git was asked to remove anyway: $(attempt 1)"
@@ -241,7 +257,7 @@ case_remove_failure_force() {
   echo "== removal fails, force retry accepted =="
   fixture remove-failure-force
   rm -f "$ARGS_LOG"
-  run_script 'y\n' fake-git
+  run_tty 'y\n' fake-git
   [[ "$RUN_OUT" != *"Removed:"* ]] &&
     ok "failed forced removal is not reported as removed" ||
     bad "failed forced removal is not reported as removed" "stdout: $RUN_OUT"
@@ -272,7 +288,7 @@ case_locked_force() {
   echo "== locked worktree, force retry accepted =="
   fixture locked-force
   git -C "$MAIN" worktree lock --reason "on a usb disk" "$WT"
-  run_script 'y\n'
+  run_tty 'y\n'
   [[ "$RUN_ERR" == *"locked: on a usb disk"* ]] &&
     ok "the lock and its reason are reported" ||
     bad "the lock and its reason are reported" "stderr: $RUN_ERR"
@@ -286,7 +302,7 @@ case_locked_decline() {
   echo "== locked worktree, force retry declined =="
   fixture locked-decline
   git -C "$MAIN" worktree lock "$WT"
-  run_script 'n\n'
+  run_tty 'n\n'
   listed && [[ -d "$WT" && $RUN_EXIT -ne 0 && "$RUN_OUT" != *"Removed:"* ]] &&
     ok "declined locked worktree stays" ||
     bad "declined locked worktree stays" "exit $RUN_EXIT stdout: $RUN_OUT"
@@ -297,7 +313,7 @@ case_locked_args() {
   fixture locked-args
   git -C "$MAIN" worktree lock "$WT"
   rm -f "$ARGS_LOG"
-  run_script 'y\n' fake-git
+  run_tty 'y\n' fake-git
   [[ "$(attempt 2)" == *"--force --force"* ]] &&
     ok "locked retry passes --force twice" ||
     bad "locked retry passes --force twice" "second: $(attempt 2)"
@@ -380,8 +396,135 @@ SH
   [[ "$(attempts)" == 0 ]] &&
     ok "failed status does not attempt removal" ||
     bad "failed status does not attempt removal" "attempts: $(attempts)"
+
+  git -C "$WT" update-index --assume-unchanged file.txt || exit 1
+  run_script '' '' "$WORK/shim-status" --force "$WT"
+  if retained && [[ $RUN_EXIT -ne 0 ]]; then
+    ok "hidden entries cannot mask a failed status under --force"
+  else
+    bad "hidden entries cannot mask a failed status under --force" "$RUN_OUT $RUN_ERR"
+  fi
+
+  fixture index-failure
+  cat > "$WORK/shim-status/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" ls-files "*) exit 128 ;;
+esac
+exec "$REAL_GIT" "\$@"
+SH
+  run_script '' '' "$WORK/shim-status" --force "$WT"
+  if retained && [[ $RUN_EXIT -ne 0 ]]; then
+    ok "even --force keeps a tree when reading the index fails"
+  else
+    bad "even --force keeps a tree when reading the index fails" "$RUN_OUT $RUN_ERR"
+  fi
 }
 
+retained() {
+  listed && [[ -d "$WT" && "$RUN_OUT" != *"Removed:"* ]] &&
+    git -C "$MAIN" show-ref --verify --quiet "refs/heads/feat-${WT##*/wt-}" &&
+    [[ -z "$(git -C "$MAIN" for-each-ref refs/wt-prune-backup)" ]]
+}
+
+case_hidden_data() {
+  local flag
+  for flag in assume-unchanged skip-worktree; do
+    fixture "$flag"
+    git -C "$WT" update-index "--$flag" file.txt || exit 1
+    echo edited > "$WT/file.txt"
+    run_script '' '' '' "$WT"
+    if retained && grep -qx edited "$WT/file.txt"; then
+      ok "manual removal keeps edits hidden by $flag"
+    else
+      bad "manual removal keeps edits hidden by $flag" "$RUN_OUT $RUN_ERR"
+    fi
+  done
+
+  fixture replaced
+  echo /.env >> "$MAIN/.git/info/exclude"
+  echo main > "$MAIN/.env"
+  echo replacement > "$WT/.env"
+  run_script '' '' '' "$WT"
+  if retained && grep -qx replacement "$WT/.env"; then
+    ok "manual removal keeps an ignored replacement .env"
+    run_script '' '' '' --force "$WT"
+    if ! listed && [[ ! -d "$WT" ]] && grep -qx main "$MAIN/.env"; then
+      ok "explicit force allows discarding an ignored replacement"
+    else
+      bad "explicit force allows discarding an ignored replacement" "$RUN_OUT $RUN_ERR"
+    fi
+  else
+    bad "manual removal keeps an ignored replacement .env" "$RUN_OUT $RUN_ERR"
+  fi
+
+  fixture managed
+  echo /.env >> "$MAIN/.git/info/exclude"
+  echo main > "$MAIN/.env"
+  ln -s "$MAIN/.env" "$WT/.env"
+  run_script '' '' '' "$WT"
+  if ! listed && [[ ! -d "$WT" ]] && grep -qx main "$MAIN/.env"; then
+    ok "verified links allow normal removal and leave the main file intact"
+  else
+    bad "verified links allow normal removal and leave the main file intact" "$RUN_OUT $RUN_ERR"
+  fi
+}
+
+case_consent() {
+  export SESSION_LOG="$WORK/session-log"
+  fixture piped
+  echo scratch > "$WT/scratch"
+  run_script 'y\ny\n' '' '' "$WT"
+  if retained && [[ -f "$WT/scratch" && ! -s "$SESSION_LOG" ]]; then
+    ok "piped approvals cannot discard changes or kill a session"
+  else
+    bad "piped approvals cannot discard changes or kill a session" "$RUN_OUT $RUN_ERR"
+  fi
+
+  fixture retry
+  git -C "$MAIN" worktree lock "$WT"
+  : > "$SESSION_LOG"
+  run_script 'y\ny\n' '' '' "$WT"
+  if retained && [[ ! -s "$SESSION_LOG" ]]; then
+    ok "piped approval cannot force a retry on a locked worktree"
+  else
+    bad "piped approval cannot force a retry on a locked worktree" "$RUN_OUT $RUN_ERR"
+  fi
+
+  fixture forced
+  echo scratch > "$WT/scratch"
+  : > "$SESSION_LOG"
+  run_script 'y\n' '' '' --force "$WT"
+  if ! listed && [[ ! -d "$WT" && ! -s "$SESSION_LOG" ]]; then
+    ok "--force alone never accepts piped session approval"
+  else
+    bad "--force alone never accepts piped session approval" "$RUN_OUT $RUN_ERR"
+  fi
+
+  fixture flags
+  echo scratch > "$WT/scratch"
+  : > "$SESSION_LOG"
+  run_script '' '' '' --force --kill-session "$WT"
+  if ! listed && [[ ! -d "$WT" && -s "$SESSION_LOG" ]]; then
+    ok "explicit flags allow both actions off-terminal"
+  else
+    bad "explicit flags allow both actions off-terminal" "$RUN_OUT $RUN_ERR"
+  fi
+
+  fixture interactive
+  echo scratch > "$WT/scratch"
+  : > "$SESSION_LOG"
+  run_tty 'y\ny\n' '' '' "$WT"
+  if ! listed && [[ ! -d "$WT" && -s "$SESSION_LOG" ]]; then
+    ok "terminal consent allows both actions"
+  else
+    bad "terminal consent allows both actions" "$RUN_OUT $RUN_ERR"
+  fi
+  unset SESSION_LOG
+}
+
+case_hidden_data
+case_consent
 case_untracked_decline
 case_untracked_accept
 case_tracked_decline

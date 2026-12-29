@@ -15,6 +15,8 @@ WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/wt-new-test.XXXXXX")" && pwd -P)
 SHIM="$WORK/shim"
 LOG="$WORK/calls"
 mkdir -p "$SHIM"
+# Use this checkout's read-only local-state check for worktree-remove.
+ln -s "$SCRIPT_DIR/wt-prune" "$SHIM/wt-prune"
 
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com

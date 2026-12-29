@@ -77,8 +77,9 @@ in
     };
   }) skillNames);
 
-  # Weekly: remove clean, idle worktrees with verified remote ancestry.
-  # Squash matches are advisory. Checkpoints and backup refs expire after 14 days.
+  # Weekly: remove clean, idle trees with verified remote ancestry or an
+  # exact squash whose changes still match the remote base. Keep trees with
+  # unexpired checkpoints. Checkpoints and backup refs expire after 14 days.
   launchd.agents.agent-cleanup = lib.mkIf isDarwin {
     enable = true;
     config = {

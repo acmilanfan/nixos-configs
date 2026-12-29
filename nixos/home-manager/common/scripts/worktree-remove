@@ -4,8 +4,8 @@
 #
 #   worktree-remove [-f|--force] [--kill-session|--keep-session] [worktree]
 #
-# A worktree with uncommitted or untracked changes, or one git refuses to
-# remove (e.g. locked), is removed only after confirming, or with --force.
+# Uncommitted changes, hidden index entries, unknown ignored files and Git
+# refusals (e.g. locked) require terminal confirmation or --force.
 # The tmux session named after it is killed after confirming, or with
 # --kill-session. Without a terminal every question is answered no.
 
@@ -79,21 +79,21 @@ fi
 # yes/no question; --force or --kill-session answer it up front
 confirm() {
   local answer
-  read -r -p "$1 [y/N] " answer
+  [[ -t 0 ]] || return 1
+  read -r -p "$1 [y/N] " answer || return 1
   [[ "$answer" == [yY] ]]
 }
 
-# Check for uncommitted changes. `git status --porcelain` covers staged,
-# unstaged, and untracked changes (ignored files excluded) — the same
-# conditions under which `git worktree remove` refuses without --force.
-# If inspection itself fails, keep the worktree rather than guessing it is clean.
-if ! status_out="$(git -C "$selected" status --porcelain 2>/dev/null)"; then
-  echo "worktree-remove: could not inspect $selected (git status failed); keeping it" >&2
+# Share the weekly job's ignored-file exceptions and hidden-index checks.
+# Inspection failure blocks removal even with --force.
+if ! state="$(wt-prune --check-local "$selected" "${all[0]}")" || [[ -z "$state" ]]; then
+  echo "worktree-remove: could not inspect $selected; keeping it" >&2
   exit 1
 fi
-if [[ -n "$status_out" ]]; then
-  if [[ -z "$force_opt" ]] && ! confirm "Worktree has uncommitted or untracked changes. Remove anyway?"; then
-    echo "Kept: $selected (uncommitted or untracked changes; --force removes it)" >&2
+force=""
+if [[ "$state" != clean ]]; then
+  if [[ -z "$force_opt" ]] && ! confirm "Worktree has $state. Remove anyway?"; then
+    echo "Kept: $selected ($state; --force removes it)" >&2
     exit 0
   fi
   force="--force"

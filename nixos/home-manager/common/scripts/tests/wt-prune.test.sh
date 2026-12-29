@@ -19,7 +19,7 @@ export HOME="$WORK/home"
 mkdir -p "$HOME"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 export TMUX_PANES_FILE="$WORK/tmux-panes"
 : > "$TMUX_PANES_FILE"
 export CHECKPOINT_LOG="$WORK/checkpoint-log"
@@ -29,6 +29,9 @@ cat > "$SHIM/tmux" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = list-panes ] && [ -n "${TMUX_PANES_FILE:-}" ] && [ -f "$TMUX_PANES_FILE" ]; then
   cat "$TMUX_PANES_FILE"
+  if [[ -n "${NEXT_PANE:-}" ]]; then
+    printf '%s\n' "$NEXT_PANE" > "$TMUX_PANES_FILE"
+  fi
 fi
 exit 0
 SH
@@ -139,6 +142,10 @@ listed_path() {
 backups() {
   git -C "$REPO" for-each-ref --format='%(objectname)' refs/wt-prune-backup 2>/dev/null
 }
+retained() {
+  [[ $RUN_EXIT == 0 && -d "$WT" ]] && listed_path "$WT" && branch_exists feat &&
+    [[ -z "$(backups)" ]] && ! out_has "would remove"
+}
 
 case_whitespace_distinct_squash() {
   echo "== whitespace-distinct squash is not matched =="
@@ -172,6 +179,8 @@ case_idle_squash_removed_with_backup() {
   add_wt feat "$WT"
   commit_old "$WT" a.py $'def f():\n    print("hello world")\n'
   commit_main_a_py $'def f():\n    print("hello world")\n'
+  commit_old "$REPO" unrelated.txt 'other work'
+  git -C "$REPO" push -q origin main
   tip=$(git -C "$REPO" rev-parse refs/heads/feat)
 
   run_prune --apply "$REPO"
@@ -216,6 +225,111 @@ case_reverted_squash_kept() {
     ok "a reverted squash keeps the worktree and branch"
   else
     bad "a reverted squash keeps the worktree and branch"
+  fi
+}
+
+case_changed_squash() {
+  local change
+  for change in partial mode; do
+    fixture "$change"
+    WT="$WORK/$change/repo-feat"
+    add_wt feat "$WT"
+    commit_old "$WT" a.py $'def g():\n    print("new")\n'
+    commit_main_a_py $'def g():\n    print("new")\n'
+    if [[ "$change" == partial ]]; then
+      commit_main_a_py $'def f():\n    print("new")\n'
+    else
+      git -C "$REPO" update-index --chmod=+x a.py || exit 1
+      git -C "$REPO" commit -qm chmod
+      git -C "$REPO" push -q origin main
+    fi
+    run_prune --idle-days 0 "$REPO"
+    if retained && out_has "kept"; then
+      ok "preview retains squash after $change change to the same file"
+    else
+      bad "preview retains squash after $change change to the same file"
+    fi
+    run_prune --apply --idle-days 0 "$REPO"
+    if retained; then
+      ok "apply keeps tree and branch without backup after $change change"
+    else
+      bad "apply keeps tree and branch without backup after $change change"
+    fi
+  done
+}
+
+case_checkpoint() {
+  local ref gitdir checkpoint now
+  for ref in refs/worktree/agent/session refs/worktree/agent-undo; do
+    fixture "${ref##*/}"
+    WT="$WORK/${ref##*/}/repo-feat"
+    add_wt feat "$WT"
+    gitdir=$(git -C "$WT" rev-parse --absolute-git-dir)
+    now=$(date +%s)
+    python3 - "$((now - 4 * 86400))" "$gitdir/index" "$gitdir/logs/HEAD" <<'PY' || exit 1
+import os, sys
+for path in sys.argv[2:]:
+    os.utime(path, (int(sys.argv[1]),) * 2)
+PY
+    checkpoint=$(GIT_COMMITTER_DATE="@$((now - 86400)) +0000" \
+      git -C "$WT" commit-tree 'HEAD^{tree}' -m snapshot) || exit 1
+    git -C "$WT" update-ref "$ref" "$checkpoint" || exit 1
+    run_prune "$REPO"
+    if retained && out_has checkpoint; then
+      ok "preview protects a one-day-old $ref in a four-day-idle tree"
+    else
+      bad "preview protects a one-day-old $ref in a four-day-idle tree"
+    fi
+    run_prune --apply "$REPO"
+    if retained && [[ "$(git -C "$WT" rev-parse "$ref")" == "$checkpoint" ]]; then
+      ok "apply preserves the unexpired $ref and worktree"
+    else
+      bad "apply preserves the unexpired $ref and worktree"
+      continue
+    fi
+    run_prune --apply --checkpoint-days 0 "$REPO"
+    if [[ ! -d "$WT" && -n "$(backups)" ]] && ! listed_path "$WT" && ! branch_exists feat; then
+      ok "an expired $ref allows removal under the configured retention"
+    else
+      bad "an expired $ref allows removal under the configured retention"
+    fi
+  done
+}
+
+case_tmux_recheck() {
+  fixture recheck
+  WT="$WORK/recheck/repo-feat"
+  add_wt feat "$WT"
+  NEXT_PANE="$WT/subdir" run_prune --apply --idle-days 0 "$REPO"
+  if retained && out_has "tmux"; then
+    ok "a pane entering on recheck prevents both removal and backup"
+  else
+    bad "a pane entering on recheck prevents both removal and backup"
+  fi
+}
+
+case_checkpoint_recheck() {
+  fixture late
+  WT="$WORK/late/repo-feat"
+  add_wt feat "$WT"
+  local checkpoint
+  checkpoint=$(git -C "$WT" commit-tree 'HEAD^{tree}' -m late) || exit 1
+  PATH_PREFIX="$WORK/late/shim"
+  mkdir -p "$PATH_PREFIX"
+  cat > "$PATH_PREFIX/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" ls-remote "*) "$REAL_GIT" -C "$WT" update-ref refs/worktree/agent/late "$checkpoint" || exit 1 ;;
+esac
+exec "$REAL_GIT" "\$@"
+SH
+  chmod +x "$PATH_PREFIX/git"
+  run_prune --apply --idle-days 0 "$REPO"
+  PATH_PREFIX=""
+  if retained && [[ "$(git -C "$WT" rev-parse refs/worktree/agent/late)" == "$checkpoint" ]]; then
+    ok "a checkpoint arriving during remote verification prevents removal and backup"
+  else
+    bad "a checkpoint arriving during remote verification prevents removal and backup"
   fi
 }
 
@@ -584,6 +698,10 @@ case_backup_expiry() {
 case_whitespace_distinct_squash
 case_idle_squash_removed_with_backup
 case_reverted_squash_kept
+case_changed_squash
+case_checkpoint
+case_checkpoint_recheck
+case_tmux_recheck
 case_maven_target
 case_merged_idle_removed_with_backup
 case_fresh_merged_retained_by_default_idle

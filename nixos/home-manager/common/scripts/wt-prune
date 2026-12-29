@@ -12,7 +12,7 @@
 # origin/master or origin/develop), and it has been idle for --idle-days
 # (default 3). Merged means the tip is an ancestor of the base, or one of the
 # last 100 base commits is an exact squash of the branch (same files, same
-# blobs) that the base has not reverted since.
+# blobs and modes) whose changes still match the current base.
 # Clean means no tracked/untracked changes and no unknown ignored files:
 # only verified links to the main checkout's local files (.env, .env.*,
 # .envrc, .claude/settings.local.json), a generated `use_tech` .envrc and
@@ -25,43 +25,14 @@
 # --apply also deletes the branch ref conditionally after saving its tip in a
 # recoverable ref under refs/wt-prune-backup/<epoch>/<branch>; backup refs
 # older than 14 days are pruned. Checkpoints idle for --checkpoint-days
-# (default 14) are dropped too. Dry runs fetch but do not remove worktrees,
-# local branches, checkpoints or backup refs.
+# (default 14) are dropped too. Newer checkpoints keep their worktree.
+# Dry runs fetch but do not remove worktrees, local branches, checkpoints
+# or backup refs.
 set -euo pipefail
 shopt -s inherit_errexit
 
-apply="" idle_days=3 checkpoint_days=14 backup_days=14
-repos=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --apply) apply=1; shift ;;
-    --idle-days|--checkpoint-days)
-      [[ "${2:-}" =~ ^(0|[1-9][0-9]{0,5})$ ]] || { echo "Invalid days for $1" >&2; exit 2; }
-      if [ "$1" = --idle-days ]; then idle_days="$2"; else checkpoint_days="$2"; fi
-      shift 2 ;;
-    -h|--help) awk '/^# /{p=1} /^set -euo/{if(p) exit} p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*) echo "Unknown option: $1" >&2; exit 2 ;;
-    *) repos+=("$1"); shift ;;
-  esac
-done
-
-if [ ${#repos[@]} -eq 0 ]; then
-  for root in "$HOME/Projects" "$HOME/IdeaProjects" "$HOME/Work/IdeaProjects" "$HOME/configs"; do
-    [ -d "$root" ] || continue
-    # main checkouts only: linked worktrees have a .git *file*
-    for g in "$root"/*/.git; do
-      [ -d "$g" ] && repos+=("${g%/.git}")
-    done
-  done
-fi
-
-# fetch without prompting (ssh passphrase, host keys) from a background job
-export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10"
-export GIT_TERMINAL_PROMPT=0
 # Inspect actual parentage even in a checkout with local replacement refs.
 export GIT_NO_REPLACE_OBJECTS=1
-
-now="$(date +%s)"
 
 # per-repo report, printed only if the repo had something to say
 report=()
@@ -138,23 +109,25 @@ last_activity() {
   printf '%s' "$latest"
 }
 
-# Exact squash-only probe: compare the branch's net raw diff (full blob IDs,
-# no rename folding) with commits already on the remote base. Unlike
-# git-cherry/patch-id this is whitespace-sensitive, so it cannot match a
-# distinct branch. A path the base has back at its old content means the
-# squash was (partly) reverted: the branch may be needed again, so no match.
+raw_diff() {
+  git -C "$1" diff-tree -r --no-renames --ignore-submodules=none \
+    --full-index --no-abbrev --raw "$2" "$3" 2>/dev/null
+}
+
+# Require both an exact historical squash and every raw change (path, modes
+# and full object IDs) still present on the base. Other paths may have changed.
 strict_squash_match() {
-  local repo="$1" base="$2" tip="$3" mb want c parent sig changed
+  local repo="$1" base="$2" tip="$3" mb want c parent sig current
   mb="$(git -C "$repo" merge-base "$base" "$tip" 2>/dev/null)" || return 1
   [ "$mb" != "$tip" ] || return 1
-  want="$(git -C "$repo" diff-tree -r --no-renames --full-index --no-abbrev --raw "$mb" "$tip" 2>/dev/null)" || return 1
+  want="$(raw_diff "$repo" "$mb" "$tip")" || return 1
   [ -n "$want" ] || return 1
-  changed="$(git -C "$repo" diff-tree -r --no-renames --name-only "$mb" "$base" 2>/dev/null)" || return 1
-  if grep -qvxFf <(printf '%s\n' "$changed") <<<"$(cut -f2- <<<"$want")"; then return 1; fi
+  current="$(raw_diff "$repo" "$mb" "$base" | LC_ALL=C grep -Fx -f <(printf '%s\n' "$want"))" || return 1
+  [ "$current" = "$want" ] || return 1
   while IFS= read -r c; do
     [ -n "$c" ] || continue
     parent="$(git -C "$repo" rev-parse -q --verify "$c^1^{commit}" 2>/dev/null)" || continue
-    sig="$(git -C "$repo" diff-tree -r --no-renames --full-index --no-abbrev --raw "$parent" "$c" 2>/dev/null)" || continue
+    sig="$(raw_diff "$repo" "$parent" "$c")" || continue
     if [ "$sig" = "$want" ]; then
       return 0
     fi
@@ -192,22 +165,28 @@ is_maven_target() {
 state_reason=""
 
 # 0: clean / only verified disposable ignored files
-# 1: uncommitted changes or unknown ignored files (state_reason set)
-# 2: git status failed
+# 1: hidden entries, uncommitted changes or unknown ignored files
+# 2: inspection failed
 local_state() {
-  local wt="$1" root="$2" status line rel
+  local wt="$1" root="$2" status line rel hidden
   state_reason=""
   # Lowercase tags mark assume-unchanged paths. S marks skip-worktree.
   # Git status and worktree remove both overlook edits on these paths.
-  if ! git -C "$wt" ls-files -v 2>/dev/null | LC_ALL=C awk '/^[a-zS] / { hidden=1 } END { exit hidden }'; then
-    state_reason="hidden or unreadable index entries"
-    return 1
+  if ! hidden="$(git -C "$wt" ls-files -v 2>/dev/null |
+    LC_ALL=C awk '/^[a-zS] / { found=1 } END { if (found) print 1 }')"; then
+    state_reason="could not read index entries"
+    return 2
   fi
   # Status must not refresh the very index timestamp used to infer activity.
   # Treat warnings (e.g. unreadable directories) as unknown local state.
   if ! status="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none 2>&1)"; then
     state_reason="git status failed"
     return 2
+  fi
+  # Only offer a manual override after both Git inspections succeeded.
+  if [ -n "$hidden" ]; then
+    state_reason="hidden index entries"
+    return 1
   fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -228,6 +207,19 @@ local_state() {
     esac
   done <<<"$status"
   return 0
+}
+
+# Per-worktree refs disappear with their checkout. Mirror agent-checkpoint
+# prune's strict cutoff, including its undo ref. Treat warnings as unknown.
+checkpoints_expired() {
+  local wt="$1" refs ref stamp cutoff=$((now - checkpoint_days * 86400))
+  refs="$(git -C "$wt" for-each-ref --format='%(refname) %(committerdate:unix)' \
+    refs/worktree/agent/ refs/worktree/agent-undo 2>&1)" || return 1
+  [ -n "$refs" ] || return 0
+  while read -r ref stamp; do
+    [[ "$ref" == refs/worktree/agent/* || "$ref" == refs/worktree/agent-undo ]] || return 1
+    [[ "$stamp" =~ ^[0-9]+$ ]] && [ "$stamp" -lt "$cutoff" ] || return 1
+  done <<<"$refs"
 }
 
 # 0: locked, unreadable list, or worktree record disappeared (keep it)
@@ -273,6 +265,10 @@ branch_checked_out_elsewhere() {
 remove_worktree() {
   local repo="$1" main_root="$2" wt="$3" branch="$4" tip="$5" base="$6" reason="$7"
   local now_tip head_ref head_tip rc backup_ref n advertised remote_ref base_tip last
+  if ! checkpoints_expired "$wt"; then
+    say "  kept $wt [$branch] (recent checkpoint or inspection failed)"
+    return 0
+  fi
   # A successful fetch can leave old remote-tracking refs outside a narrow
   # refspec. Require the exact branch and object ID advertised by origin.
   remote_ref="refs/heads/${base#origin/}"
@@ -318,6 +314,11 @@ remove_worktree() {
   local_state "$wt" "$main_root" || rc=$?
   if [ "$rc" -ne 0 ]; then
     say "  kept $wt [$branch] ($state_reason)"
+    return 0
+  fi
+
+  if ! checkpoints_expired "$wt"; then
+    say "  kept $wt [$branch] (recent checkpoint or inspection failed)"
     return 0
   fi
 
@@ -379,6 +380,49 @@ flush() {
   fi
   report=()
 }
+
+# Read-only entry point for worktree-remove. Never discover repos or fetch.
+if [[ "${1:-}" == --check-local ]]; then
+  [[ $# == 3 && -n "$2" && -n "$3" ]] || exit 2
+  rc=0
+  local_state "$2" "$3" || rc=$?
+  case "$rc" in
+    0) echo clean ;;
+    1) printf '%s\n' "$state_reason" ;;
+    *) echo "$state_reason" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
+
+apply="" idle_days=3 checkpoint_days=14 backup_days=14
+repos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) apply=1; shift ;;
+    --idle-days|--checkpoint-days)
+      [[ "${2:-}" =~ ^(0|[1-9][0-9]{0,5})$ ]] || { echo "Invalid days for $1" >&2; exit 2; }
+      if [ "$1" = --idle-days ]; then idle_days="$2"; else checkpoint_days="$2"; fi
+      shift 2 ;;
+    -h|--help) awk '/^# /{p=1} /^set -euo/{if(p) exit} p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; exit 2 ;;
+    *) repos+=("$1"); shift ;;
+  esac
+done
+
+if [ ${#repos[@]} -eq 0 ]; then
+  for root in "$HOME/Projects" "$HOME/IdeaProjects" "$HOME/Work/IdeaProjects" "$HOME/configs"; do
+    [ -d "$root" ] || continue
+    # main checkouts only: linked worktrees have a .git *file*
+    for g in "$root"/*/.git; do
+      [ -d "$g" ] && repos+=("${g%/.git}")
+    done
+  done
+fi
+
+# fetch without prompting (ssh passphrase, host keys) from a background job
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10"
+export GIT_TERMINAL_PROMPT=0
+now="$(date +%s)"
 
 for repo in "${repos[@]}"; do
   repo="$(cd "$repo" && git rev-parse --show-toplevel 2>/dev/null)" || continue
