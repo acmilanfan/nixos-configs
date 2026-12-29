@@ -41,6 +41,7 @@ runs the Darwin checks (add `--no-build` to evaluate without building):
 
 - `darwin-evaluation` — evaluates both Mac configurations without building them.
 - `opencode-tests` — OpenCode Node test suites.
+- `newsboat-tests` — the configured Newsboat wrapper with real SQLite databases and a disposable reader.
 - `pass-otp-tests` — accepts bare and issuer-prefixed accounts and rejects empty labels.
 - `script-tests` — stubbed shell suites for macOS-side scripts.
 

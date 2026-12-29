@@ -404,7 +404,9 @@
 
       checks.${macSystem} = let
         pkgs = pkgsFor macSystem;
-        activation = self.darwinConfigurations.mac-home.config.home-manager.users.gentooway.home.activation;
+        home = self.darwinConfigurations.mac-home.config.home-manager.users.gentooway.home;
+        inherit (home) activation;
+        newsboatSync = builtins.head (builtins.filter (p: (p.name or "") == "newsboat-sync") home.packages);
       in {
         # Force module evaluation without building either complete system.
         darwin-evaluation =
@@ -433,6 +435,13 @@
           mkdir -p "$HOME"
           cd ${./nixos/home-manager/common/opencode}/tests
           node --test {agent-state-tui,attention,cli-settings,memory-init,plugins,research-context,usage-limit,vicinae}.test.mjs
+          touch "$out"
+        '';
+
+        newsboat-tests = pkgs.runCommand "newsboat-tests" {
+          nativeBuildInputs = [ pkgs.bash pkgs.sqlite ];
+        } ''
+          bash ${./nixos/home-manager/common/scripts/tests/newsboat-package.test.sh} ${newsboatSync}/bin/newsboat-sync
           touch "$out"
         '';
 
