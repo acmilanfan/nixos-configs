@@ -30,9 +30,10 @@ in {
   # flock: cross-platform (macOS has none), used to serialise wrapper runs.
   home.packages = [
     (pkgs.writeShellScriptBin "newsboat-sync"
-      (builtins.replaceStrings [ "@flock@" "@sqlite3@" ] [
+      (builtins.replaceStrings [ "@flock@" "@sqlite3@" "@coreutils@" ] [
         "${pkgs.flock}/bin/flock"
         "${pkgs.sqlite}/bin/sqlite3"
+        "${pkgs.coreutils}/bin"
       ] (builtins.readFile ./newsboat-sync.sh)))
   ] ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.youtube-org ];
 

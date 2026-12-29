@@ -6,7 +6,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../../../.." && pwd)
 SOURCE="$ROOT/nixos/home-manager/common/newsboat-sync.sh"
 RSS="$ROOT/nixos/home-manager/common/rss.nix"
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/newsboat-sync-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/newsboat-sync-test.XXXXXX") || exit 1
 trap 'rm -rf -- "$WORK"' EXIT
 
 SHIM="$WORK/shim"
@@ -20,6 +20,13 @@ export LOCAL_DB="$HOME/.local/share/newsboat/cache.db"
 
 REAL_CP=$(command -v cp)
 REAL_MV=$(command -v mv)
+REAL_LN=$(command -v ln)
+# The installed wrapper gets GNU coreutils by absolute path from rss.nix.
+# In this standalone fixture the shims forward to the tools on PATH.
+if ! "$REAL_MV" --help 2>/dev/null | grep -F -- '--exchange' >/dev/null; then
+  echo 'newsboat-sync tests require GNU coreutils with mv --exchange on PATH' >&2
+  exit 1
+fi
 
 cat > "$SHIM/flock" <<'SH'
 #!/usr/bin/env bash
@@ -57,17 +64,25 @@ case "\${DURING_STAGE:-}" in
 esac
 SH
 
-cat > "$SHIM/mv" <<SH
+for operation in mv ln; do
+  cat > "$SHIM/$operation" <<SH
 #!/usr/bin/env bash
-printf 'mv %s\\n' "\$*" >> "\$LOG"
+printf '$operation %s\\n' "\$*" >> "\$LOG"
 last=""
 for arg in "\$@"; do last=\$arg; done
 if [ -n "\${FAIL_MV_DEST_MATCH:-}" ] && [[ \$last == *"\$FAIL_MV_DEST_MATCH"* ]]; then
   echo "mv stub: simulated failure" >&2
   exit 1
 fi
+if [ "\${RACE_PUBLICATION:-}" = 1 ] && [ "\$last" = "\$SYNC_DB" ]; then
+  # Replace the directory entry after the last preflight check.
+  printf 'SQLITE_OK competing publication\n' > "\$SYNC_DB.other"
+  "$REAL_MV" -f "\$SYNC_DB.other" "\$SYNC_DB" || exit 1
+fi
+if [ "$operation" = ln ]; then exec "$REAL_LN" "\$@"; fi
 exec "$REAL_MV" "\$@"
 SH
+done
 
 cat > "$SHIM/newsboat" <<'SH'
 #!/usr/bin/env bash
@@ -99,6 +114,7 @@ export PATH
 
 sed -e "s|@flock@|$SHIM/flock|g" \
     -e "s|@sqlite3@|$SHIM/sqlite3|g" \
+    -e 's|@coreutils@/||g' \
     "$SOURCE" > "$WORK/newsboat-sync"
 
 fail() {
@@ -114,7 +130,7 @@ reset() {
   : > "$HOME/org/rss"
   : > "$LOG"
   : > "$OUT"
-  unset FAIL_CP_DEST_MATCH FAIL_MV_DEST_MATCH NEWSBOAT_APPEND \
+  unset FAIL_CP_DEST_MATCH FAIL_MV_DEST_MATCH NEWSBOAT_APPEND RACE_PUBLICATION \
     NEWSBOAT_REMOTE_APPEND NEWSBOAT_CORRUPT NEWSBOAT_NO_CACHE NEWSBOAT_RC FLOCK_RC
 }
 
@@ -268,6 +284,103 @@ FAIL_MV_DEST_MATCH='Nextcloud/newsboat/cache.db' \
 [ "$(cat "$SYNC_DB")" = 'SQLITE_OK synced-old' ] ||
   fail "failed push rename damaged the synced copy"
 grep -qi 'failed\|error' "$OUT" || fail "failed push rename did not report an error"
+
+# Even a failing Newsboat can edit the local DB. Never publish that session.
+reset
+printf 'SQLITE_OK before\n' > "$SYNC_DB"
+NEWSBOAT_APPEND='partial edit' NEWSBOAT_RC=42 run_sync
+[ "$?" -eq 42 ] || fail "lost Newsboat exit status"
+grep -q 'partial edit' "$LOCAL_DB" || fail "lost partial local edit"
+[ "$(cat "$SYNC_DB")" = 'SQLITE_OK before' ] || fail "published after exit 42"
+if grep -q '\.push\.' "$LOG"; then fail "staged upload after exit 42"; fi
+printf 'SQLITE_OK advanced\n' > "$SYNC_DB"
+touch -t 202001010000 "$LOCAL_DB"
+require_fail "retry after exit 42 and remote change"
+grep -q 'partial edit' "$LOCAL_DB" || fail "retry lost partial local edit"
+
+reset
+printf 'SQLITE_OK before\n' > "$SYNC_DB"
+NEWSBOAT_APPEND='partial edit' NEWSBOAT_REMOTE_APPEND='cloud edit' NEWSBOAT_RC=42 run_sync
+[ "$?" -eq 42 ] || fail "concurrent edit masked Newsboat exit status"
+[ -f "$HOME/.cache/newsboat-sync/conflict" ] || fail "exit 42 hid concurrent edit"
+grep -q 'cloud edit' "$SYNC_DB" || fail "exit 42 lost cloud edit"
+
+# If the baseline cannot be recorded, stop before the first local edit.
+reset
+printf 'SQLITE_OK before\n' > "$LOCAL_DB"
+FAIL_MV_DEST_MATCH='.pending' NEWSBOAT_APPEND='unsafe edit' require_fail "cannot persist baseline"
+[ "$(cat "$LOCAL_DB")" = 'SQLITE_OK before' ] || fail "edited without persistent baseline"
+
+# Failed publication followed by a newer remote must stop before pull or open.
+reset
+printf 'SQLITE_OK baseline\n' > "$SYNC_DB"
+FAIL_CP_DEST_MATCH='.push.' NEWSBOAT_APPEND='unpublished edit' require_fail "failed staging"
+printf 'SQLITE_OK new remote\n' > "$SYNC_DB"
+touch -t 202001010000 "$LOCAL_DB"
+: > "$LOG"
+run_sync
+rc=$?
+grep -q 'unpublished edit' "$LOCAL_DB" || fail "retry lost unpublished local edit"
+[ "$(cat "$SYNC_DB")" = 'SQLITE_OK new remote' ] || fail "retry lost remote edit"
+[ "$rc" -ne 0 ] && [ -f "$HOME/.cache/newsboat-sync/conflict" ] ||
+  fail "divergence on retry did not record conflict"
+if grep -q '^newsboat ' "$LOG"; then fail "opened a conflicting cache"; fi
+
+# A missing pending DB must not let Newsboat start over and replace the remote.
+reset
+printf 'SQLITE_OK baseline\n' > "$SYNC_DB"
+FAIL_CP_DEST_MATCH='.push.' NEWSBOAT_APPEND='local edit' require_fail "failed push"
+"$REAL_MV" "$LOCAL_DB" "$WORK/moved-local"
+NEWSBOAT_APPEND='SQLITE_OK fresh' require_fail "missing pending cache"
+[ "$(cat "$SYNC_DB")" = 'SQLITE_OK baseline' ] || fail "replaced remote after losing local cache"
+
+# A command that creates no cache at all leaves nothing to reconcile.
+reset
+NEWSBOAT_NO_CACHE=1 require_ok "empty successful session"
+printf 'SQLITE_OK initial remote\n' > "$SYNC_DB"
+require_ok "first pull after empty session"
+grep -q 'initial remote' "$LOCAL_DB" || fail "empty session blocked first pull"
+
+# A timestamp-only remote refresh must not cause a pull over pending edits.
+# Exercise retries with and without a previously published file.
+for baseline in existing absent; do
+  reset
+  printf 'SQLITE_OK local\n' > "$LOCAL_DB"
+  if [ "$baseline" = existing ]; then
+    printf 'SQLITE_OK original remote\n' > "$SYNC_DB"
+    touch -t 201901010000 "$SYNC_DB"
+  fi
+  FAIL_CP_DEST_MATCH='.push.' NEWSBOAT_APPEND='pending edit' require_fail "failed $baseline push"
+  touch -t 202001010000 "$LOCAL_DB"
+  if [ "$baseline" = existing ]; then touch "$SYNC_DB"; fi
+  NEWSBOAT_APPEND='retry edit' require_ok "retry against $baseline baseline"
+  grep -q 'pending edit' "$SYNC_DB" || fail "retry lost pending edit ($baseline)"
+  grep -q 'retry edit' "$SYNC_DB" || fail "retry missed second edit ($baseline)"
+  printf 'SQLITE_OK later remote\n' > "$SYNC_DB"
+  touch -t 202001010000 "$LOCAL_DB"
+  require_ok "pull after successful $baseline retry"
+  grep -q 'later remote' "$LOCAL_DB" || fail "pending state survived successful push"
+done
+
+# A writer winning the final race must leave recoverable bytes, including
+# when the remote did not exist at all at the start of the session.
+for baseline in existing absent; do
+  reset
+  printf 'SQLITE_OK local\n' > "$LOCAL_DB"
+  if [ "$baseline" = existing ]; then
+    printf 'SQLITE_OK baseline\n' > "$SYNC_DB"
+    touch -t 201901010000 "$SYNC_DB"
+  fi
+  RACE_PUBLICATION=1 NEWSBOAT_APPEND='local edit' run_sync
+  rc=$?
+  grep -q 'local edit' "$LOCAL_DB" || fail "publication race lost local edit"
+  grep -rlx 'SQLITE_OK competing publication' "$HOME" > "$WORK/recovered" ||
+    fail "publication race lost competing bytes ($baseline)"
+  [ "$rc" -ne 0 ] || fail "publication race reported success ($baseline)"
+  require_fail "publication conflict on retry ($baseline)"
+  grep -qx 'SQLITE_OK competing publication' "$(cat "$WORK/recovered")" ||
+    fail "retry lost competing bytes ($baseline)"
+done
 
 # SQLite must be pinned through rss.nix rather than inherited from PATH.
 grep -q '"@sqlite3@"' "$RSS" || fail "rss.nix does not substitute @sqlite3@"
