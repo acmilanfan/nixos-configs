@@ -1,4 +1,4 @@
-{ lib, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   imports = [
@@ -23,6 +23,15 @@
   system.activationScripts.postActivation.text = lib.mkAfter ''
     echo "Raising Metal wired limit for oMLX..."
     sysctl iogpu.wired_limit_mb=46000 2>/dev/null || true
+
+    # Bundle retries unclaimed apps with `mas get`. Keep App Store entries out
+    # of the main Brewfile: its forced cleanup would remove other Store apps.
+    echo "Setting up Xcode..."
+    sudo --user=${config.system.primaryUser} --set-home env \
+      PATH="/opt/homebrew/bin:${pkgs.mas}/bin:$PATH" HOMEBREW_NO_AUTO_UPDATE=1 \
+      /opt/homebrew/bin/brew bundle --file=- <<'BREWFILE'
+    mas "Xcode", id: 497799835
+    BREWFILE
   '';
   launchd.daemons.boot-setup.script = lib.mkAfter ''
     sysctl iogpu.wired_limit_mb=46000 || true
