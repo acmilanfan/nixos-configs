@@ -125,7 +125,7 @@ start_stale() {
   # A bash symlink with the unique process name gives it that comm name, so
   # pgrep and pkill see it like the real hyprlock binary.
   ln -sf "$(command -v bash)" "$WORK/$PROC"
-  "$WORK/$PROC" -c 'while :; do sleep 1; done' &
+  "$WORK/$PROC" -c 'if [ "$1" = stubborn ]; then trap "" TERM; fi; while :; do sleep 1; done' _ "${1:-normal}" &
   STALE_PID=$!
   for _ in $(seq 1 20); do
     pgrep -x "$PROC" >/dev/null && return 0
@@ -136,7 +136,7 @@ start_stale() {
 
 reap_stale() {
   [ -n "${STALE_PID:-}" ] || return 0
-  kill "$STALE_PID" 2>/dev/null || true
+  kill -KILL "$STALE_PID" 2>/dev/null || true
   wait "$STALE_PID" 2>/dev/null || true
   unset STALE_PID
 }
@@ -160,6 +160,16 @@ run_absence() { # run_absence <delay> <iterations>
 }
 
 echo "== hyprlock-session =="
+
+reset_state
+if start_stale stubborn &&
+   HYPRLOCK_STALE_STEPS=3 timeout --kill-after=0.2s 1.5s "$SCRIPT_DIR/hyprlock-session" start &&
+   [ "$(cat "$STATE/locked")" = true ] && [ "$(count_log '^hyprlock$')" -eq 1 ]; then
+  ok "TERM-resistant stale locker replaced within the suspend budget"
+else
+  no "TERM-resistant stale locker replaced within the suspend budget"
+fi
+reap_stale
 
 reset_state
 set_locked true

@@ -14,12 +14,36 @@ VERIFY_RETRIES=${HYPR_RESUME_VERIFY_RETRIES:-20}
 VERIFY_SLEEP=${HYPR_RESUME_VERIFY_SLEEP:-0.25}
 VERIFY_DEADLINE_MS=${HYPR_RESUME_VERIFY_DEADLINE_MS:-5000}
 VERIFY_QUERY_TIMEOUT=${HYPR_RESUME_VERIFY_QUERY_TIMEOUT:-1s}
+LOCK_TIMEOUT=${HYPR_RESUME_LOCK_TIMEOUT:-8s}
 
 log() { printf 'hypr-resume-display: %s\n' "$*" >&2; }
 lid_closed() {
     [ -r "$LID_STATE" ] || return 1
     grep -q '^state:[[:space:]]*closed' "$LID_STATE" 2>/dev/null
 }
+
+# Only the actual resume may advance a pending suspend to recovery. An
+# overlapping idle callback must not restore the layout or clear that gate.
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    log "no session runtime directory; refusing display wake"
+    exit 1
+fi
+pending="$XDG_RUNTIME_DIR/hypr-suspend-lock.pending"
+retry="$XDG_RUNTIME_DIR/hypr-suspend-lock.retry"
+exec 8>"$XDG_RUNTIME_DIR/hypr-display-wake.lock" || exit 1
+recover=0
+if [ "${1:-}" = --after-sleep ]; then
+    # Close the gate before waiting: a previous idle callback might already
+    # be restoring the layout. Never clear a newer prepare on completion.
+    : > "$pending" || exit 1
+    flock -w 15 8 || { log "display recovery busy"; exit 1; }
+    mv -f "$pending" "$retry" || exit 1
+    recover=1
+else
+    flock -n 8 || exit 1
+    [ ! -e "$pending" ] || exit 1
+    [ ! -e "$retry" ] || recover=1
+fi
 
 # Re-arm the sleep guard for the next suspend/close cycle.
 if ! timeout --kill-after="$KILL_AFTER" "$GUARD_TIMEOUT" \
@@ -40,11 +64,42 @@ if ! timeout --kill-after="$KILL_AFTER" "$GUARD_TIMEOUT" \
     fi
 fi
 
+lock_confirmed() {
+    local result
+    result=$(timeout --kill-after="$KILL_AFTER" "$VERIFY_QUERY_TIMEOUT" hyprctl locked) &&
+        [ "$result" = true ]
+}
+
+if [ "$recover" = 1 ]; then
+    # Do not let the detached locker inherit the display mutex. The existing
+    # start helper serializes locker launches and handles stale processes.
+    for attempt in 1 2; do
+        if timeout --kill-after="$KILL_AFTER" "$LOCK_TIMEOUT" hyprlock-session start 8>&- &&
+           lock_confirmed; then
+            break
+        fi
+        if [ "$attempt" = 2 ]; then
+            log "lock unconfirmed; refusing wake until retry or TTY recovery"
+            exit 1
+        fi
+        sleep 0.2
+    done
+fi
+
 dpms_on() {
+    # Layout restoration can take several seconds. Check again immediately
+    # before dispatch, including for a new suspend during an idle wake.
+    if { [ "$recover" = 1 ] && ! lock_confirmed; } || [ -e "$pending" ]; then
+        log "lock or suspend cycle changed; refusing DPMS-on"
+        return 1
+    fi
     if ! timeout --kill-after="$KILL_AFTER" "$CMD_TIMEOUT" \
         hyprctl dispatch "hl.dsp.dpms({ action = 'on' })" >/dev/null 2>&1; then
         log "DPMS-on failed or timed out"
         return 1
+    fi
+    if [ "$recover" = 1 ]; then
+        rm -f "$retry" || return 1
     fi
     return 0
 }
@@ -85,8 +140,8 @@ if lid_closed; then
                 if deadline_passed; then
                     break
                 fi
-                dpms_on || true
-                exit 0
+                dpms_on
+                exit $?
             fi
             if deadline_passed; then
                 break
@@ -98,8 +153,8 @@ if lid_closed; then
         log "internal outputs not verified off; refusing DPMS-on"
         exit 1
     fi
-    dpms_on || true
-    exit 0
+    dpms_on
+    exit $?
 fi
 
 # Lid open: restore the normal layout, then wake all active outputs.
@@ -108,5 +163,4 @@ if command -v yb-mode >/dev/null 2>&1; then
         log "yb-mode resume-sleep failed or timed out"
     fi
 fi
-dpms_on || true
-exit 0
+dpms_on

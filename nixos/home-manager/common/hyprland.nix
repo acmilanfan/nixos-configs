@@ -303,7 +303,7 @@ in
         # locks. The wrapper reaps it and waits for the compositor lock.
         lock_cmd = "${hyprlock-session}/bin/hyprlock-session start";
         before_sleep_cmd = "${hypr-sleep-prepare}/bin/hypr-sleep-prepare";
-        after_sleep_cmd = "${hypr-resume-display}/bin/hypr-resume-display";
+        after_sleep_cmd = "${hypr-resume-display}/bin/hypr-resume-display --after-sleep";
       };
 
       listener = [

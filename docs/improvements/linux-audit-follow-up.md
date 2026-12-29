@@ -12,14 +12,13 @@ display recovery and desktop-session startup.
 
 ## Locking and display safety
 
-- [ ] **#3 — Confirm the lock before waking displays.** `scripts/hypr-sleep-prepare`
-  gives `hyprlock-session start` 1.5 s. A stale locker can take 2 s to stop,
-  and the serialization lock allows 10 s. In the audit fixture the sleep
-  guard was released before a replacement locker even launched. Budget
-  cleanup, launch and compositor confirmation together. Retry an unconfirmed
-  lock on actual resume before enabling displays; keep ordinary DPMS wake
-  separate. Test a TERM-resistant process, lock contention and slow startup
-  in `scripts/tests/{hyprlock-session,hypr-sleep-helpers}.test.sh`.
+- [ ] **#3 — Verify suspend lock recovery on Linux.** The helpers now shorten
+  stale cleanup during preparation, mark suspend pending and require lock
+  confirmation on actual resume before requesting display wake. Fixtures in
+  `scripts/tests/{hyprlock-session,hypr-sleep-helpers}.test.sh` cover a
+  TERM-resistant locker, contention, slow startup and concurrent idle wake.
+  Confirm on-device that no unlocked frame appears, including automatic
+  panel wake, and that ordinary idle wake still works after unlock.
 - [ ] **#7 — Keep a usable display in strict external mode.** In
   `scripts/hypr-profile`, `grep -q "DP-"` also matches `eDP-1` and `eDP-2`.
   With only internal panels present, the fixture requested disabling both.
@@ -95,10 +94,8 @@ directories and fabricated tokens. See [Linux CI runner](../linux-ci-runner.md).
 - [ ] **#29 — Reassess the Linux `pnpm-9.15.9` exception.** Darwin no longer
   needs it. Evaluate and build the affected Linux profiles without the
   exception before removing it or documenting a remaining dependency.
-- [ ] **#30 — Align sleep timing and docs.** The 3.6 s claim moved to
-  [linux-desktop.md](../linux-desktop.md) in `696d80df`. The configured
-  timeout and kill allowances in `hypr-sleep-prepare` total 4.0 s. Update
-  the documented bound alongside #3. Also check the `builtins.toPath`
+- [ ] **#30 — Check remaining lint warning.** The sleep allowances are now
+  documented in [linux-desktop.md](../linux-desktop.md). Check the `builtins.toPath`
   lint warning in `tests/remote-access/eval.nix` when validating Linux hosts.
 - [ ] **New since the audit — check the Yoga Book OTP wrapper (`e5c16c10`).**
   `nixos/yogabook-gen10/home-manager/custom.nix` now installs the patched

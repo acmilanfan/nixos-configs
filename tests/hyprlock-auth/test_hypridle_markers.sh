@@ -29,6 +29,16 @@ MAIN_CONF=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-man
   exit 1
 }
 check "main hypridle config has no marker listeners" bash -c '[[ "$1" != *hypr-idle-marker* ]]' _ "$MAIN_CONF"
+for host in yogabook-gen10 t480-home vm-hyprland; do
+  hm=".#nixosConfigurations.$host.config.home-manager.users.gentooway"
+  rendered=$(nix eval --raw "$hm.xdg.configFile.\"hypr/hypridle.conf\".text") || exit 1
+  check "$host delegates inhibition" grep -Eq '^[[:space:]]*inhibit_sleep[[:space:]]*=[[:space:]]*0$' <<<"$rendered"
+  check "$host prepares lock" grep -Eq 'before_sleep_cmd[[:space:]]*=.*/bin/hypr-sleep-prepare$' <<<"$rendered"
+  check "$host distinguishes actual resume" grep -Eq 'after_sleep_cmd[[:space:]]*=.*/bin/hypr-resume-display --after-sleep$' <<<"$rendered"
+  check "$host keeps idle wake separate" grep -Eq 'on-resume[[:space:]]*=.*/bin/hypr-resume-display;' <<<"$rendered"
+  guard=$(nix eval --json "$hm.systemd.user.services.hypr-sleep-guard.Install.WantedBy") || exit 1
+  check "$host guard starts with session" grep -Fq '"hyprland-session.target"' <<<"$guard"
+done
 
 CONF=$(nix eval --raw '.#nixosConfigurations.yogabook-gen10.config.home-manager.users.gentooway.xdg.configFile."hypr/hypridle-markers.conf".text' 2>/dev/null) || {
   echo "FAIL could not evaluate hypridle-markers.conf"

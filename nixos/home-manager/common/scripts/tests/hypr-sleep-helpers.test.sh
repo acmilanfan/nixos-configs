@@ -13,10 +13,12 @@ mkdir -p "$SHIM" "$WORK/run"
 trap 'rm -rf "$WORK"' EXIT
 
 # --- common stubs ----------------------------------------------------------
+REAL_TIMEOUT=$(command -v timeout) || exit 1
+export REAL_TIMEOUT
 cat > "$SHIM/timeout" <<'SH'
 #!/usr/bin/env bash
 if [ "${TEST_REAL_TIMEOUT:-0}" = 1 ]; then
-  exec /run/current-system/sw/bin/timeout "$@"
+  exec "$REAL_TIMEOUT" "$@"
 fi
 # Ignore --kill-after and duration; log and execute the remaining command.
 printf 'timeout %s\n' "$*" >> "$LOG"
@@ -67,6 +69,11 @@ if [ "${TEST_TRACE_GUARD:-0}" = 1 ]; then
   fi
 fi
 case "${TEST_LOCK_MODE:-ok}" in
+  busy-once) mkdir "$WORK/first-attempt" 2>/dev/null && exit 1; exit 0 ;;
+  wait)
+    touch "$WORK/locking"
+    while [ ! -e "$WORK/continue" ]; do sleep 0.01; done
+    exit 0 ;;
   ok) exit 0 ;;
   fail) exit 1 ;;
   hang) sleep 10 ;;
@@ -106,6 +113,13 @@ cat > "$SHIM/hyprctl" <<'SH'
 #!/usr/bin/env bash
 printf 'hyprctl %s\n' "$*" >> "$LOG"
 case "$1 ${2:-}" in
+  "locked ")
+    if [ "${TEST_UNLOCK_DURING_LAYOUT:-0}" = 1 ] && grep -q '^yb-mode resume-sleep' "$LOG"; then
+      echo false
+      exit 0
+    fi
+    echo "${TEST_LOCKED:-true}"
+    exit "${TEST_QUERY_RC:-0}" ;;
   "monitors -j")
     if [ "${TEST_HYPRCTL_MONITORS_HANG:-0}" = 1 ]; then sleep 10; fi
     if [ "${TEST_HYPRCTL_MONITORS_FAIL:-0}" = 1 ]; then exit 1; fi
@@ -169,7 +183,7 @@ TEST_INHIBIT_BARRIER="$WORK/inhibit-barrier" \
   TEST_INHIBIT_PID_FILE="$WORK/inhibitor.pid" \
   bash "$GUARD" >/dev/null 2>&1 &
 GPID=$!
-for _ in {1..100}; do grep -Fq '^systemd-inhibit ' "$LOG" && break; sleep 0.01; done
+for _ in {1..100}; do grep -q '^systemd-inhibit ' "$LOG" && break; sleep 0.01; done
 sleep 0.05
 check "guard blocks before ready until inhibitor acquired" test ! -e "$HYPR_SLEEP_GUARD_READY"
 check "guard started inhibitor shim" grep -q '^systemd-inhibit ' "$LOG"
@@ -226,6 +240,7 @@ check "failed lock still runs prepare" grep -Fq 'yb-mode prepare-sleep' "$LOG"
 check "failed marker clear still runs prepare" grep -Fq 'hypr-idle-marker clear' "$LOG"
 check "failed lock still releases guard" grep -Fq 'systemctl --user stop hypr-sleep-guard.service' "$LOG"
 check "failed lock still clears ready state" test ! -e "$HYPR_SLEEP_GUARD_READY"
+check "failed lock requests emergency blanking" grep -Fq "hl.dsp.dpms({ action = 'off' })" "$LOG"
 
 # --- cumulative timeout path: all commands hang, guard still released ------
 set_lid closed
@@ -246,6 +261,71 @@ check "default budget stays under logind deadline" bash -c '
   grep -Eq "HYPR_SLEEP_MARKER_TIMEOUT:-0\.2s" "'$PREPARE'" &&
   grep -Eq "HYPR_SLEEP_STOP_TIMEOUT:-0\.5s" "'$PREPARE'" &&
   grep -Eq "HYPR_SLEEP_KILL_AFTER:-0\.2s" "'$PREPARE'"'
+
+# --- suspend lock and idle wake share one display gate ---------------------
+set_lid open
+no_wake() { ! grep -q '^hyprctl dispatch .*dpms.*on' "$LOG"; }
+reset_log
+TEST_LOCK_MODE=fail TEST_LOCKED=false bash "$RESUME" >/dev/null 2>&1
+check "idle callback cannot wake during failed preparation" no_wake
+reset_log
+TEST_LOCK_MODE=fail TEST_LOCKED=false bash "$RESUME" --after-sleep >/dev/null 2>&1
+check "failed lock fails resume" test "$?" -ne 0
+check "failed lock keeps displays off" no_wake
+check "failed lock retries are bounded" test "$(grep -c '^hyprlock-session start' "$LOG")" -eq 2
+reset_log
+TEST_LOCKED=false bash "$RESUME" >/dev/null 2>&1
+check "successful start without lock confirmation still blocks idle wake" no_wake
+reset_log
+TEST_QUERY_RC=1 bash "$RESUME" --after-sleep >/dev/null 2>&1
+check "failed compositor query cannot authorize display wake" no_wake
+reset_log
+TEST_LOCK_MODE=busy-once bash "$RESUME" >/dev/null 2>&1
+check "later wake retries a contended start" test "$(grep -c '^hyprlock-session start' "$LOG")" -eq 2
+check "recovered wake confirms lock before layout and dispatch" bash -c '
+  grep -E "^(hyprctl locked|yb-mode resume|hyprctl dispatch)" "$LOG" |
+    awk "/locked/ {locked=1} /resume|dispatch/ && !locked {bad=1} /dispatch/ {n++} END {exit bad || n!=1}"'
+reset_log
+TEST_LOCK_MODE=fail TEST_LOCKED=false bash "$RESUME" >/dev/null 2>&1
+check "ordinary idle wake still works without locking" grep -q '^hyprctl dispatch .*dpms.*on' "$LOG"
+check "idle wake does not initiate a new lock" bash -c '! grep -q "^hyprlock-session" "$LOG"'
+reset_log
+TEST_REAL_TIMEOUT=1 HYPR_RESUME_LOCK_TIMEOUT=0.1s TEST_LOCK_MODE=hang TEST_LOCKED=false \
+  bash "$RESUME" --after-sleep >/dev/null 2>&1
+check "actual resume without a marker blocks on timed-out lock" no_wake
+reset_log
+TEST_LOCK_MODE=wait bash "$RESUME" --after-sleep >/dev/null 2>&1 &
+wake_pid=$!
+for _ in {1..100}; do [ -e "$WORK/locking" ] && break; sleep 0.01; done
+check "actual resume starts recovery" test -e "$WORK/locking"
+TEST_LOCK_MODE=fail TEST_LOCKED=false bash "$RESUME" >/dev/null 2>&1
+check "concurrent idle wake waits for actual resume" no_wake
+touch "$WORK/continue"
+wait "$wake_pid"
+check "delayed success restores display once" test "$(grep -c '^hyprctl dispatch .*dpms.*on' "$LOG")" -eq 1
+reset_log
+TEST_UNLOCK_DURING_LAYOUT=1 bash "$RESUME" --after-sleep >/dev/null 2>&1
+check "confirmation lost during layout leaves display off" no_wake
+reset_log
+TEST_LOCK_MODE=fail TEST_LOCKED=false bash "$RESUME" >/dev/null 2>&1
+check "idle cannot bypass failed final confirmation" no_wake
+bash "$RESUME" --after-sleep >/dev/null 2>&1
+reset_log
+(
+  exec 7>"$RUN/hypr-display-wake.lock"
+  flock -n 7 || exit 1
+  # A previous idle callback may own the display mutex when resume fires.
+  # The suspend gate must be visible even before the resume gets that mutex.
+  bash "$RESUME" --after-sleep 7>&- >/dev/null 2>&1 &
+  waiting=$!
+  for _ in {1..100}; do [ -e "$RUN/hypr-suspend-lock.pending" ] && break; sleep 0.01; done
+  [ -e "$RUN/hypr-suspend-lock.pending" ]
+  rc=$?
+  exec 7>&-
+  wait "$waiting" || exit 1
+  exit "$rc"
+)
+check "missing suspend gate is repaired before waiting on a busy display" test "$?" -eq 0
 
 # --- resume: holds closed-lid DPMS until internal outputs disappear --------
 rm -f "$HYPR_SLEEP_GUARD_READY"
@@ -397,7 +477,7 @@ check "resume starts guard when inactive" grep -Fq 'systemctl --user start hypr-
 NO_YB="$WORK/no-yb"
 mkdir -p "$NO_YB"
 for cmd in hyprctl systemctl timeout; do ln -s "$SHIM/$cmd" "$NO_YB/$cmd"; done
-for cmd in bash grep sleep rm date jq cat; do
+for cmd in bash grep sleep rm date jq cat flock; do
   p=$(command -v "$cmd" 2>/dev/null || true)
   [ -n "$p" ] && ln -s "$p" "$NO_YB/$cmd"
 done
