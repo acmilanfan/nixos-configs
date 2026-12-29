@@ -170,15 +170,19 @@ for rel in "${SHELL_DIRS[@]}"; do
       fi
     fi
     echo -n "    Pre-building devShell... "
-    if nix eval "$dir#devShells.$SYSTEM.default" --apply 'x: "ok"' &>/dev/null; then
-      if nix develop "$dir" --command bash -c 'exit 0' 2>/dev/null; then
-        echo "done."
-      else
-        echo "FAILED"
-        failures=$((failures + 1))
-      fi
-    else
+    # Enumerate platforms without forcing their shells. Only an absent platform
+    # is optional; a broken output or missing default on a listed system fails.
+    if ! supported="$(nix eval "$dir#devShells" --json --apply builtins.attrNames |
+        jq -r --arg system "$SYSTEM" 'index($system) != null')"; then
+      echo "ERROR: could not evaluate devShells" >&2
+      failures=$((failures + 1))
+    elif [ "$supported" = false ]; then
       echo "SKIP (no devShell for $SYSTEM)"
+    elif nix develop "$dir#devShells.$SYSTEM.default" --command bash -c 'exit 0'; then
+      echo "done."
+    else
+      echo "FAILED" >&2
+      failures=$((failures + 1))
     fi
   fi
   echo

@@ -14,7 +14,7 @@ cat >flake.lock <<'JSON'
 "pkgs2":{"locked":{"rev":"current","narHash":"fixture"},
 "original":{"type":"github","owner":"NixOS","repo":"nixpkgs","ref":"test"}}}}
 JSON
-for f in java go-node java/darwin go-node/darwin python extra; do
+for f in java go-node java/darwin go-node/darwin python java/pure; do
   mkdir -p "shell/$f"
   echo '  inputs.nixpkgs.url = "github:NixOS/nixpkgs/test";' > "shell/$f/flake.nix"
   sed 's/pkgs2/other/g; s/current/old/g' flake.lock > "shell/$f/flake.lock"
@@ -24,10 +24,64 @@ if check --check; then echo "missed drift"; exit 1; fi
 grep -q old shell/python/flake.lock
 check --sync-only
 check --check
-grep -q old shell/extra/flake.lock
-sed 's/^/#/' shell/java/flake.nix > shell/python/flake.nix
-cp shell/extra/flake.lock shell/python/flake.lock
-if check --sync-only; then echo "accepted a commented-out input"; exit 1; fi
-cmp shell/extra/flake.lock shell/python/flake.lock
+grep -q old shell/java/pure/flake.lock
+if bash shell/update-flakes.sh --check >all.log 2>&1; then
+  echo "missed drift in java/pure alone"; exit 1
+fi
+grep -q 'DRIFT: nixpkgs old' all.log
 test ! -e nix-called
-echo "Scoped lock checks and sync passed"
+
+# Only a missing system is a skip. Broken outputs must fail the run and
+# preserve the diagnostic, while later supported shells still populate.
+cat >bin/nix <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'eval --raw --impure --expr builtins.currentSystem') echo aarch64-darwin ;;
+  'eval '*'#devShells --json --apply builtins.attrNames')
+    if [[ $2 = */java#devShells ]]; then
+      echo '["x86_64-linux"]'
+    elif [[ ${BROKEN:-} = eval && $2 = */go-node#devShells ]]; then
+      echo "fixture evaluation error" >&2
+      exit 1
+    else
+      echo '["x86_64-linux","aarch64-darwin"]'
+    fi
+    ;;
+  'develop '*'#devShells.aarch64-darwin.default --command bash -c exit 0')
+    echo "$2" >>develop.log
+    if [[ ${BROKEN:-} = default && ${2%#*} = */go-node ]]; then
+      echo "fixture default error" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "unexpected nix $*" >>nix-called; exit 1 ;;
+esac
+SH
+populate() {
+  : >develop.log
+  BROKEN="$1" bash shell/update-flakes.sh --mac-shared --sync-only --populate >populate.log 2>&1
+}
+for failure in eval default; do
+  if populate "$failure"; then
+    echo "ignored $failure failure"; cat populate.log; exit 1
+  fi
+  grep -q '1 flake(s) failed' populate.log
+  grep -q '/python#' develop.log
+  if [ "$failure" = eval ]; then
+    grep -q 'fixture evaluation error' populate.log
+    if grep -q '/go-node#' develop.log; then echo "developed broken output"; exit 1; fi
+  else
+    grep -q 'fixture default error' populate.log
+  fi
+done
+populate healthy
+grep -q 'SKIP .*aarch64-darwin' populate.log
+test "$(grep -c . develop.log)" -eq 4
+if grep -q '/java#' develop.log; then echo "developed unsupported platform"; exit 1; fi
+
+sed 's/^/#/' shell/java/flake.nix > shell/python/flake.nix
+cp shell/java/pure/flake.lock shell/python/flake.lock
+if check --sync-only; then echo "accepted a commented-out input"; exit 1; fi
+cmp shell/java/pure/flake.lock shell/python/flake.lock
+test ! -e nix-called
+echo "Scoped lock checks, sync and population passed"

@@ -64,6 +64,23 @@ write_full_lock() {
   cat > "$REPO/flake.lock" <<'JSON'
 {
   "nodes": {
+    "widgets": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1674067093,
+        "narHash": "sha256-widgets",
+        "owner": "streetturtle",
+        "repo": "awesome-wm-widgets",
+        "rev": "ef70d16c43c2f566a4fe2955b8d6c08f6c185af8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "streetturtle",
+        "repo": "awesome-wm-widgets",
+        "rev": "ef70d16c43c2f566a4fe2955b8d6c08f6c185af8",
+        "type": "github"
+      }
+    },
     "badremote": {
       "flake": false,
       "locked": {
@@ -115,6 +132,7 @@ write_full_lock() {
     },
     "root": {
       "inputs": {
+        "awesome-wm-widgets": "widgets",
         "badremote": "badremote",
         "goodremote": "goodremote",
         "nixpkgs": "nixpkgs"
@@ -203,8 +221,13 @@ run_pins() { # run_pins [VAR=value...] <pins args...>
   ERR="$(cat "$WORK/err")"
 }
 
-# --- outdated: a failing lookup is reported, later inputs still run, summary is nonzero ---
+# A revision in the source URL is fixed; a locked revision alone is normal.
 write_full_lock
+run_pins list
+check "list identifies the fixed revision" grep -Eq '^awesome-wm-widgets .*ef70d16.*fixed' "$WORK/out"
+check "list still labels the branch" grep -Eq '^badremote .*\(main\)' "$WORK/out"
+
+# --- outdated: a failing lookup is reported, later inputs still run, summary is nonzero ---
 run_pins FAIL_REMOTE=1 OK_HEAD=4444444444444444444444444444444444444444 outdated
 check "outdated exits nonzero when a lookup fails" [ "$RUN_EXIT" -ne 0 ]
 check "failed lookup is reported" has "$OUT" "badremote"
@@ -212,8 +235,9 @@ check "failed lookup has a diagnostic" has "$OUT" "ls-remote failed"
 check "later input is still checked" has "$OUT" "goodremote"
 check "later input reports compare link" has "$OUT" "compare/222222222222...444444444444"
 check "failure summary is printed" has "$ERR" "remote lookup(s) failed: badremote"
-check "both remote lookups were attempted" has "$(cat "$GIT_LOG")" "example/fail"
-check "successful remote lookup was attempted" has "$(cat "$GIT_LOG")" "example/ok"
+check "outdated identifies the fixed revision" grep -Eq '^awesome-wm-widgets .*fixed.*ef70d16' "$WORK/out"
+check "only the branch and HEAD are queried" [ "$(cat "$GIT_LOG")" = \
+  $'ls-remote https://github.com/example/fail main\nls-remote https://github.com/example/ok HEAD' ]
 
 run_pins FAIL_REMOTE=0 OK_HEAD=2222222222222222222222222222222222222222 outdated
 check "outdated succeeds when all lookups succeed" [ "$RUN_EXIT" -eq 0 ]
@@ -265,8 +289,8 @@ check "valid named update invokes nix once" [ "$(nix_log_lines)" -eq 1 ]
 run_pins update
 check "bare update succeeds" [ "$RUN_EXIT" -eq 0 ]
 check "bare update invokes nix once" [ "$(nix_log_lines)" -eq 1 ]
-check "bare update names the first plain input" has "$(cat "$NIX_LOG")" "badremote"
-check "bare update names the second plain input" has "$(cat "$NIX_LOG")" "goodremote"
+check "bare update skips the fixed revision and names both tracking inputs" \
+  nix_log_is "flake update --flake $REPO_REAL badremote goodremote"
 check "bare update does not fall back to no input names" \
   not_equal "$(cat "$NIX_LOG")" "flake update --flake $REPO_REAL"
 
@@ -275,6 +299,13 @@ check "failed named update exits nonzero" [ "$RUN_EXIT" -ne 0 ]
 check "failed named update invokes nix once" [ "$(nix_log_lines)" -eq 1 ]
 check "failed named update keeps its scope" \
   nix_log_is "flake update --flake $REPO_REAL goodremote"
+
+# Filtering out the last fixed input must never yield a whole-flake update.
+jq 'del(.nodes.root.inputs.badremote, .nodes.root.inputs.goodremote)' \
+  "$WORK/before.lock" > "$REPO/flake.lock"
+run_pins update
+check "fixed-only bare update is refused" [ "$RUN_EXIT" -ne 0 ]
+check "fixed-only bare update does not invoke nix" nix_log_empty
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

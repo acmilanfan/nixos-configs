@@ -5,7 +5,7 @@
 #
 #   pins [list]               name, locked rev, date, what it tracks
 #   pins outdated             which ones have new upstream commits (git ls-remote)
-#   pins update [name...]     bump all (or the named) ones and print compare links
+#   pins update [name...]     bump tracking (or named) inputs and print compare links
 #
 # Uses the flake in the current git repo if it has a flake.lock, else
 # $PINS_FLAKE (default ~/configs/nixos-configs).
@@ -16,7 +16,7 @@ flake="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 lock="$flake/flake.lock"
 [ -f "$lock" ] || { echo "pins: no flake.lock in $flake" >&2; exit 1; }
 
-# name<TAB>type<TAB>owner<TAB>repo<TAB>ref<TAB>rev<TAB>lastModified, for
+# name<TAB>type<TAB>owner<TAB>repo<TAB>ref<TAB>rev<TAB>lastModified<TAB>originalRev, for
 # direct inputs of the root that are not flakes. Empty fields are "-":
 # `read` with a whitespace IFS would merge adjacent tabs.
 plain() {
@@ -27,7 +27,8 @@ plain() {
     | .key as $name | $n[.value] as $node
     | select($node.flake == false)
     | [$name, $node.locked.type, ($node.locked.owner // "-"), ($node.locked.repo // "-"),
-       ($node.original.ref // "-"), $node.locked.rev, ($node.locked.lastModified | tostring)]
+       ($node.original.ref // "-"), $node.locked.rev, ($node.locked.lastModified | tostring),
+       ($node.original.rev // "-")]
     | @tsv' "$1"
 }
 
@@ -38,8 +39,9 @@ cmd="${1:-list}"
 
 case "$cmd" in
   list)
-    plain "$lock" | while IFS=$'\t' read -r name _type owner repo ref rev ts; do
+    plain "$lock" | while IFS=$'\t' read -r name _type owner repo ref rev ts fixed; do
       [ "$ref" = - ] && ref=""
+      [ "$fixed" = - ] || ref="fixed revision"
       printf '%-22s %s  %s  %s/%s%s\n' "$name" "${rev:0:7}" "$(fmt_date "$ts")" "$owner" "$repo" "${ref:+ ($ref)}"
     done
     ;;
@@ -47,8 +49,12 @@ case "$cmd" in
   outdated)
     failures=()
     plain_out="$(plain "$lock")"
-    while IFS=$'\t' read -r name type owner repo ref rev _ts; do
+    while IFS=$'\t' read -r name type owner repo ref rev _ts fixed; do
       [ -n "$name" ] || continue
+      if [ "$fixed" != - ]; then
+        printf '%-22s (fixed revision: %s)\n' "$name" "${fixed:0:12}"
+        continue
+      fi
       if [ "$type" != github ]; then
         printf '%-22s (skipped: %s input)\n' "$name" "$type"
         continue
@@ -111,9 +117,9 @@ case "$cmd" in
         exit 1
       fi
     else
-      while IFS= read -r name; do
-        [ -n "$name" ] && names+=("$name")
-      done < <(printf '%s\n' "$plain_out" | cut -f1)
+      while IFS=$'\t' read -r name _type _owner _repo _ref _rev _ts fixed; do
+        [ -n "$name" ] && [ "$fixed" = - ] && names+=("$name")
+      done <<< "$plain_out"
     fi
     if [ ${#names[@]} -eq 0 ]; then
       printf 'pins: no plain inputs to update in %s\n' "$lock" >&2
@@ -125,7 +131,7 @@ case "$cmd" in
     nix flake update --flake "$flake" "${names[@]}"
     echo
     changed=0
-    while IFS=$'\t' read -r name type owner repo _ref rev ts; do
+    while IFS=$'\t' read -r name type owner repo _ref rev ts _fixed; do
       old="$(plain "$before" | awk -F'\t' -v n="$name" '$1 == n { print $6 }')"
       [ -n "$old" ] && [ "$old" != "$rev" ] || continue
       changed=1
