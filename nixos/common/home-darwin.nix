@@ -1,12 +1,6 @@
 { pkgs, lib, unstable, inputs, ... }:
 
 let
-  sketchybarReload = ''
-    sb="/etc/profiles/per-user/$(id -un)/bin/sketchybar"
-    if [ -x "$sb" ] && /usr/bin/pgrep -x sketchybar >/dev/null; then
-      run "$sb" --reload || true
-    fi
-  '';
   # Pinned to commits, not master: a fixed hash on a moving URL breaks the build on any
   # re-fetch after upstream changes (GC, a fresh machine, the other host).
   spoonsRev = "5cbfe7d95bc58fd46e94d9904160acaa8acd22bd";
@@ -367,22 +361,17 @@ in
     '';
 
     # --- SketchyBar Config ---
-    # A running sketchybar keeps the config it started with; reload it when that changes.
-    # (Plugin scripts are re-read on every run and need no reload.)
     ".config/sketchybar/sketchybarrc" = {
       executable = true;
       source = ../../dotfiles/sketchybar/sketchybarrc;
-      onChange = sketchybarReload;
     };
     ".config/sketchybar/colors.sh" = {
       executable = true;
       source = ../../dotfiles/sketchybar/colors.sh;
-      onChange = sketchybarReload;
     };
     ".config/sketchybar/defaults.sh" = {
       executable = true;
       source = ../../dotfiles/sketchybar/defaults.sh;
-      onChange = sketchybarReload;
     };
 
     # --- SketchyBar Plugins ---
@@ -479,6 +468,53 @@ in
       source = ../../dotfiles/sketchybar/plugins/system_info_daemon.sh;
     };
   };
+
+  # Most plugins are read on demand. The system info daemon runs until
+  # sketchybarrc restarts it. Check all four inputs together on every switch
+  # so a failed reload is retried even when no links changed.
+  home.activation.reloadSketchyBar = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    (
+      sb="/etc/profiles/per-user/$(id -un)/bin/sketchybar"
+      dir="$HOME/.config/sketchybar"
+      stamp="$HOME/.cache/sketchybar-config.sha"
+      if [[ -v DRY_RUN ]]; then
+        echo "Would check whether SketchyBar needs a reload"
+        exit 0
+      fi
+      if ! hashes=$(/usr/bin/shasum -a 256 "$dir/sketchybarrc" "$dir/colors.sh" \
+          "$dir/defaults.sh" "$dir/plugins/system_info_daemon.sh"); then
+        echo "reloadSketchyBar: failed to hash configuration" >&2
+        exit 0
+      fi
+      if [ "$hashes" = "$(/bin/cat "$stamp" 2>/dev/null || true)" ]; then
+        exit 0
+      fi
+      # A partial reload or a fresh launch could already pick up the new
+      # files. Invalidate first so rollback also retries in either case.
+      if ! /bin/rm -f "$stamp"; then
+        echo "reloadSketchyBar: cannot invalidate $stamp" >&2
+        exit 0
+      fi
+      /usr/bin/pgrep -x sketchybar >/dev/null || {
+        rc=$?
+        if [ "$rc" -ne 1 ]; then
+          echo "reloadSketchyBar: pgrep failed (exit $rc)" >&2
+        fi
+        exit 0
+      }
+      if ! run "$sb" --reload; then
+        echo "reloadSketchyBar: reload failed; will retry next activation" >&2
+        exit 0
+      fi
+      if /bin/mkdir -p "$HOME/.cache" && tmp=$(/usr/bin/mktemp "$stamp.XXXXXXXX"); then
+        if printf '%s\n' "$hashes" > "$tmp" && /bin/mv -f "$tmp" "$stamp"; then
+          exit 0
+        fi
+        /bin/rm -f "$tmp" || true
+      fi
+      echo "reloadSketchyBar: failed to write $stamp" >&2
+    )
+  '';
 
   # macOS-specific environment variables
   home.sessionVariables = {

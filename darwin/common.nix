@@ -770,8 +770,10 @@ if os.path.lexists(path):
     if not os.path.isfile(path):
         refuse(f"refusing to modify {path}: not a regular file")
     try:
-        with open(path, encoding="utf-8") as stream:
-            data = json.load(stream)
+        with open(path, "rb") as stream:
+            previous = os.fstat(stream.fileno())
+            original = stream.read()
+        data = json.loads(original.decode("utf-8"))
     except Exception as error:
         refuse(f"refusing to modify unreadable or malformed settings {path}: {error}")
     if not isinstance(data, dict):
@@ -779,8 +781,11 @@ if os.path.lexists(path):
     scheduler = data.get("scheduler", {})
     if not isinstance(scheduler, dict):
         refuse(f"refusing to modify {path}: scheduler is not a JSON object")
+    if scheduler.get("prefill_priority") == "speed":
+        sys.exit(0)
     data["scheduler"] = scheduler
 else:
+    previous = None
     data = {"scheduler": {}}
 data["scheduler"]["prefill_priority"] = "speed"
 
@@ -789,16 +794,29 @@ fd = None
 tmp = None
 try:
     os.makedirs(directory, exist_ok=True)
-    mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.isfile(path) else 0o600
     fd, tmp = tempfile.mkstemp(prefix=".settings.json.", dir=directory)
-    os.fchmod(fd, mode)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         fd = None
         json.dump(data, stream, indent=2)
         stream.write("\n")
         stream.flush()
+        if previous is not None:
+            os.fchmod(stream.fileno(), stat.S_IMODE(previous.st_mode))
         os.fsync(stream.fileno())
-    os.replace(tmp, path)
+    if previous is None:
+        # Publish only if the app hasn't created its own settings meanwhile.
+        os.link(tmp, path)
+        os.unlink(tmp)
+    else:
+        # oMLX can save in place or by rename. Defer a conflicting update
+        # to the next activation, which will merge the new preferences.
+        with open(path, "rb") as stream:
+            unchanged = stream.read() == original
+        current = os.lstat(path)
+        if (not unchanged or not os.path.samestat(previous, current)
+                or previous.st_mode != current.st_mode):
+            raise OSError("settings changed during activation; deferring update")
+        os.replace(tmp, path)
     tmp = None
 except Exception as error:
     if fd is not None:
@@ -839,15 +857,41 @@ PY
 
     # Configure gpg-agent to use pinentry-mac for GUI passphrase prompts
     echo "Configuring gpg-agent..."
-    asUser /bin/bash -c '
-      mkdir -p "$HOME/.gnupg"
-      chmod 700 "$HOME/.gnupg"
-      conf="$HOME/.gnupg/gpg-agent.conf"
-      # Always keep pinentry-program up to date (strip stale line, append fresh)
-      touch "$conf"
-      { grep -v "pinentry-program" "$conf"; echo "pinentry-program $1"; } > "$conf.tmp"
-      mv "$conf.tmp" "$conf"
-    ' _ "/etc/profiles/per-user/${user}/bin/pinentry-mac" || true
+    asUser ${pkgs.python3}/bin/python3 - "/etc/profiles/per-user/${user}/bin/pinentry-mac" <<'PY' || true
+import os, re, sys, tempfile
+from pathlib import Path
+
+conf = Path.home() / ".gnupg/gpg-agent.conf"
+try:
+    conf.parent.mkdir(mode=0o700, exist_ok=True)
+    conf.parent.chmod(0o700)
+    if conf.is_symlink() or (conf.exists() and not conf.is_file()):
+        raise OSError("refusing to replace non-regular file or symlink")
+    original = conf.read_bytes() if conf.exists() else None
+    # Keep comments and unrelated directives byte-for-byte, even if the
+    # file isn't UTF-8. Only remove active pinentry-program directives.
+    kept = re.sub(rb"(?m)^[ \t]*pinentry-program(?=[ \t=\r\n]|$).*\n?", b"", original or b"")
+    if kept and not kept.endswith(b"\n"):
+        kept += b"\n"
+    updated = kept + b"pinentry-program " + os.fsencode(sys.argv[1]) + b"\n"
+    if updated != original:
+        stage = tempfile.NamedTemporaryFile(dir=conf.parent, delete=False)
+        try:
+            with stage:
+                stage.write(updated)
+                stage.flush()
+                os.fsync(stage.fileno())
+            if original is None:
+                os.link(stage.name, conf)
+            elif conf.is_symlink() or conf.read_bytes() != original:
+                raise OSError("preferences changed during activation; deferring update")
+            else:
+                os.replace(stage.name, conf)
+        finally:
+            Path(stage.name).unlink(missing_ok=True)
+except OSError as error:
+    sys.exit(f"gpg-agent: could not update {conf}: {error}")
+PY
 
     # Setup firefoxpwa
     echo "Linking firefoxpwa native messaging host..."
