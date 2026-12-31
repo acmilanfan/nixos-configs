@@ -16,6 +16,19 @@
 
   networking.hostName = "mac-home";
 
+  # Provision the writable SDK and Pixel separately as the user (docs/android.md).
+  homebrew.casks = [
+    "android-studio"
+    "android-commandlinetools"
+  ];
+  # wd-frontend's Gradle 8.7 cannot run on Studio's bundled Java 25.
+  # Set it at every GUI login: launchctl's environment ends at logout.
+  launchd.user.agents.android-gradle-jdk.serviceConfig = {
+    Label = "local.android-gradle-jdk";
+    RunAtLoad = true;
+    ProgramArguments = [ "/bin/launchctl" "setenv" "STUDIO_GRADLE_JDK" "${pkgs.zulu21.home}" ];
+  };
+
   # oMLX: raise the Metal wired limit so it can serve large contexts instead of
   # being capped at Apple's default. Sized for this Mac's 48GB; mac-work (18GB)
   # keeps the default. sysctl values don't survive a reboot, so the boot-setup

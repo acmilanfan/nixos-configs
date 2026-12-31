@@ -459,6 +459,7 @@
           lua -E dotfiles/hammerspoon/tests/nanowm-scheduling-test.lua dotfiles/hammerspoon
           lua -E -e 'print(assert(loadfile("dotfiles/hammerspoon/tests/breaks-ui-test.lua"))("dotfiles/hammerspoon"))'
           for t in \
+            tests/android-setup/test.sh \
             tests/kanata/test_kanata_ctl.sh \
             tests/kanata/test_reload_kanata.sh \
             tests/xreal-wake/test_probe.sh \

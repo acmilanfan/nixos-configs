@@ -1,6 +1,7 @@
 {
   lib,
   config,
+  pkgs,
   ...
 }:
 
@@ -18,6 +19,16 @@
     allowedProjects = [ "weekenduo/backend" "weekenduo/duomobile" ];
   };
   home.homeDirectory = lib.mkForce "/Users/gentooway";
+
+  home.sessionVariables.ANDROID_HOME = "${config.home.homeDirectory}/Library/Android/sdk";
+  home.sessionPath = let sdk = config.home.sessionVariables.ANDROID_HOME; in [
+    "${sdk}/platform-tools"
+    "${sdk}/emulator"
+    "${sdk}/cmdline-tools/latest/bin"
+  ];
+  home.packages = [
+    (pkgs.writeShellScriptBin "android-setup" (builtins.readFile ../../darwin/scripts/android-setup.sh))
+  ];
 
   # Antigravity workspaces trusted at runtime on this machine only; merged
   # into antigravitySettings.trustedWorkspaces by ai-agents.nix.
